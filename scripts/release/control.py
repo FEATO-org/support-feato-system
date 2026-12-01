@@ -267,11 +267,12 @@ def prepare():
         occupied.update(name.removeprefix("heads/" + DEPLOY) for name in branches)
         occupied.update(pr["head"]["ref"].removeprefix(DEPLOY) for pr in entries
                         if pr.get("head", {}).get("ref", "").startswith(DEPLOY))
-        version = release.next_version(occupied, datetime.now(release.TOKYO))
+        prepared_at = datetime.now(release.TOKYO)
+        version = release.next_version(occupied, prepared_at)
         release.check_new(registry, state, head, version)
         record = {"version": version, "head": head, "base": current, "bot_id": bot_id,
                   "run_id": int(os.environ["GITHUB_RUN_ID"]), "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
-                  "prepared_at": datetime.now(release.TOKYO).isoformat(timespec="seconds")}
+                  "prepared_at": prepared_at.isoformat(timespec="seconds")}
     previous = release.previous_release(registry, state, version, current, current)
     release.report(f"- Release version: `{version}`", f"- Develop snapshot: `{head}`",
                    f"- Branch: `{DEPLOY + version}`", f"- Base: `{current}`")
