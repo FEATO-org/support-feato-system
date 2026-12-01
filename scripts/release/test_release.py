@@ -3,7 +3,7 @@ from pathlib import Path
 from unittest import TestCase, mock
 
 import release
-from services import LABEL, SOURCE, ReleaseError
+from services import HttpError, LABEL, SOURCE, ReleaseError
 
 SHA = "a" * 40
 NEW_SHA = "b" * 40
@@ -85,7 +85,9 @@ class VersionsTest(TestCase):
                 release.validate_dispatch("release", VERSION)
             with self.assertRaises(ReleaseError):
                 release.validate_dispatch("resume", "")
-            self.assertEqual(release.validate_dispatch("dry-run", ""), SHA)
+            with self.assertRaises(ReleaseError):
+                release.validate_dispatch("dry-run", "")
+            self.assertEqual(release.validate_dispatch("dry-run", VERSION), SHA)
 
 
 class PublicationTest(TestCase):
@@ -277,13 +279,11 @@ class PublicationTest(TestCase):
         self.assertEqual(self.registry.writes, [])
 
     def test_dry_run_plans_and_generates_notes_without_publication(self):
-        with mock.patch.object(release, "datetime") as clock:
-            clock.now.return_value = datetime(2026, 11, 26, 12, tzinfo=timezone.utc)
-            plan = release.plan(self.registry, "dry-run", "", SHA)
+        plan = release.plan(self.registry, "dry-run", VERSION, SHA, NEW_SHA)
         env = {
             "GITHUB_REPOSITORY": "FEATO-org/support-feato-system", "GITHUB_REF": "refs/heads/main",
-            "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_SHA": SHA, "RELEASE_MODE": "dry-run",
-            "RESUME_VERSION": "", "VERSION": plan["version"], "TARGET_SHA": plan["sha"],
+            "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_SHA": NEW_SHA, "RELEASE_MODE": "dry-run",
+            "RESUME_VERSION": VERSION, "VERSION": plan["version"], "TARGET_SHA": plan["sha"],
             "PREVIOUS": plan["previous"],
         }
         with mock.patch.dict(release.os.environ, env), mock.patch.object(release, "Registry", return_value=self.registry):
@@ -293,29 +293,79 @@ class PublicationTest(TestCase):
         self.assertEqual([event for event, _ in self.events], ["notes"])
         self.assertEqual(self.registry.writes, [])
 
-    def test_legacy_workflow_must_be_disabled_and_drained(self):
-        active = {"state": "active"}
-        disabled = {"state": "disabled_manually"}
-        nonempty = [{"workflow_runs": [{"status": "queued"}]}]
-        with mock.patch.object(release, "gh", return_value=active):
-            with self.assertRaisesRegex(ReleaseError, "Disable"):
+    def test_resume_plan_uses_reserved_merge_before_any_formal_artifacts(self):
+        plan = release.plan(self.registry, "resume", VERSION, SHA, NEW_SHA)
+        self.assertEqual((plan["sha"], plan["build"], plan["existing"]), (SHA, "true", "false"))
+        self.assertEqual(self.events, [])
+
+    def test_publish_dry_run_stops_on_legacy_preflight_before_registry(self):
+        env = {"GITHUB_REPOSITORY": "FEATO-org/support-feato-system", "GITHUB_REF": "refs/heads/main",
+               "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_SHA": NEW_SHA,
+               "RELEASE_MODE": "dry-run", "RESUME_VERSION": VERSION}
+        with (mock.patch.dict(release.os.environ, env),
+              mock.patch("control.resolve_release", return_value=(VERSION, SHA, NEW_SHA)),
+              mock.patch.object(release, "check_legacy_workflow", side_effect=ReleaseError("old upload active")),
+              mock.patch.object(release, "Registry") as registry):
+            with self.assertRaisesRegex(ReleaseError, "old upload active"):
+                release.main("plan")
+            registry.assert_not_called()
+
+
+class LegacyWorkflowTest(TestCase):
+    def fake_api(self, *, state=None, on_branch=False, live=None):
+        def api(endpoint, **options):
+            if endpoint == "actions/workflows?per_page=100":
+                self.assertTrue(options["paginate"])
+                return [{"workflows": []}, {"workflows": [
+                    {"path": release.LEGACY_PATH, "id": 10, "state": state},
+                ] if state else []}]
+            if endpoint.startswith("contents/.github/workflows?ref="):
+                return [{"path": release.LEGACY_PATH}] if on_branch else []
+            if endpoint.startswith("actions/runs?status="):
+                self.assertTrue(options["paginate"])
+                runs = [{"path": release.LEGACY_PATH + "@refs/heads/main",
+                         "workflow_id": 10, "run_attempt": 2}] if f"status={live}&" in endpoint else []
+                return [{"total_count": len(runs), "workflow_runs": []},
+                        {"total_count": len(runs), "workflow_runs": runs}]
+            # The deleted workflow's individual endpoint would return 404.
+            raise HttpError("HTTP 404", 404)
+        return api
+
+    def test_removed_absent_and_disabled_workflow(self):
+        for scenario in ({}, {"state": "deleted"}, {"state": "disabled_manually", "on_branch": True}):
+            with self.subTest(scenario=scenario), mock.patch.object(release, "gh", side_effect=self.fake_api(**scenario)):
                 release.check_legacy_workflow()
-        with mock.patch.object(release, "gh", side_effect=[disabled, nonempty]):
-            with self.assertRaisesRegex(ReleaseError, "still pending"):
-                release.check_legacy_workflow()
-        with mock.patch.object(release, "gh", side_effect=[disabled, [{"workflow_runs": []}]]):
-            release.check_legacy_workflow()
+
+    def test_active_or_unconfirmed_workflow_stops(self):
+        for scenario in ({"state": "active"}, {"on_branch": True}):
+            with self.subTest(scenario=scenario), mock.patch.object(release, "gh", side_effect=self.fake_api(**scenario)):
+                with self.assertRaises(ReleaseError):
+                    release.check_legacy_workflow()
+
+    def test_waiting_running_and_retried_legacy_runs_stop_even_if_workflow_was_removed(self):
+        for status in ("queued", "waiting", "in_progress"):
+            with self.subTest(status=status), mock.patch.object(release, "gh", side_effect=self.fake_api(live=status)):
+                with self.assertRaisesRegex(ReleaseError, "still pending or running"):
+                    release.check_legacy_workflow()
+
+    def test_access_and_network_failures_stop(self):
+        for error in (HttpError("HTTP 404", 404), HttpError("HTTP 403", 403), ReleaseError("timeout")):
+            with self.subTest(error=error), mock.patch.object(release, "gh", side_effect=error):
+                with self.assertRaisesRegex(ReleaseError, str(error)):
+                    release.check_legacy_workflow()
 
 
 class WorkflowTest(TestCase):
     def test_release_and_resume_share_workflow_lock(self):
         root = Path(__file__).resolve().parents[2]
         workflow = (root / ".github/workflows/release.yml").read_text()
-        self.assertIn("\nconcurrency:\n  group: sfs-container-release\n  cancel-in-progress: false", workflow)
-        self.assertIn("(inputs.mode == 'release' || inputs.mode == 'resume')", workflow)
+        prepare = (root / ".github/workflows/prepare-release.yml").read_text()
+        for definition in (workflow, prepare):
+            self.assertIn("\nconcurrency:\n  group: sfs-container-release\n  cancel-in-progress: false", definition)
+        self.assertNotIn("          - release\n", workflow)
         self.assertIn("name: Generate GitHub Release Notes preview\n        if: inputs.mode == 'dry-run'", workflow)
         self.assertIn("needs: [plan, verify]", workflow)
-        self.assertNotIn("\n  push:", workflow)
+        self.assertIn("\n  push:\n    branches: [main]", workflow)
         self.assertIn(
             "          artifact-ids: ${{ needs.verify.outputs.artifact }}\n          merge-multiple: true",
             workflow,
