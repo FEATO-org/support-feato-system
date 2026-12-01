@@ -31,18 +31,30 @@ class ReleaseError(Exception):
     pass
 
 
+class HttpError(ReleaseError):
+    def __init__(self, message, status):
+        super().__init__(message)
+        self.status = status
+
+
 def command(*args, payload=None):
     result = subprocess.run(args, input=payload, text=True, capture_output=True, check=False)
     if result.returncode:
         # API or registry responses may contain credentials or user-controlled text.
-        status = re.search(r"HTTP [0-9]{3}", result.stderr)
-        suffix = f", {status.group()}" if status else ""
-        raise ReleaseError(f"{' '.join(args)} failed (exit {result.returncode}{suffix})")
+        status = re.search(r"HTTP ([0-9]{3})", result.stderr)
+        message = f"{' '.join(args)} failed (exit {result.returncode})"
+        if status:
+            raise HttpError(f"{message}: {status[0]}", int(status[1]))
+        raise ReleaseError(message)
     return result.stdout
 
 
 def gh(endpoint, payload=None, paginate=False):
-    args = ["gh", "api", f"repos/{REPOSITORY}/{endpoint}"]
+    return github_api(f"repos/{REPOSITORY}/{endpoint}", payload, paginate)
+
+
+def github_api(endpoint, payload=None, paginate=False):
+    args = ["gh", "api", endpoint]
     if paginate:
         args.extend(("--paginate", "--slurp"))
     if payload is not None:
@@ -64,12 +76,19 @@ def git_tags():
 
 
 def is_ancestor(older, newer):
+    require_sha(older)
+    require_sha(newer)
     result = subprocess.run(
         ["git", "merge-base", "--is-ancestor", older, newer],
         capture_output=True, check=False,
     )
     if result.returncode not in (0, 1):
-        raise ReleaseError("Could not verify commit ancestry. Check the main and tag history.")
+        # main can move after checkout while the validated release SHA stays fixed.
+        comparison = gh(f"compare/{older}...{newer}?per_page=1")
+        status = comparison["status"]
+        if status not in ("ahead", "identical", "behind", "diverged"):
+            raise ReleaseError("GitHub returned an unknown commit ancestry status.")
+        return status in ("ahead", "identical")
     return result.returncode == 0
 
 
