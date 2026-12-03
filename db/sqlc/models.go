@@ -16,6 +16,23 @@ type Guild struct {
 	UpdatedAt time.Time
 }
 
+type RacingMaster struct {
+	ID                int8
+	GenerationVersion string
+	GenerationSeed    int64
+	Snapshot          string
+	CreatedAt         time.Time
+}
+
+type RacingSchedule struct {
+	WeekStart         time.Time
+	MasterID          int8
+	GenerationVersion string
+	GenerationSeed    int64
+	Snapshot          string
+	CreatedAt         time.Time
+}
+
 type SystemUser struct {
 	ID        int64
 	DiscordID string

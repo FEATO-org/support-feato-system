@@ -2,8 +2,9 @@ version: "2"
 sql:
   - schema: "./db/schema.sql"
     engine: "mysql"
-    queries: "./db/query.sql"
+    queries: ["./db/query.sql", "./db/racing.sql"]
     gen:
       go:
         out: "db/sqlc"
         package: "sqlc"
+        omit_sqlc_version: true
