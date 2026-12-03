@@ -15,7 +15,7 @@ clean:
 schema.update:
 	make migrate model.build
 
-model.build: $(schema) db/query.sql
+model.build: $(schema) db/query.sql db/racing.sql
 	sqlc generate
 
 migrate: $(schema)
