@@ -1,0 +1,118 @@
+package infrastructure
+
+import (
+	"database/sql"
+	"errors"
+	"os"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/FEATO-org/support-feato-system/domain/racing"
+	"github.com/FEATO-org/support-feato-system/domain/repository"
+)
+
+func TestRacingMariaDBConfirmation(t *testing.T) {
+	dsn := os.Getenv("SFS_RACING_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set SFS_RACING_TEST_DSN to an empty, disposable schema")
+	}
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal("invalid SFS_RACING_TEST_DSN")
+	}
+	defer db.Close()
+	store := NewRacingRepository(db)
+	ctx := t.Context()
+	if _, err := store.Master(ctx); !errors.Is(err, repository.ErrRacingMasterMissing) {
+		t.Fatalf("expected empty racing master, got %v", err)
+	}
+	if history, err := store.RecentSchedules(ctx); err != nil || len(history) != 0 {
+		t.Fatalf("expected empty racing history, got %d weeks, %v", len(history), err)
+	}
+	master, err := racing.GenerateMaster(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalidMaster, err := racing.GenerateMaster(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalidMaster.Horses = invalidMaster.Horses[:39]
+	if err := store.Initialize(ctx, invalidMaster); err == nil {
+		t.Fatal("invalid master was persisted")
+	}
+	assertRacingConcurrentInsert(t, repository.ErrRacingMasterExists, func() error {
+		return store.Initialize(ctx, master)
+	})
+	storedMaster, err := store.Master(ctx)
+	if err != nil || !reflect.DeepEqual(storedMaster, master) {
+		t.Fatalf("master round trip failed: %v", err)
+	}
+
+	week := racing.WeekStart(time.Date(2027, 1, 4, 10, 0, 0, 0, time.UTC))
+	first, err := racing.GenerateSchedule(ctx, master, week, 10, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalidWeek := first
+	invalidWeek.Races = invalidWeek.Races[:13]
+	if err := store.Confirm(ctx, invalidWeek, time.Time{}); err == nil {
+		t.Fatal("incomplete schedule was persisted")
+	}
+	assertRacingConcurrentInsert(t, repository.ErrRacingWeekExists, func() error {
+		return store.Confirm(ctx, first, time.Time{})
+	})
+
+	history, err := store.RecentSchedules(ctx)
+	if err != nil || len(history) != 1 || !history[0].Week.Equal(week) || len(history[0].Races) != 14 {
+		t.Fatalf("expected one complete week: %d weeks, %v", len(history), err)
+	}
+	next, err := racing.GenerateSchedule(ctx, master, week.AddDate(0, 0, 7), 20, history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Confirm(ctx, next, time.Time{}); !errors.Is(err, repository.ErrRacingHistoryChanged) {
+		t.Fatalf("stale history: got %v", err)
+	}
+	gap := next
+	gap.Week = week.AddDate(0, 0, 14)
+	if err := store.Confirm(ctx, gap, week); !errors.Is(err, repository.ErrRacingNonconsecutiveWeek) {
+		t.Fatalf("nonconsecutive week: got %v", err)
+	}
+	if err := store.Confirm(ctx, next, week); err != nil {
+		t.Fatal(err)
+	}
+	history, err = store.RecentSchedules(ctx)
+	if err != nil || len(history) != 2 || !history[1].Week.Equal(next.Week) || history[1].Seed != next.Seed {
+		t.Fatalf("week round trip failed: %d weeks, %v", len(history), err)
+	}
+}
+
+func assertRacingConcurrentInsert(t *testing.T, expectedDuplicate error, insert func() error) {
+	t.Helper()
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			<-start
+			results <- insert()
+		}()
+	}
+	close(start)
+	var successes, duplicates int
+	for range 2 {
+		err := <-results
+		switch {
+		case err == nil:
+			successes++
+		case errors.Is(err, expectedDuplicate):
+			duplicates++
+		default:
+			t.Errorf("unexpected concurrent result: %v", err)
+		}
+	}
+	if successes != 1 || duplicates != 1 {
+		t.Fatalf("got %d successes and %d duplicates", successes, duplicates)
+	}
+}
