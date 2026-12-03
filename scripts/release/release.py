@@ -15,7 +15,8 @@ from services import (
 TOKYO = ZoneInfo("Asia/Tokyo")
 CALVER = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})[.]([1-9][0-9]*)")
 LEGACY_BASELINE = "0.1.0"
-LEGACY_WORKFLOW = "56448257"
+LEGACY_PATH = ".github/workflows/upload.yml"
+LIVE_RUN_STATUSES = ("requested", "queued", "in_progress", "pending", "waiting")
 NOTES_HEADING = "\n\n<!-- github-generated-release-notes -->\n\n"
 
 
@@ -117,14 +118,14 @@ def validate_dispatch(mode, version):
     if (
         os.environ.get("GITHUB_REPOSITORY") != SOURCE.removeprefix("https://github.com/")
         or os.environ.get("GITHUB_REF") != "refs/heads/main"
-        or os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
     ):
-        raise ReleaseError("Dispatch Release SFS from refs/heads/main in the SFS repository.")
-    if mode == "resume":
-        if not version_key(version):
-            raise ReleaseError("Resume requires an existing version in YYYY-MM-DD.N format.")
-    elif mode not in ("release", "dry-run") or version:
-        raise ReleaseError("Choose release or dry-run with an empty version field.")
+        raise ReleaseError("Run Publish SFS Release from refs/heads/main in the SFS repository.")
+    event = os.environ.get("GITHUB_EVENT_NAME")
+    if event == "workflow_dispatch":
+        if mode not in ("resume", "dry-run") or not version_key(version):
+            raise ReleaseError("Choose dry-run or resume and enter a reserved YYYY-MM-DD.N version.")
+    elif event != "push" or mode != "release" or version:
+        raise ReleaseError("Automatic release requires a main push and determines the version from its PR.")
     return require_sha(os.environ["GITHUB_SHA"])
 
 
@@ -171,28 +172,33 @@ def previous_release(registry, state, version, sha, dispatch_sha):
     baseline_sha = state.refs.get(LEGACY_BASELINE)
     if baseline_sha and is_ancestor(require_sha(baseline_sha), sha):
         return LEGACY_BASELINE
-    if (set(state.refs) | set(state.releases)) - {version}:
+    public_refs = {name for name in state.refs if not name.startswith("sfs-release/")}
+    if (public_refs | set(state.releases)) - {version}:
         # With no explicit baseline, GitHub could select a failed or unrelated tag.
         raise ReleaseError("No safe first-release comparison. Check the legacy 0.1.0 tag and history.")
     return ""
 
 
-def check_new(registry, state, sha, version):
+def check_unique_target(registry, state, sha, version):
+    for candidate, commit in state.refs.items():
+        if candidate != version and commit == sha and version_key(candidate):
+            raise ReleaseError(f"Commit already has CalVer tag {candidate}. Check it with resume.")
+    for candidate in state.image_tags - set(state.refs) - {version}:
+        if version_key(candidate):
+            manifest = formal_image(registry, state, candidate)
+            if manifest and registry.labels(manifest).get(LABEL + "revision") == sha:
+                raise ReleaseError(f"Commit already has formal image {candidate}. Check it with resume.")
+
+
+def check_new(registry, state, sha, version, *, allow_older=False):
     if (
         version in state.names
         or registry.manifest(version)
         or registry.manifest(f"sha-{sha}")
     ):
         raise ReleaseError(f"Existing version or SHA tag conflicts with {version}. Reload the state.")
-    for candidate, commit in state.refs.items():
-        if commit == sha and version_key(candidate):
-            raise ReleaseError(f"Commit already has CalVer tag {candidate}. Check it with resume.")
-    for candidate in state.image_tags - set(state.refs):
-        if version_key(candidate):
-            manifest = formal_image(registry, state, candidate)
-            if manifest and registry.labels(manifest).get(LABEL + "revision") == sha:
-                raise ReleaseError(f"Commit already has formal image {candidate}. Check it with resume.")
-    if state.published() and version_key(state.published()[-1]) >= version_key(version):
+    check_unique_target(registry, state, sha, version)
+    if not allow_older and state.published() and version_key(state.published()[-1]) >= version_key(version):
         raise ReleaseError("The planned version is older than an existing published release.")
 
 
@@ -209,20 +215,18 @@ def generate_notes(version, sha, previous):
     return notes
 
 
-def plan(registry, mode, requested, dispatch_sha):
+def plan(registry, mode, version, sha, main_sha):
     state = State.load(registry)
     manifest, release = None, None
-    if mode == "resume":
-        if requested not in state.names:
-            raise ReleaseError("No existing release state matches the requested resume version.")
-        version = requested
-        report(f"- Resume version: `{version}`")
-        sha, manifest, release = inspect(registry, state, version, dispatch_sha)
+    existing = version in state.names or formal_image(registry, state, version) is not None
+    if existing:
+        actual_sha, manifest, release = inspect(registry, state, version, main_sha)
+        if actual_sha != sha:
+            raise ReleaseError("Existing release state conflicts with the reserved merge commit.")
+        check_unique_target(registry, state, sha, version)
     else:
-        sha = dispatch_sha
-        version = next_version(state.names, datetime.now(TOKYO))
-        check_new(registry, state, sha, version)
-    previous = "" if release else previous_release(registry, state, version, sha, dispatch_sha)
+        check_new(registry, state, sha, version, allow_older=mode != "release")
+    previous = "" if release and mode != "dry-run" else previous_release(registry, state, version, sha, main_sha)
     report(
         f"- Target commit: `{sha}`", f"- CalVer: `{version}`",
         f"- Comparison: `{previous or ('existing release' if release else 'initial history')}`",
@@ -231,18 +235,35 @@ def plan(registry, mode, requested, dispatch_sha):
     )
     return {
         "version": version, "sha": sha, "previous": previous,
-        "build": "false" if manifest else "true",
+        "build": "true" if not manifest or mode == "dry-run" else "false",
         "digest": manifest[0] if manifest else "",
+        "existing": "true" if existing else "false",
     }
 
 
 def check_legacy_workflow():
-    endpoint = f"actions/workflows/{LEGACY_WORKFLOW}"
-    if gh(endpoint)["state"] not in ("disabled_manually", "deleted"):
+    legacy = [
+        workflow for page in gh("actions/workflows?per_page=100", paginate=True)
+        for workflow in page["workflows"] if workflow["path"] == LEGACY_PATH
+    ]
+    if any(item["state"] not in ("disabled_manually", "deleted") for item in legacy):
         raise ReleaseError("Disable the legacy upload.yml workflow and drain its runs. See docs/release.md.")
-    for page in gh(endpoint + "/runs?per_page=100", paginate=True):
-        if any(run["status"] != "completed" for run in page["workflow_runs"]):
-            raise ReleaseError("A legacy upload.yml run is still pending or running.")
+    for branch in ("main", "develop"):
+        files = gh(f"contents/.github/workflows?ref={branch}")
+        if any(item["path"] == LEGACY_PATH for item in files) and not any(
+            item["state"] == "disabled_manually" for item in legacy
+        ):
+            raise ReleaseError(f"Legacy upload.yml is present on {branch} without a confirmed disablement.")
+    legacy_ids = {item["id"] for item in legacy}
+    for status in LIVE_RUN_STATUSES:
+        pages = gh(f"actions/runs?status={status}&per_page=100", paginate=True)
+        for page in pages:
+            # GitHub caps filtered lists at 1,000 results.
+            if page["total_count"] >= 1000:
+                raise ReleaseError("Too many unfinished Actions runs to verify the legacy workflow state.")
+            for run in page["workflow_runs"]:
+                if run["path"].partition("@")[0] == LEGACY_PATH or run["workflow_id"] in legacy_ids:
+                    raise ReleaseError("A legacy upload.yml run is still pending or running.")
 
 
 def update_aliases(registry, version, manifest, dispatch_sha):
@@ -293,17 +314,18 @@ def ensure_tag(registry, tag, manifest, *, must_be_new=False):
         report(f"- Verified container tag: `{tag}`")
 
 
-def publish(registry, mode, version, sha, previous, dispatch_sha, archive, *, planned_digest=None):
+def publish(registry, mode, version, sha, previous, dispatch_sha, archive, *, planned_digest=None, allow_older=False):
     state = State.load(registry)
     manifest, release = None, None
     if mode == "resume":
         actual_sha, manifest, release = inspect(registry, state, version, dispatch_sha)
         if actual_sha != sha:
             raise ReleaseError("The release target changed since planning.")
-        if planned_digest and (manifest is None or manifest[0] != planned_digest):
+        if planned_digest is not None and (manifest[0] if manifest else "") != planned_digest:
             raise ReleaseError("The formal image digest changed since planning.")
+        check_unique_target(registry, state, sha, version)
     else:
-        check_new(registry, state, sha, version)
+        check_new(registry, state, sha, version, allow_older=allow_older)
     report(f"- Target commit: `{sha}`", f"- CalVer: `{version}`")
     if not manifest:
         if not archive:
@@ -367,9 +389,17 @@ def output(values):
 
 def main(action):
     mode = os.environ["RELEASE_MODE"]
-    dispatch_sha = validate_dispatch(mode, os.environ.get("RESUME_VERSION", ""))
+    requested = os.environ.get("RESUME_VERSION", "")
+    event_sha = validate_dispatch(mode, requested)
     if action == "plan":
-        output(plan(Registry(), mode, os.environ.get("RESUME_VERSION", ""), dispatch_sha))
+        from control import resolve_release
+
+        target = resolve_release(mode, requested, event_sha)
+        if target is None:
+            report("- Skipped: this main push did not merge a release PR.")
+            return
+        check_legacy_workflow()
+        output(plan(Registry(), mode, *target))
         return
 
     version = os.environ["VERSION"]
@@ -377,28 +407,30 @@ def main(action):
     previous = os.environ["PREVIOUS"]
     if not version_key(version) or (previous and previous != LEGACY_BASELINE and not version_key(previous)):
         raise ReleaseError("Invalid version or comparison passed from the planning job.")
-    if mode == "resume" and version != os.environ["RESUME_VERSION"]:
+    if requested and version != requested:
         raise ReleaseError("Planned version differs from the requested resume version.")
-    if mode in ("release", "dry-run") and sha != dispatch_sha:
-        raise ReleaseError("Planned commit differs from the dispatch SHA.")
     if action == "archive":
         image_digest, _ = archive_image(os.environ["IMAGE_ARCHIVE"], version, sha)
         report(f"- Built OCI digest: `{image_digest}`")
     elif action == "notes" and mode == "dry-run":
-        registry = Registry()
-        state = State.load(registry)
-        check_new(registry, state, sha, version)
-        if previous_release(registry, state, version, sha, dispatch_sha) != previous:
-            raise ReleaseError("The comparison changed since planning. Start a fresh dispatch.")
         generate_notes(version, sha, previous)
         report("- GitHub Release Notes preview generated successfully. No release was created.")
     elif action == "publish" and mode in ("release", "resume"):
+        from control import resolve_release
+
+        target = resolve_release(mode, requested, event_sha)
+        if target is None or target[:2] != (version, sha):
+            raise ReleaseError("The authorized release PR no longer matches the publication plan.")
         check_legacy_workflow()
-        planned_digest = os.environ.get("PLANNED_DIGEST")
+        planned_digest = os.environ["PLANNED_DIGEST"]
         if planned_digest:
             require_digest(planned_digest)
-        publish(Registry(write=True), mode, version, sha, previous, dispatch_sha,
-                os.environ.get("IMAGE_ARCHIVE"), planned_digest=planned_digest)
+        existing = os.environ["PLANNED_EXISTING"]
+        if existing not in ("true", "false"):
+            raise ReleaseError("The planning job did not report whether formal artifacts exist.")
+        publish(Registry(write=True), "resume" if existing == "true" else "release",
+                version, sha, previous, target[2],
+                os.environ.get("IMAGE_ARCHIVE"), planned_digest=planned_digest, allow_older=mode == "resume")
     else:
         raise ReleaseError("Unexpected release action or mode.")
 

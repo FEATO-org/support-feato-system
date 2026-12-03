@@ -1,6 +1,8 @@
-name: Release SFS
+name: Publish SFS Release (main only)
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       mode:
@@ -10,11 +12,10 @@ on:
         type: choice
         options:
           - dry-run
-          - release
           - resume
       version:
-        description: Existing CalVer for resume only
-        required: false
+        description: Reserved CalVer of a merged release PR
+        required: true
         type: string
 
 permissions: {}
@@ -24,7 +25,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RELEASE_MODE: ${{ inputs.mode }}
+  RELEASE_MODE: ${{ github.event_name == 'push' && 'release' || inputs.mode }}
   RESUME_VERSION: ${{ inputs.version }}
   PYTHONDONTWRITEBYTECODE: '1'
 
@@ -38,13 +39,17 @@ jobs:
     timeout-minutes: 5
     # Draft visibility and the non-persisting generate-notes API require write access.
     permissions:
+      actions: read
+      attestations: read
       contents: write
+      pull-requests: read
     outputs:
       version: ${{ steps.plan.outputs.version }}
       sha: ${{ steps.plan.outputs.sha }}
       previous: ${{ steps.plan.outputs.previous }}
       build: ${{ steps.plan.outputs.build }}
       digest: ${{ steps.plan.outputs.digest }}
+      existing: ${{ steps.plan.outputs.existing }}
     steps:
       - name: Record execution and reject invalid refs
         run: |
@@ -53,21 +58,26 @@ jobs:
             printf -- '- Mode: %s\n- Dispatch ref: %s\n- Dispatch SHA: %s\n' "$RELEASE_MODE" "$GITHUB_REF" "$GITHUB_SHA"
           } >> "$GITHUB_STEP_SUMMARY"
           if [[ "$GITHUB_REF" != refs/heads/main ]]; then
-            echo 'Select main when dispatching Release SFS.' >&2
+            echo 'Run Publish SFS Release on main.' >&2
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.event_name == 'push' && github.event.before || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Resolve release state and freeze the version
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/release/release.py plan
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push && ! -f scripts/release/control.py ]]; then
+            echo 'Release automation is not yet present on the previous main commit. Skipping the bootstrap push.'
+            exit 0
+          fi
+          python3 scripts/release/release.py plan
       - name: Generate GitHub Release Notes preview
-        if: inputs.mode == 'dry-run'
+        if: inputs.mode == 'dry-run' && steps.plan.outputs.version != ''
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.plan.outputs.version }}
@@ -80,12 +90,10 @@ jobs:
           RESULT: ${{ job.status }}
         run: |
           printf '\n- Plan: **%s**\n' "$RESULT" >> "$GITHUB_STEP_SUMMARY"
-          if [[ "$RELEASE_MODE" == dry-run ]]; then
-            printf -- '- The proposed version was not reserved.\n' >> "$GITHUB_STEP_SUMMARY"
-          fi
 
   verify:
     needs: plan
+    if: needs.plan.outputs.version != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -94,13 +102,13 @@ jobs:
       artifact: ${{ steps.artifact.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.plan.outputs.build == 'true'
+        if: needs.plan.outputs.build == 'true' || inputs.mode == 'dry-run'
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.event_name == 'push' && github.event.before || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Extract pinned source
-        if: needs.plan.outputs.build == 'true'
+        if: needs.plan.outputs.build == 'true' || inputs.mode == 'dry-run'
         id: source
         env:
           TARGET_SHA: ${{ needs.plan.outputs.sha }}
@@ -117,22 +125,23 @@ jobs:
           [[ "$go_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "go-version=$go_version" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: needs.plan.outputs.build == 'true'
+        if: needs.plan.outputs.build == 'true' || inputs.mode == 'dry-run'
         with:
           go-version: ${{ steps.source.outputs.go-version }}
           cache-dependency-path: ${{ runner.temp }}/source/go.sum
+          cache: ${{ inputs.mode != 'dry-run' }}
       - name: Test pinned Go source
         id: tests
-        if: needs.plan.outputs.build == 'true'
+        if: needs.plan.outputs.build == 'true' || inputs.mode == 'dry-run'
         working-directory: ${{ runner.temp }}/source
         run: |
           go mod verify
           go test -mod=readonly ./...
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        if: needs.plan.outputs.build == 'true'
+        if: needs.plan.outputs.build == 'true' || inputs.mode == 'dry-run'
       - name: Export verified production image
         id: image
-        if: needs.plan.outputs.build == 'true'
+        if: needs.plan.outputs.build == 'true' || inputs.mode == 'dry-run'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ runner.temp }}/source
@@ -140,7 +149,7 @@ jobs:
           push: false
           outputs: type=oci,dest=${{ runner.temp }}/sfs.oci.tar
           cache-from: type=gha,scope=sfs-release
-          cache-to: type=gha,scope=sfs-release,mode=max
+          cache-to: ${{ (github.event_name == 'push' || inputs.mode != 'dry-run') && 'type=gha,scope=sfs-release,mode=max' || '' }}
           provenance: false
           sbom: false
           build-args: GO_VERSION=${{ steps.source.outputs.go-version }}
@@ -149,7 +158,7 @@ jobs:
             org.opencontainers.image.version=${{ needs.plan.outputs.version }}
             org.opencontainers.image.revision=${{ needs.plan.outputs.sha }}
       - name: Verify built manifest and OCI metadata
-        if: needs.plan.outputs.build == 'true'
+        if: needs.plan.outputs.build == 'true' || inputs.mode == 'dry-run'
         env:
           VERSION: ${{ needs.plan.outputs.version }}
           TARGET_SHA: ${{ needs.plan.outputs.sha }}
@@ -170,7 +179,7 @@ jobs:
         if: always()
         env:
           RESULT: ${{ job.status }}
-          MODE: ${{ inputs.mode }}
+          MODE: ${{ env.RELEASE_MODE }}
           TESTS: ${{ steps.tests.outcome }}
           BUILD: ${{ steps.image.outcome }}
         run: |
@@ -178,18 +187,20 @@ jobs:
           printf '\n- Verification: **%s**\n- Go tests: **%s**\n- Container build: **%s**\n' "$RESULT" "$TESTS" "$BUILD" >> "$GITHUB_STEP_SUMMARY"
 
   publish:
-    if: github.ref == 'refs/heads/main' && (inputs.mode == 'release' || inputs.mode == 'resume')
+    if: github.ref == 'refs/heads/main' && needs.plan.outputs.version != '' && (github.event_name == 'push' || inputs.mode == 'resume')
     needs: [plan, verify]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       actions: read
+      attestations: read
       contents: write
       packages: write
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.event_name == 'push' && github.event.before || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Install image transfer tool
@@ -217,6 +228,7 @@ jobs:
           TARGET_SHA: ${{ needs.plan.outputs.sha }}
           PREVIOUS: ${{ needs.plan.outputs.previous }}
           PLANNED_DIGEST: ${{ needs.plan.outputs.digest }}
+          PLANNED_EXISTING: ${{ needs.plan.outputs.existing }}
           IMAGE_ARCHIVE: ${{ needs.plan.outputs.build == 'true' && format('{0}/sfs.oci.tar', runner.temp) || '' }}
         run: python3 scripts/release/release.py publish
       - name: Summarize publication
@@ -227,5 +239,5 @@ jobs:
         run: |
           printf '\n- Publication result: **%s**\n' "$RESULT" >> "$GITHUB_STEP_SUMMARY"
           if [[ "$RESULT" != success ]]; then
-            printf -- '- Inspect Git, GHCR and GitHub Release state. If any formal artifact exists, dispatch resume from main with version %s. See docs/release.md.\n' "$VERSION" >> "$GITHUB_STEP_SUMMARY"
+            printf -- '- Inspect Git, GHCR and GitHub Release state. Dispatch resume from main with version %s. See docs/release.md.\n' "$VERSION" >> "$GITHUB_STEP_SUMMARY"
           fi

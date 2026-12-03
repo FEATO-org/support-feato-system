@@ -1,0 +1,109 @@
+name: Prepare SFS Release (develop only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Preparation mode
+        required: true
+        default: prepare
+        type: choice
+        options:
+          - prepare
+          - dry-run
+      recovery_version:
+        description: Existing reservation to recover after an interrupted preparation
+        required: false
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: sfs-container-release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PREPARE_MODE: ${{ inputs.mode }}
+  RECOVERY_VERSION: ${{ inputs.recovery_version }}
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      attestations: write
+      contents: write
+      id-token: write
+      pull-requests: read
+    steps:
+      - name: Check dispatch and app configuration
+        env:
+          APP_CLIENT_ID: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        run: |
+          if [[ "$GITHUB_REPOSITORY" != FEATO-org/support-feato-system || "$GITHUB_REF" != refs/heads/develop ]]; then
+            echo 'Run Prepare SFS Release on the develop branch of FEATO-org/support-feato-system.' >&2
+            exit 1
+          fi
+          if [[ -z "$APP_CLIENT_ID" || -z "$APP_PRIVATE_KEY" ]]; then
+            echo 'Set RELEASE_APP_CLIENT_ID and RELEASE_APP_PRIVATE_KEY before preparing a release.' >&2
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch the current main history
+        run: git fetch --no-tags origin main
+      - name: Create scoped GitHub App token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: FEATO-org
+          repositories: support-feato-system
+          permission-contents: read
+          permission-pull-requests: write
+      - name: Verify app installation and permissions
+        id: auth
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+        run: python3 scripts/release/control.py prepare-auth
+      - name: Validate and plan the release reservation
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_BOT_ID: ${{ steps.auth.outputs.bot_id }}
+        run: python3 scripts/release/control.py prepare
+      - name: Attest the planned reservation
+        if: inputs.mode == 'prepare' && steps.prepare.outputs.proceed == 'true' && steps.prepare.outputs.new_reservation == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/sfs-reservation.json
+          push-to-registry: false
+      - name: Create or recover the reservation and release branch
+        if: inputs.mode == 'prepare' && steps.prepare.outputs.proceed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.prepare.outputs.version }}
+          TARGET_SHA: ${{ steps.prepare.outputs.sha }}
+          APP_BOT_ID: ${{ steps.auth.outputs.bot_id }}
+        run: python3 scripts/release/control.py reserve
+      - name: Open the release pull request
+        if: inputs.mode == 'prepare' && steps.prepare.outputs.proceed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          VERSION: ${{ steps.prepare.outputs.version }}
+          TARGET_SHA: ${{ steps.prepare.outputs.sha }}
+          PREVIOUS: ${{ steps.prepare.outputs.previous }}
+          APP_BOT_ID: ${{ steps.auth.outputs.bot_id }}
+        run: python3 scripts/release/control.py open-pr
