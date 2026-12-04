@@ -68,6 +68,15 @@ func GradeNames(grade string) []string {
 // before week. Cancelled races must be omitted. Future confirmed schedules are
 // not history and must be protected by the persistence layer's unique week key.
 func GenerateSchedule(ctx context.Context, master Master, week time.Time, seed int64, history []Schedule) (Schedule, error) {
+	return generateSchedule(ctx, master, week, seed, history, false)
+}
+
+// GenerateScheduleCandidate runs the P1.1 research algorithm for offline evaluation.
+func GenerateScheduleCandidate(ctx context.Context, master Master, week time.Time, seed int64, history []Schedule) (Schedule, error) {
+	return generateSchedule(ctx, master, week, seed, history, true)
+}
+
+func generateSchedule(ctx context.Context, master Master, week time.Time, seed int64, history []Schedule, exploreLineups bool) (Schedule, error) {
 	week = week.In(jst)
 	if week.Weekday() != time.Monday || week.Hour() != 0 || week.Minute() != 0 || week.Second() != 0 || week.Nanosecond() != 0 {
 		return Schedule{}, fmt.Errorf("week must be Monday 00:00 JST")
@@ -94,7 +103,7 @@ func GenerateSchedule(ctx context.Context, master Master, week time.Time, seed i
 			return Schedule{}, err
 		}
 		rng := rand.New(rand.NewSource(seed + int64(attempt)*7919))
-		candidate, ok := buildWeek(master, week, seed, history, rng, attempt, false)
+		candidate, ok := buildWeek(master, week, seed, history, rng, attempt, false, exploreLineups)
 		if !ok {
 			continue
 		}
@@ -110,7 +119,7 @@ func GenerateSchedule(ctx context.Context, master Master, week time.Time, seed i
 		if err := ctx.Err(); err != nil {
 			return Schedule{}, err
 		}
-		fallback, ok := buildWeek(master, week, seed, history, rand.New(rand.NewSource(seed+100*7919)), 100, true)
+		fallback, ok := buildWeek(master, week, seed, history, rand.New(rand.NewSource(seed+100*7919)), 100, true, exploreLineups)
 		if !ok {
 			return Schedule{}, fmt.Errorf("no valid weekly schedule after 100 attempts")
 		}
@@ -119,7 +128,7 @@ func GenerateSchedule(ctx context.Context, master Master, week time.Time, seed i
 		}
 		return fallback, nil
 	}
-	optimizeWeek(master, &best, history, rand.New(rand.NewSource(seed+999983)))
+	optimizeWeek(master, &best, history, rand.New(rand.NewSource(seed+999983)), exploreLineups)
 	return best, nil
 }
 
@@ -165,7 +174,7 @@ func allConditions(master Master) []raceCondition {
 	return conditions
 }
 
-func buildWeek(master Master, week time.Time, seed int64, history []Schedule, rng *rand.Rand, attempt int, allowCancel bool) (Schedule, bool) {
+func buildWeek(master Master, week time.Time, seed int64, history []Schedule, rng *rand.Rand, attempt int, allowCancel, exploreLineups bool) (Schedule, bool) {
 	conditions := allConditions(master)
 	if len(conditions) == 0 {
 		return Schedule{}, false
@@ -284,7 +293,7 @@ func buildWeek(master Master, week time.Time, seed int64, history []Schedule, rn
 			names := gradeNames[race.Grade]
 			race.Name = names[rng.Intn(len(names))]
 		}
-		entries, threshold := selectEntries(master, race, history, s.Races, rng, attempt%2 != 0)
+		entries, threshold := selectLineup(master, race, history, s.Races, rng, attempt%2 != 0, exploreLineups)
 		// Retry different valid courses before accepting a reduced field or
 		// releasing a restriction. Keep the strongest candidate found.
 		target := 6
@@ -307,7 +316,7 @@ func buildWeek(master Master, week time.Time, seed int64, history []Schedule, rn
 				tried[[2]int{alternative.course.ID, alternative.distance}] = true
 				candidate := race
 				candidate.CourseID, candidate.Distance = alternative.course.ID, alternative.distance
-				alternativeEntries, alternativeThreshold := selectEntries(master, candidate, history, s.Races, rng, attempt%2 != 0)
+				alternativeEntries, alternativeThreshold := selectLineup(master, candidate, history, s.Races, rng, attempt%2 != 0, exploreLineups)
 				if len(alternativeEntries) > len(entries) || len(alternativeEntries) == len(entries) && alternativeThreshold > threshold {
 					race = candidate
 					entries, threshold = alternativeEntries, alternativeThreshold
@@ -316,7 +325,7 @@ func buildWeek(master Master, week time.Time, seed int64, history []Schedule, rn
 		}
 		if len(entries) < 4 && race.FilliesOnly {
 			race.FilliesOnly = false
-			entries, threshold = selectEntries(master, race, history, s.Races, rng, attempt%2 != 0)
+			entries, threshold = selectLineup(master, race, history, s.Races, rng, attempt%2 != 0, exploreLineups)
 		}
 		if len(entries) < 4 {
 			if !allowCancel {
@@ -409,6 +418,36 @@ func chooseCondition(conditions []raceCondition, history []Schedule, current []R
 }
 
 func selectEntries(master Master, race Race, history []Schedule, current []Race, rng *rand.Rand, preferStandard bool) ([]Entry, int) {
+	return selectEntriesExcluding(master, race, history, current, rng, preferStandard, 0)
+}
+
+func selectLineup(master Master, race Race, history []Schedule, current []Race, rng *rand.Rand, preferStandard, exploreLineups bool) ([]Entry, int) {
+	entries, threshold := selectEntries(master, race, history, current, rng, preferStandard)
+	if !exploreLineups || !preferStandard || len(entries) < 4 {
+		return entries, threshold
+	}
+	// Exclude one selected horse to produce a distinct lineup with the same size and threshold.
+	omit := entries[rng.Intn(len(entries))].HorseID
+	alternative, altThreshold := selectEntriesExcluding(master, race, history, current, rng, preferStandard, omit)
+	if len(alternative) != len(entries) || altThreshold != threshold {
+		return entries, threshold
+	}
+	a, b := race, race
+	a.Entries, a.DistanceThreshold = entries, threshold
+	b.Entries, b.DistanceThreshold = alternative, altThreshold
+	quality := func(candidate Race) float64 {
+		races := append(append([]Race(nil), current...), candidate)
+		sort.Slice(races, func(i, j int) bool { return races[i].Start.Before(races[j].Start) })
+		week := Schedule{Week: WeekStart(candidate.Start), Races: races}
+		return weekQuality(master, week, history) + 2*weeklySelectionScore(master, week, history)
+	}
+	if quality(b) > quality(a) {
+		return alternative, threshold
+	}
+	return entries, threshold
+}
+
+func selectEntriesExcluding(master Master, race Race, history []Schedule, current []Race, rng *rand.Rand, preferStandard bool, omit int) ([]Entry, int) {
 	week := WeekStart(race.Start)
 	var past []Race
 	for _, s := range history {
@@ -435,7 +474,7 @@ func selectEntries(master Master, race Race, history []Schedule, current []Race,
 	class := DistanceGroup(race.Distance)
 	eligible := make([]Horse, 0, len(master.Horses))
 	for _, h := range master.Horses {
-		if race.Division == 2 && h.Division != 2 || race.FilliesOnly && h.Sex != "female" {
+		if omit != 0 && h.ID == omit || race.Division == 2 && h.Division != 2 || race.FilliesOnly && h.Sex != "female" {
 			continue
 		}
 		ok := true
@@ -675,13 +714,17 @@ func weekQuality(master Master, s Schedule, history []Schedule) float64 {
 
 // Whole-week exchange preserves every constraint and aptitude threshold. The
 // scoring considers prior and same-week groups as a whole.
-func optimizeWeek(master Master, schedule *Schedule, history []Schedule, rng *rand.Rand) {
+func optimizeWeek(master Master, schedule *Schedule, history []Schedule, rng *rand.Rand, exploreLineups bool) {
 	horses := map[int]Horse{}
 	for _, h := range master.Horses {
 		horses[h.ID] = h
 	}
 	score := weeklyCandidateQuality(master, *schedule, history)
 	for attempt := 0; attempt < 40; attempt++ {
+		if exploreLineups && attempt%2 == 0 {
+			score = tryEntrantReplacement(master, schedule, history, rng, horses, score)
+			continue
+		}
 		i, j := rng.Intn(len(schedule.Races)), rng.Intn(len(schedule.Races))
 		if i == j {
 			continue
@@ -695,7 +738,7 @@ func optimizeWeek(master Master, schedule *Schedule, history []Schedule, rng *ra
 		if ah.Distance[DistanceGroup(b.Distance)] < b.DistanceThreshold || bh.Distance[DistanceGroup(a.Distance)] < a.DistanceThreshold {
 			continue
 		}
-		if ah.Distance[DistanceGroup(b.Distance)] < ah.Distance[DistanceGroup(a.Distance)] || bh.Distance[DistanceGroup(a.Distance)] < bh.Distance[DistanceGroup(b.Distance)] {
+		if !exploreLineups && (ah.Distance[DistanceGroup(b.Distance)] < ah.Distance[DistanceGroup(a.Distance)] || bh.Distance[DistanceGroup(a.Distance)] < bh.Distance[DistanceGroup(b.Distance)]) {
 			continue
 		}
 		if ah.Division == a.Division && ah.Division != b.Division || bh.Division == b.Division && bh.Division != a.Division {
@@ -711,6 +754,28 @@ func optimizeWeek(master Master, schedule *Schedule, history []Schedule, rng *ra
 		}
 		a.Entries[ai].HorseID, b.Entries[bi].HorseID = b.Entries[bi].HorseID, a.Entries[ai].HorseID
 	}
+}
+
+func tryEntrantReplacement(master Master, schedule *Schedule, history []Schedule, rng *rand.Rand, horses map[int]Horse, score float64) float64 {
+	race := &schedule.Races[rng.Intn(len(schedule.Races))]
+	if len(race.Entries) == 0 {
+		return score
+	}
+	entry := &race.Entries[rng.Intn(len(race.Entries))]
+	original := entry.HorseID
+	replacement := master.Horses[rng.Intn(len(master.Horses))]
+	if replacement.ID == original || replacement.Division != horses[original].Division || replacement.Distance[DistanceGroup(race.Distance)] < race.DistanceThreshold {
+		return score
+	}
+	entry.HorseID = replacement.ID
+	if ValidateSchedule(master, *schedule, history) == nil {
+		next := weeklyCandidateQuality(master, *schedule, history)
+		if next > score {
+			return next
+		}
+	}
+	entry.HorseID = original
+	return score
 }
 
 // ValidateSchedule checks the non-negotiable entry, course and timing rules,

@@ -110,13 +110,18 @@ func runSimulation(ctx context.Context, flags *flag.FlagSet, args []string, out 
 	seeds := flags.Int("seeds", 2, "number of independent program histories")
 	weeks := flags.Int("weeks", 52, "weeks per program history")
 	firstSeed := flags.Int64("seed", 1, "first seed in each consecutive seed range")
+	candidate := flags.Bool("p011-candidate", false, "evaluate the P1.1 lineup and replacement algorithm")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if *masters < 0 || *seeds < 0 || *weeks < 1 || flags.NArg() != 0 {
 		return errors.New("use non-negative master and season counts and a positive week count")
 	}
-	report, err := usecase.SimulateRacing(ctx, *masters, *seeds, *weeks, *firstSeed)
+	simulate := usecase.SimulateRacing
+	if *candidate {
+		simulate = usecase.SimulateRacingCandidate
+	}
+	report, err := simulate(ctx, *masters, *seeds, *weeks, *firstSeed)
 	if writeErr := writeJSON(out, report); writeErr != nil {
 		return writeErr
 	}
