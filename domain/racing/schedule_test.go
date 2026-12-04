@@ -102,3 +102,19 @@ func TestD1OnlyRemainsASelectableCandidate(t *testing.T) {
 		}
 	}
 }
+
+func TestRaceRestUsesPublishedSlotsAndActualJSTDay(t *testing.T) {
+	sunday := time.Date(2027, 1, 10, 21, 0, 0, 0, jst)
+	monday := NextRaceSlot(sunday)
+	tuesdayMorning := monday.AddDate(0, 0, 1)
+	if !raceRestConflict(Race{Start: sunday}, Race{Start: monday}) {
+		t.Fatal("ignored adjacent slots across the week boundary")
+	}
+	if raceRestConflict(Race{Start: monday.Add(time.Second), ScheduledStart: monday}, Race{Start: tuesdayMorning}) {
+		t.Fatal("applied the old minimum elapsed time")
+	}
+	delayedSunday := Race{Start: sunday.Add(4 * time.Hour), ScheduledStart: sunday}
+	if !raceRestConflict(delayedSunday, Race{Start: NextRaceSlot(monday)}) {
+		t.Fatal("ignored same-day actual start after midnight")
+	}
+}

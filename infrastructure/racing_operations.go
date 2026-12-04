@@ -194,6 +194,7 @@ func actualScheduleInput(t *racingFinanceTx, week string) (racing.Master, []raci
 					return master, nil, time.Time{}, usecase.ErrFinanceInvariant
 				}
 				history[i].Races[j] = race.Input.Race
+				history[i].Races[j].ScheduledStart = race.Scheduled
 				history[i].Races[j].Start = race.ActualStart
 			default:
 				return master, nil, time.Time{}, usecase.ErrFinanceState

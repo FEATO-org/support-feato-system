@@ -466,15 +466,15 @@ func (m *RacingMetrics) observeEntryRules(master racing.Master, schedule racing.
 	for _, horse := range master.Horses {
 		horses[horse.ID] = horse
 	}
-	latest := make(map[int]time.Time)
+	latest := make(map[int]racing.Race)
 	if len(history) > 0 {
 		for _, race := range history[len(history)-1].Races {
 			if race.Cancelled {
 				continue
 			}
 			for _, entry := range race.Entries {
-				if race.Start.After(latest[entry.HorseID]) {
-					latest[entry.HorseID] = race.Start
+				if race.Start.After(latest[entry.HorseID].Start) {
+					latest[entry.HorseID] = race
 				}
 			}
 		}
@@ -495,10 +495,24 @@ func (m *RacingMetrics) observeEntryRules(master racing.Master, schedule racing.
 			if horse.Division == 1 {
 				d1++
 			}
-			if start, ok := latest[entry.HorseID]; ok && race.Start.Sub(start) < 24*time.Hour {
-				m.RestViolations++
+			if prior, ok := latest[entry.HorseID]; ok {
+				conflict := race.Start.Sub(prior.Start) < 24*time.Hour
+				if schedule.Version == racing.SlotScheduleVersion {
+					priorSlot, slot := prior.ScheduledStart, race.ScheduledStart
+					if priorSlot.IsZero() {
+						priorSlot = prior.Start
+					}
+					if slot.IsZero() {
+						slot = race.Start
+					}
+					conflict = racing.NextRaceSlot(priorSlot).Equal(slot) ||
+						prior.Start.In(financeJST).Format(financeDate) == race.Start.In(financeJST).Format(financeDate)
+				}
+				if conflict {
+					m.RestViolations++
+				}
 			}
-			latest[entry.HorseID] = race.Start
+			latest[entry.HorseID] = race
 		}
 		if race.Division == 1 && d1 < divOneMinimum[len(race.Entries)] {
 			m.EligibilityViolations++

@@ -21,6 +21,7 @@ type Schedule struct {
 
 type Race struct {
 	Start             time.Time
+	ScheduledStart    time.Time `json:"-"`
 	Division          int
 	CourseID          int
 	Distance          int
@@ -47,6 +48,7 @@ const (
 	LegacyScheduleVersion    = "1"
 	OptimizedScheduleVersion = "2"
 	V9ScheduleVersion        = "3"
+	SlotScheduleVersion      = "4"
 	ScheduleVersion          = LegacyScheduleVersion
 )
 
@@ -100,7 +102,7 @@ func GenerateScheduleVersion(ctx context.Context, master Master, week time.Time,
 			return Schedule{}, fmt.Errorf("unsupported historical schedule version %q", s.Version)
 		}
 		for _, race := range s.Races {
-			if !race.Start.Before(week) {
+			if !beforeScheduleWeek(race, week, version) {
 				return Schedule{}, fmt.Errorf("history contains a race on or after the target week")
 			}
 		}
@@ -448,12 +450,12 @@ func chooseCondition(conditions []raceCondition, history []Schedule, current []R
 }
 
 func selectEntries(master Master, race Race, history []Schedule, current []Race, rng *rand.Rand, preferStandard bool) ([]Entry, int) {
-	return selectEntriesExcluding(master, race, history, current, rng, preferStandard, 0, nil, false)
+	return selectEntriesExcluding(master, race, history, current, rng, preferStandard, 0, nil, LegacyScheduleVersion)
 }
 
 func selectLineup(master Master, race Race, history []Schedule, current []Race, rng *rand.Rand, preferStandard bool, search scheduleSearch, slot int, reason string) ([]Entry, int) {
 	observe := search.poolObserver(race, slot, len(current), reason)
-	entries, threshold := selectEntriesExcluding(master, race, history, current, rng, preferStandard, 0, observe, search.version == V9ScheduleVersion)
+	entries, threshold := selectEntriesExcluding(master, race, history, current, rng, preferStandard, 0, observe, search.version)
 	if !optimizedSchedule(search.version) || !preferStandard || len(entries) < 4 {
 		return entries, threshold
 	}
@@ -462,7 +464,7 @@ func selectLineup(master Master, race Race, history []Schedule, current []Race, 
 	if search.trace != nil {
 		search.trace.LineupAlternatives++
 	}
-	alternative, altThreshold := selectEntriesExcluding(master, race, history, current, rng, preferStandard, omit, search.poolObserver(race, slot, len(current), reason+"-alternative"), search.version == V9ScheduleVersion)
+	alternative, altThreshold := selectEntriesExcluding(master, race, history, current, rng, preferStandard, omit, search.poolObserver(race, slot, len(current), reason+"-alternative"), search.version)
 	if len(alternative) != len(entries) || altThreshold != threshold {
 		return entries, threshold
 	}
@@ -487,7 +489,7 @@ func selectLineup(master Master, race Race, history []Schedule, current []Race, 
 	return entries, threshold
 }
 
-func selectEntriesExcluding(master Master, race Race, history []Schedule, current []Race, rng *rand.Rand, preferStandard bool, omit int, observe func([]Horse, int), challenge bool) ([]Entry, int) {
+func selectEntriesExcluding(master Master, race Race, history []Schedule, current []Race, rng *rand.Rand, preferStandard bool, omit int, observe func([]Horse, int), version string) ([]Entry, int) {
 	week := WeekStart(race.Start)
 	var past []Race
 	for _, s := range history {
@@ -512,6 +514,7 @@ func selectEntriesExcluding(master Master, race Race, history []Schedule, curren
 		}
 	}
 	class := DistanceGroup(race.Distance)
+	challenge := challengeSchedule(version)
 	eligible := make([]Horse, 0, len(master.Horses))
 	for _, h := range master.Horses {
 		if omit != 0 && h.ID == omit && !challenge || race.Division == 2 && h.Division != 2 || race.FilliesOnly && h.Sex != "female" {
@@ -520,7 +523,7 @@ func selectEntriesExcluding(master Master, race Race, history []Schedule, curren
 		ok := true
 		for _, old := range past {
 			for _, entry := range old.Entries {
-				if entry.HorseID == h.ID && (sameDate(old.Start, race.Start) || absDuration(race.Start.Sub(old.Start)) < 24*time.Hour) {
+				if entry.HorseID == h.ID && scheduleRestConflict(old, race, version) {
 					ok = false
 				}
 			}
@@ -667,11 +670,41 @@ func sameDate(a, b time.Time) bool {
 	a, b = a.In(jst), b.In(jst)
 	return a.Year() == b.Year() && a.YearDay() == b.YearDay()
 }
-func absDuration(d time.Duration) time.Duration {
-	if d < 0 {
-		return -d
+
+// NextRaceSlot describes the two daily published slots, including the week
+// boundary. Callers must update this calendar when the daily card changes.
+func NextRaceSlot(start time.Time) time.Time {
+	start = start.In(jst)
+	if start.Hour() == 21 {
+		return start.Add(15*time.Hour + 30*time.Minute)
 	}
-	return d
+	return start.Add(8*time.Hour + 30*time.Minute)
+}
+
+func (r Race) plannedStart() time.Time {
+	if !r.ScheduledStart.IsZero() {
+		return r.ScheduledStart
+	}
+	return r.Start
+}
+
+func beforeScheduleWeek(r Race, week time.Time, version string) bool {
+	if version == SlotScheduleVersion {
+		return r.plannedStart().Before(week) && r.Start.Before(week.Add(12*time.Hour+30*time.Minute))
+	}
+	return r.Start.Before(week)
+}
+
+func scheduleRestConflict(a, b Race, version string) bool {
+	if version == SlotScheduleVersion {
+		return raceRestConflict(a, b)
+	}
+	return sameDate(a.Start, b.Start) || a.Start.Sub(b.Start).Abs() < 24*time.Hour
+}
+
+func raceRestConflict(a, b Race) bool {
+	x, y := a.plannedStart(), b.plannedStart()
+	return sameDate(a.Start, b.Start) || NextRaceSlot(x).Equal(y) || NextRaceSlot(y).Equal(x)
 }
 
 func weeklyCandidateQuality(master Master, schedule Schedule, history []Schedule) float64 {
@@ -882,7 +915,7 @@ func ValidateSchedule(master Master, schedule Schedule, history []Schedule) erro
 			return fmt.Errorf("unsupported historical schedule version %q", s.Version)
 		}
 		for _, r := range s.Races {
-			if !r.Start.Before(schedule.Week) {
+			if !beforeScheduleWeek(r, schedule.Week, schedule.Version) {
 				return fmt.Errorf("history overlaps target week")
 			}
 			if !r.Start.Before(schedule.Week.Add(-24 * time.Hour)) {
@@ -1000,7 +1033,7 @@ func ValidateSchedule(master Master, schedule Schedule, history []Schedule) erro
 			}
 			for _, old := range prior {
 				for _, entry := range old.Entries {
-					if entry.HorseID == e.HorseID && (sameDate(old.Start, r.Start) || absDuration(r.Start.Sub(old.Start)) < 24*time.Hour) {
+					if entry.HorseID == e.HorseID && scheduleRestConflict(old, r, schedule.Version) {
 						return fmt.Errorf("horse %d violates rest interval", e.HorseID)
 					}
 				}
