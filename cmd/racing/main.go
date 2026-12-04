@@ -52,17 +52,20 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 func runAdmin(ctx context.Context, flags *flag.FlagSet, args []string, getenv func(string) string, out io.Writer) error {
 	seed := flags.Int64("seed", 0, "explicit signed 64-bit generation seed (required)")
 	dryRun := flags.Bool("dry-run", false, "generate and validate without writing to the database")
-	var weekArg, version *string
+	var weekArg, version, masterVersion *string
 	if flags.Name() == "schedule" {
 		weekArg = flags.String("week", "", "JST Monday date in YYYY-MM-DD format (required)")
-		version = flags.String("schedule-version", racing.ScheduleVersion, "schedule generator version (1 or 2)")
+		version = flags.String("schedule-version", "", "schedule generator version (1, 2 or 3; defaults from stored master)")
+	} else {
+		masterVersion = flags.String("master-version", racing.DefaultMasterVersion, "master generator version (1 or 2)")
 	}
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	hasSeed := false
+	hasSeed, hasScheduleVersion := false, false
 	flags.Visit(func(f *flag.Flag) {
 		hasSeed = hasSeed || f.Name == "seed"
+		hasScheduleVersion = hasScheduleVersion || f.Name == "schedule-version"
 	})
 	if !hasSeed || flags.NArg() != 0 {
 		return errors.New("supply -seed and use flags for all arguments")
@@ -93,13 +96,19 @@ func runAdmin(ctx context.Context, flags *flag.FlagSet, args []string, getenv fu
 		service = usecase.NewRacing(infrastructure.NewRacingRepository(db))
 	}
 	if weekArg != nil {
-		schedule, err := service.ConfirmWeekVersion(ctx, week, *seed, *dryRun, *version)
+		var schedule racing.Schedule
+		var err error
+		if !hasScheduleVersion {
+			schedule, err = service.ConfirmWeek(ctx, week, *seed, *dryRun)
+		} else {
+			schedule, err = service.ConfirmWeekVersion(ctx, week, *seed, *dryRun, *version)
+		}
 		if err != nil {
 			return err
 		}
 		return writeJSON(out, schedule)
 	}
-	master, err := service.Initialize(ctx, *seed, *dryRun)
+	master, err := service.InitializeVersion(ctx, *seed, *dryRun, *masterVersion)
 	if err != nil {
 		return err
 	}

@@ -3,13 +3,19 @@ package racing
 // ScheduleSearchTrace records generation work, including attempts that were
 // discarded. A trace belongs to one GenerateScheduleVersion call.
 type ScheduleSearchTrace struct {
-	WeeklyAttempts       int
-	Fallback             bool
-	LocalAttempts        int
-	LineupAlternatives   int
-	ComparableLineups    int
-	SelectedAlternatives int
-	Pools                []ScheduleCandidatePool
+	WeeklyAttempts              int
+	Fallback                    bool
+	LocalAttempts               int
+	LineupAlternatives          int
+	ComparableLineups           int
+	SelectedAlternatives        int
+	Pools                       []ScheduleCandidatePool
+	ChallengeProposals          int `json:",omitempty"`
+	ChallengeInvalidated        int `json:",omitempty"`
+	ChallengeBeforeOptimization int `json:",omitempty"`
+	ChallengeFinal              int `json:",omitempty"`
+	ChallengeReplaced           int `json:",omitempty"`
+	ChallengeFallbacks          int `json:",omitempty"`
 }
 
 // ScheduleCandidatePool counts horses after qualification and spacing checks.
@@ -30,8 +36,14 @@ type scheduleSearch struct {
 }
 
 func supportedScheduleVersion(version string) bool {
-	return version == LegacyScheduleVersion || version == OptimizedScheduleVersion
+	return version == LegacyScheduleVersion || optimizedSchedule(version)
 }
+
+func optimizedSchedule(version string) bool {
+	return version == OptimizedScheduleVersion || version == V9ScheduleVersion
+}
+
+func SupportsScheduleVersion(version string) bool { return supportedScheduleVersion(version) }
 
 func (s scheduleSearch) poolObserver(race Race, slot, order int, reason string) func([]Horse, int) {
 	if s.trace == nil {

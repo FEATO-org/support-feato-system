@@ -9,9 +9,12 @@ import (
 	"unicode/utf8"
 )
 
-const masterVersion1 = "1"
-
-const MasterVersion = masterVersion1
+const (
+	LegacyMasterVersion  = "1"
+	V9MasterVersion      = "2"
+	MasterVersion        = LegacyMasterVersion
+	DefaultMasterVersion = V9MasterVersion
+)
 
 type Master struct {
 	Version  string
@@ -135,19 +138,46 @@ func repeatedCounts(counts []int) []int {
 	return result
 }
 
-func randomAbilities(r *rand.Rand, division, primary int) [5]int {
-	low, mode, high := 180.0, 260.0, 299.0
+type abilityTriangle struct{ low, mode, high float64 }
+
+var legacyD1Abilities = abilityTriangle{300, 330, 450}
+var legacyD2Abilities = abilityTriangle{180, 260, 299}
+var v9D1Abilities = abilityTriangle{300, 315, 390}
+var v9D2Abilities = abilityTriangle{180, 280, 320}
+
+const (
+	v9D1MixPurpose        = 221
+	v9AbilityTotalPurpose = 222
+)
+
+func (d abilityTriangle) total(u float64) int {
+	if u < (d.mode-d.low)/(d.high-d.low) {
+		return int(math.Round(d.low + math.Sqrt(u*(d.high-d.low)*(d.mode-d.low))))
+	}
+	return int(math.Round(d.high - math.Sqrt((1-u)*(d.high-d.low)*(d.high-d.mode))))
+}
+
+// V9ReferenceD1Draw identifies the original-distribution component of the D1 mixture.
+func V9ReferenceD1Draw(seed int64, horseID int) bool {
+	return draw(seed, horseID, v9D1MixPurpose) >= .9
+}
+
+func randomAbilities(r *rand.Rand, seed int64, id, division, primary int, version string) [5]int {
+	distribution := legacyD2Abilities
 	if division == 1 {
-		low, mode, high = 300, 330, 450
+		distribution = legacyD1Abilities
 	}
+	// Keep the original stream position for ability types, weights, and all other attributes.
 	u := r.Float64()
-	var target float64
-	if u < (mode-low)/(high-low) {
-		target = low + math.Sqrt(u*(high-low)*(mode-low))
-	} else {
-		target = high - math.Sqrt((1-u)*(high-low)*(high-mode))
+	if version == V9MasterVersion {
+		u = draw(seed, id, v9AbilityTotalPurpose)
+		if division == 2 {
+			distribution = v9D2Abilities
+		} else if !V9ReferenceD1Draw(seed, id) {
+			distribution = v9D1Abilities
+		}
 	}
-	total := int(math.Round(target))
+	total := distribution.total(u)
 	weights := [][5]float64{{20, 20, 20, 20, 20}, {30, 15, 25, 15, 15}, {15, 35, 15, 20, 15}, {20, 15, 35, 15, 15}, {15, 20, 15, 35, 15}, {20, 15, 15, 15, 35}, {35, 30, 20, 10, 5}}
 	typeDraw := r.Intn(100)
 	typeIndex := 0
@@ -231,9 +261,21 @@ func traitsConflict(a, b Trait) bool {
 // GenerateMaster creates a single reproducible structural candidate. The caller
 // performs the separate 52-week scheduling screen before committing it.
 func GenerateMaster(seed int64) (Master, error) {
+	return GenerateMasterVersion(seed, LegacyMasterVersion)
+}
+
+func SupportsMasterVersion(version string) bool {
+	return version == LegacyMasterVersion || version == V9MasterVersion
+}
+
+// GenerateMasterVersion reproduces the immutable master for the specified generation version.
+func GenerateMasterVersion(seed int64, version string) (Master, error) {
+	if !SupportsMasterVersion(version) {
+		return Master{}, fmt.Errorf("unsupported master version %q", version)
+	}
 	aptitudeOnce.Do(prepareAptitudes)
 	r := rand.New(rand.NewSource(seed))
-	m := Master{Version: MasterVersion, Seed: seed, Courses: Courses()}
+	m := Master{Version: version, Seed: seed, Courses: Courses()}
 	names := shuffled(r, horseNames())
 	trainerNames := shuffled(r, trainerNames())
 	types := shuffled(r, append(repeatedCounts([]int{7}), repeatedCounts([]int{0, 3})...))
@@ -303,7 +345,7 @@ func GenerateMaster(seed int64) (Master, error) {
 		for i := 0; i < count; i++ {
 			dp, sp := primary[i], styleByDivision[division-1][i]
 			h := Horse{ID: nameIndex + 1, Name: names[nameIndex], Division: division, Sex: sexByDivision[division-1][i], TrainerID: trainerByDivision[division-1][i], DistancePrimary: dp, StylePrimary: sp}
-			h.Abilities = randomAbilities(r, division, dp)
+			h.Abilities = randomAbilities(r, seed, h.ID, division, dp, version)
 			h.Distance = distanceOptions[dp][r.Intn(len(distanceOptions[dp]))]
 			h.Style = styleOptions[sp][r.Intn(len(styleOptions[sp]))]
 			h.Left = r.Intn(6)
@@ -342,14 +384,16 @@ func validHorseName(name string) bool {
 // ValidateMaster checks all structural invariants before persistence.
 func ValidateMaster(m Master) error {
 	switch m.Version {
-	case masterVersion1:
-		return validateMasterV1(m)
+	case LegacyMasterVersion:
+		return validateMasterTotals(m, legacyD2Abilities)
+	case V9MasterVersion:
+		return validateMasterTotals(m, v9D2Abilities)
 	default:
 		return fmt.Errorf("unsupported master version %q", m.Version)
 	}
 }
 
-func validateMasterV1(m Master) error {
+func validateMasterTotals(m Master, d2 abilityTriangle) error {
 	if len(m.Horses) != 40 || len(m.Trainers) != 10 || !reflect.DeepEqual(m.Courses, coursesV1()) {
 		return fmt.Errorf("invalid master catalog or counts")
 	}
@@ -417,7 +461,7 @@ func validateMasterV1(m Master) error {
 			}
 			total += ability
 		}
-		if h.Division == 1 && (total < 300 || total > 450) || h.Division == 2 && (total < 180 || total > 299) {
+		if h.Division == 1 && (total < 300 || total > 450) || h.Division == 2 && (total < int(d2.low) || total > int(d2.high)) {
 			return fmt.Errorf("invalid total for horse %d", h.ID)
 		}
 		if !validDistance(h.Distance, h.DistancePrimary) || !validStyle(h.Style, h.StylePrimary) || h.Left < 0 || h.Left > 5 || h.Right < 0 || h.Right > 5 || h.Left+h.Right != 5 || h.Turf < 2 || h.Turf > 5 || h.Dirt < 0 || h.Dirt > 5 || h.Turf+h.Dirt != 5 || h.Wet < -3 || h.Wet > 3 {
