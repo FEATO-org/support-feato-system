@@ -6,7 +6,7 @@ FEATO競馬の [設計 v0.2](docs/racing/design.md)、[技術設計](docs/racing
 
 ## FEATO競馬のF$試験運用
 
-Discord機能は未設定時に無効です。有効化する場合は、移行を適用したうえで以下を設定します。
+競馬・FGBは既定で無効です。P5の設定、段階的な有効化と停止については [FEATO競馬の運用手順](docs/racing/operations.md) を参照してください。Discordを使う場合は以下を設定します。
 
 | 設定 | 用途 |
 | --- | --- |

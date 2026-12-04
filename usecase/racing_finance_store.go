@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/FEATO-org/support-feato-system/domain/fgb"
@@ -19,6 +20,7 @@ var (
 	ErrParticipation     = errors.New("FGB participation and current consent are required")
 	ErrInsufficientFunds = errors.New("insufficient available FGB funds")
 	ErrFinanceInvariant  = errors.New("racing finance invariant violated")
+	ErrRaceCannotStart   = fmt.Errorf("%w: racing start would violate the recovery constraints", ErrFinanceState)
 )
 
 type RacingFinanceStore interface {

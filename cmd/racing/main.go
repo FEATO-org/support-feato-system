@@ -32,7 +32,7 @@ func main() {
 
 func run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: racing init|schedule|simulate|finance|trial-report [flags]")
+		return errors.New("usage: racing init|schedule|simulate|finance|trial-report|operations [flags]")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -41,12 +41,14 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		return runAdmin(ctx, flags, args[1:], getenv, stdout)
 	case "trial-report":
 		return runTrialReport(ctx, flags, args[1:], getenv, stdout)
+	case "operations":
+		return runOperations(ctx, args[1:], getenv, stdout, stderr)
 	case "finance":
 		return runFinance(ctx, args[1:], getenv, stdout, stderr)
 	case "simulate":
 		return runSimulation(ctx, flags, args[1:], stdout)
 	case "-h", "--help":
-		fmt.Fprintln(stdout, "usage: racing init|schedule|simulate|finance|trial-report [flags]")
+		fmt.Fprintln(stdout, "usage: racing init|schedule|simulate|finance|trial-report|operations [flags]")
 		return nil
 	default:
 		return fmt.Errorf("unknown racing command %q", args[0])

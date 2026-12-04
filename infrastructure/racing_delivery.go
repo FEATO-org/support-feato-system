@@ -1,0 +1,189 @@
+package infrastructure
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"time"
+
+	"github.com/FEATO-org/support-feato-system/usecase"
+)
+
+type RacingDeliveryRepository struct{ db *sql.DB }
+
+func NewRacingDeliveryRepository(db *sql.DB) *RacingDeliveryRepository {
+	return &RacingDeliveryRepository{db: db}
+}
+
+// Reconciliation derives missing events from committed state, so a crash after
+// the finance transaction cannot permanently lose an event.
+func (r *RacingDeliveryRepository) Reconcile(ctx context.Context, channel, guild, role string, messages, roles bool) error {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now, err := financeDatabaseTime(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if messages {
+		_, err = tx.ExecContext(ctx, `INSERT IGNORE INTO racing_delivery_jobs (job_key,kind,subject,destination,status,created_us,updated_us)
+            SELECT CONCAT('open:',r.id,':',?), 'open',r.id,?,'pending',?,? FROM racing_finance_races r JOIN racing_operations o ON o.id=1 AND r.week_start>=o.first_week
+            WHERE r.state='BettingOpen' AND r.scheduled_us-300000000>?`, channel, channel, now.UnixMicro(), now.UnixMicro(), now.UnixMicro())
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT IGNORE INTO racing_delivery_jobs (job_key,kind,subject,destination,status,created_us,updated_us)
+            SELECT CONCAT('result:',r.id,':',?), 'result',r.id,?,'pending',?,? FROM racing_finance_races r JOIN racing_operations o ON o.id=1 AND r.week_start>=o.first_week
+            WHERE r.state IN ('ResultConfirmed','Settled','Cancelled','Refunded')`, channel, channel, now.UnixMicro(), now.UnixMicro())
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT IGNORE INTO racing_delivery_jobs (job_key,kind,subject,destination,status,created_us,updated_us)
+            SELECT CONCAT('weekly:',SUBSTRING(f.operation_key,8),':',?), 'weekly',SUBSTRING(f.operation_key,8),?,'pending',?,? FROM fgb_receipts f JOIN racing_operations o ON o.id=1
+            WHERE f.operation_key LIKE 'weekly:____-__-__' AND SUBSTRING(f.operation_key,8)>=DATE_FORMAT(o.first_week,'%Y-%m-%d')`, channel, channel, now.UnixMicro(), now.UnixMicro())
+		if err != nil {
+			return err
+		}
+	}
+	if roles {
+		_, err = tx.ExecContext(ctx, `INSERT IGNORE INTO racing_delivery_jobs (job_key,kind,subject,destination,status,created_us,updated_us)
+			SELECT CONCAT('role:',discord_id,':',?,':',?), 'role',discord_id,?,'pending',?,? FROM fgb_accounts WHERE EXISTS (SELECT 1 FROM racing_operations WHERE id=1)`, guild, role, guild, now.UnixMicro(), now.UnixMicro())
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (r *RacingDeliveryRepository) Claim(ctx context.Context, lease time.Duration, channel, guild, role string) (job usecase.RacingDeliveryJob, ok bool, err error) {
+	token := make([]byte, 16)
+	if _, err = rand.Read(token); err != nil {
+		return
+	}
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return job, false, err
+	}
+	defer tx.Rollback()
+	now, err := financeDatabaseTime(ctx, tx)
+	if err != nil {
+		return job, false, err
+	}
+	var created int64
+	err = tx.QueryRowContext(ctx, `SELECT job_key,kind,subject,destination,attempts,message_id,stage,send_uncertain,created_us FROM racing_delivery_jobs
+		WHERE ((status='pending' AND due_us<=?) OR (status='working' AND lease_until_us<=?)) AND ((kind='role' AND destination=? AND job_key=CONCAT('role:',subject,':',?,':',?)) OR (kind<>'role' AND destination=?)) ORDER BY created_us,job_key LIMIT 1 FOR UPDATE`, now.UnixMicro(), now.UnixMicro(), guild, guild, role, channel).Scan(&job.Key, &job.Kind, &job.Subject, &job.Destination, &job.Attempts, &job.MessageID, &job.Stage, &job.SendUncertain, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return job, false, nil
+	}
+	if err != nil {
+		return job, false, err
+	}
+	job.Token = hex.EncodeToString(token)
+	job.Created = time.UnixMicro(created).UTC()
+	job.Attempts++
+	_, err = tx.ExecContext(ctx, `UPDATE racing_delivery_jobs SET status='working',attempts=?,lease_token=?,lease_until_us=?,updated_us=? WHERE job_key=?`, job.Attempts, job.Token, now.Add(lease).UnixMicro(), now.UnixMicro(), job.Key)
+	if err != nil {
+		return job, false, err
+	}
+	if err = tx.Commit(); err != nil {
+		return job, false, err
+	}
+	return job, true, nil
+}
+
+func (r *RacingDeliveryRepository) Checkpoint(ctx context.Context, j usecase.RacingDeliveryJob) error {
+	result, err := r.db.ExecContext(ctx, `UPDATE racing_delivery_jobs SET message_id=?,stage=?,send_uncertain=?,updated_us=TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',UTC_TIMESTAMP(6)) WHERE job_key=? AND status='working' AND lease_token=? AND lease_until_us>TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',UTC_TIMESTAMP(6))`, j.MessageID, j.Stage, j.SendUncertain, j.Key, j.Token)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return usecase.ErrDeliveryLease
+	}
+	return nil
+}
+
+// Finish records only a bounded classification. Discord errors can contain IDs.
+func (r *RacingDeliveryRepository) Finish(ctx context.Context, j usecase.RacingDeliveryJob, status string, retry time.Duration) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now, err := financeDatabaseTime(ctx, tx)
+	if err != nil {
+		return err
+	}
+	next := "done"
+	if status != "" {
+		next = "pending"
+	}
+	if status == "permanent" || status == "uncertain" || status == "message_missing" || status == "permission" || status == "role_unsafe" || status == "member_missing" {
+		next = "failed"
+	}
+	if j.Kind == "role" && status == "" {
+		next = "pending"
+		retry = 5 * time.Minute
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE racing_delivery_jobs SET status=?,due_us=?,attempts=CASE WHEN kind='role' AND ?='' THEN 0 ELSE attempts END,lease_token='',lease_until_us=0,last_error=?,updated_us=? WHERE job_key=? AND status='working' AND lease_token=? AND lease_until_us>?`, next, now.Add(retry).UnixMicro(), status, status, now.UnixMicro(), j.Key, j.Token, now.UnixMicro())
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return usecase.ErrDeliveryLease
+	}
+	return tx.Commit()
+}
+
+// Retry releases one failed job after an operator has reconciled any unknown send.
+// For an uncertain send supply its verified Discord message ID, or explicitly
+// confirm that no message was sent. It never updates a currently leased job.
+func (r *RacingDeliveryRepository) Retry(ctx context.Context, key, messageID string, confirmedAbsent bool) error {
+	if key == "" || len(key) > 128 || (messageID != "" && confirmedAbsent) || len(messageID) > 20 {
+		return usecase.ErrFinanceState
+	}
+	for _, c := range messageID {
+		if c < '0' || c > '9' {
+			return usecase.ErrFinanceState
+		}
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var uncertain bool
+	var existing string
+	err = tx.QueryRowContext(ctx, `SELECT send_uncertain,message_id FROM racing_delivery_jobs WHERE job_key=? AND status='failed' FOR UPDATE`, key).Scan(&uncertain, &existing)
+	if errors.Is(err, sql.ErrNoRows) {
+		return usecase.ErrFinanceMissing
+	}
+	if err != nil {
+		return err
+	}
+	if uncertain && existing == "" && messageID == "" && !confirmedAbsent {
+		return usecase.ErrFinanceState
+	}
+	if existing != "" && messageID != "" && existing != messageID {
+		return usecase.ErrFinanceConflict
+	}
+	if messageID == "" {
+		messageID = existing
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE racing_delivery_jobs SET status='pending',attempts=0,due_us=0,send_uncertain=0,message_id=?,last_error='manual_retry',updated_us=TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',UTC_TIMESTAMP(6)) WHERE job_key=?`, messageID, key)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}

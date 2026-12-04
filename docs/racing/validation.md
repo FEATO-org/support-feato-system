@@ -74,3 +74,7 @@ V9の15独立マスター×520週、109,200競走で固定オッズを検証し�
 ## P4 Discord UI・実況・試験観測
 
 P3.1の既存集計を再利用。Goのテスト・競合検出、隔離MariaDB、fake Discordで取引境界と表示を検証する。実Discordへの送信は検証対象外。オッズ1を条件付きで利用し、実購入と固定戦略を分けた管理集計で試験運用を観測できる。[P4検証](validation/p04-discord-ui.md)・[P3.1検証](validation/p031-odds-calibration.md)
+
+## P5 定時処理・障害復旧
+
+開発・独立試験の経済ROIはP3.1の結果を参照する。P5の採用判断は現行の番組・金融とスケジューラを接続した試験、隔離MariaDBの移行・競合・復旧、fake Discordの配送試験による。[P5検証と初期リリース判定](validation/p05-integration.md)・[運用手順](operations.md)

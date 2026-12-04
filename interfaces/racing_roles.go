@@ -16,6 +16,8 @@ var (
 	ErrRacingRolePermission       = errors.New("racing bot cannot manage the role for this member")
 	ErrRacingDiscordMemberMissing = errors.New("racing member is no longer in the configured guild")
 	ErrRacingDiscordRequest       = errors.New("racing Discord request failed")
+	ErrRacingDiscordServer        = errors.New("racing Discord server unavailable")
+	ErrRacingDiscordRateLimit     = errors.New("racing Discord rate limited")
 )
 
 type RacingRoleClient interface {
@@ -160,24 +162,37 @@ func memberAPIError(err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
+	var limited *discordgo.RateLimitError
+	if errors.As(err, &limited) {
+		return errors.Join(ErrRacingDiscordRequest, ErrRacingDiscordRateLimit)
+	}
+	var rest *discordgo.RESTError
+	if errors.As(err, &rest) && rest.Response != nil {
+		if rest.Response.StatusCode == 429 {
+			return errors.Join(ErrRacingDiscordRequest, ErrRacingDiscordRateLimit)
+		}
+		if rest.Response.StatusCode >= 500 {
+			return errors.Join(ErrRacingDiscordRequest, ErrRacingDiscordServer)
+		}
+	}
 	return ErrRacingDiscordRequest
 }
 
 func (s RacingDiscordSession) Guild(ctx context.Context, id string) (*discordgo.Guild, error) {
-	g, err := s.Session.Guild(id, discordgo.WithContext(ctx))
+	g, err := s.Session.Guild(id, discordgo.WithContext(ctx), discordgo.WithRetryOnRatelimit(false), discordgo.WithRestRetries(0))
 	return g, memberAPIError(err)
 }
 func (s RacingDiscordSession) Channels(ctx context.Context, id string) ([]*discordgo.Channel, error) {
-	c, err := s.Session.GuildChannels(id, discordgo.WithContext(ctx))
+	c, err := s.Session.GuildChannels(id, discordgo.WithContext(ctx), discordgo.WithRetryOnRatelimit(false), discordgo.WithRestRetries(0))
 	return c, memberAPIError(err)
 }
 func (s RacingDiscordSession) Member(ctx context.Context, guild, user string) (*discordgo.Member, error) {
-	m, err := s.Session.GuildMember(guild, user, discordgo.WithContext(ctx))
+	m, err := s.Session.GuildMember(guild, user, discordgo.WithContext(ctx), discordgo.WithRetryOnRatelimit(false), discordgo.WithRestRetries(0))
 	return m, memberAPIError(err)
 }
 func (s RacingDiscordSession) SetMemberRole(ctx context.Context, guild, user, role string, want bool) error {
 	if want {
-		return memberAPIError(s.Session.GuildMemberRoleAdd(guild, user, role, discordgo.WithContext(ctx)))
+		return memberAPIError(s.Session.GuildMemberRoleAdd(guild, user, role, discordgo.WithContext(ctx), discordgo.WithRetryOnRatelimit(false), discordgo.WithRestRetries(0)))
 	}
-	return memberAPIError(s.Session.GuildMemberRoleRemove(guild, user, role, discordgo.WithContext(ctx)))
+	return memberAPIError(s.Session.GuildMemberRoleRemove(guild, user, role, discordgo.WithContext(ctx), discordgo.WithRetryOnRatelimit(false), discordgo.WithRestRetries(0)))
 }
