@@ -37,6 +37,7 @@ type RacingFinanceTx interface {
 	LastPurchaseAt(user string, at time.Time) (time.Time, error)
 	BalanceAt(user string, at time.Time) (fgb.Balances, error)
 	SaveAccount(FinanceAccount) error
+	SaveRankingConsent(user, alias string) error
 	Race(id string) (FinanceRace, error)
 	LatestRace() (FinanceRace, error)
 	PreviousStarts(horseIDs []int) (map[int]time.Time, error)

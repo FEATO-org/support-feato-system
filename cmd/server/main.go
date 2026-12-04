@@ -34,6 +34,10 @@ func run() error {
 	defer dbtx.Close()
 	discordToken := os.Getenv("DISCORD_TOKEN")
 	guildIDList := strings.Split(os.Getenv("GUILD_IDS"), ",")
+	racingConfig, err := config.NewRacingDiscordConfig(guildIDList)
+	if err != nil {
+		return err
+	}
 	discordConfig := config.NewDiscordConfig()
 	p2pEarthquakeConfig := config.NewP2PEarthquake()
 	// Keep loading the existing OAuth configuration at startup.
@@ -60,6 +64,28 @@ func run() error {
 		return fmt.Errorf("open Discord session: %w", err)
 	}
 	fmt.Println("Bot open connection.  Press CTRL-C to exit.")
+	if racingConfig.GuildID != "" {
+		reader := usecase.NewRacingRead(infrastructure.NewRacingReadRepository(dbtx))
+		finance := usecase.NewRacingFinance(infrastructure.NewRacingFinanceRepository(dbtx))
+		adapter := interfaces.NewRacingDiscord(reader, finance, racingConfig.GuildID, racingConfig.ChannelIDs)
+		client := interfaces.RacingDiscordSession{Session: dg, ApplicationID: dg.State.User.ID}
+		if racingConfig.RoleID != "" {
+			roles := &interfaces.RacingRoleSync{Accounts: reader, Client: client, GuildID: racingConfig.GuildID,
+				RoleID: racingConfig.RoleID, BotID: dg.State.User.ID}
+			adapter.RoleSync = roles.Sync
+		}
+		if err := adapter.Register(ctx, client); err != nil {
+			_ = dg.Close()
+			return fmt.Errorf("register racing Discord commands: %w", err)
+		}
+		dg.AddHandler(func(_ *discordgo.Session, i *discordgo.InteractionCreate) {
+			requestCtx, cancel := context.WithTimeout(ctx, config.RacingInteractionTimeout)
+			defer cancel()
+			if handled, err := adapter.Handle(requestCtx, client, i); handled && err != nil {
+				log.Print("racing Discord interaction response failed")
+			}
+		})
+	}
 
 	notifier := infrastructure.NewEEWDiscordNotifier(dg, discordConfig.NotifyChannelID)
 	p2pEarthquakeInterfaces := interfaces.NewP2PEarthquakeInterfaces(*p2pEarthquakeConfig, ctx, usecase.NewEEW(notifier))
