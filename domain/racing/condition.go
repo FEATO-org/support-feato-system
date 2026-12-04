@@ -111,6 +111,10 @@ func ConditionDistribution(start time.Time, previousActualStart *time.Time, trai
 	if err != nil {
 		return [5]float64{}, err
 	}
+	return conditionDistribution(interval, traits)
+}
+
+func conditionDistribution(interval RestInterval, traits []string) ([5]float64, error) {
 	if err := validateTraitIDs(traits); err != nil {
 		return [5]float64{}, err
 	}
@@ -178,6 +182,26 @@ func DrawCondition(start time.Time, previousActualStart *time.Time, traits []str
 	if err != nil {
 		return ConditionSnapshot{}, err
 	}
+	return drawCondition(dist, seed)
+}
+
+// DrawSlotCondition uses the shortest existing bucket when a lawful start in
+// a non-adjacent slot is less than 24 hours after the previous actual start.
+func DrawSlotCondition(start time.Time, previousActualStart *time.Time, traits []string, seed int64) (ConditionSnapshot, error) {
+	if previousActualStart == nil || start.Sub(*previousActualStart) >= conditionDay {
+		return DrawCondition(start, previousActualStart, traits, seed)
+	}
+	if !start.After(*previousActualStart) || sameDate(start, *previousActualStart) {
+		return ConditionSnapshot{}, fmt.Errorf("invalid previous actual start for race slot")
+	}
+	dist, err := conditionDistribution(RestShort, traits)
+	if err != nil {
+		return ConditionSnapshot{}, err
+	}
+	return drawCondition(dist, seed)
+}
+
+func drawCondition(dist [5]float64, seed int64) (ConditionSnapshot, error) {
 	rng := rand.New(rand.NewPCG(uint64(seed), 0x3ef728a2b96320df))
 	draw := rng.Float64() * 100
 	for i, weight := range dist {

@@ -61,7 +61,7 @@ func runAdmin(ctx context.Context, flags *flag.FlagSet, args []string, getenv fu
 	var weekArg, version, masterVersion *string
 	if flags.Name() == "schedule" {
 		weekArg = flags.String("week", "", "JST Monday date in YYYY-MM-DD format (required)")
-		version = flags.String("schedule-version", "", "schedule generator version (1, 2 or 3; defaults from stored master)")
+		version = flags.String("schedule-version", "", "schedule generator version (1 through 4; defaults from stored master)")
 	} else {
 		masterVersion = flags.String("master-version", racing.DefaultMasterVersion, "master generator version (1 or 2)")
 	}

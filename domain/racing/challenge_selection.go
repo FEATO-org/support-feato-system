@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
-	"time"
 )
 
 const (
@@ -13,10 +12,10 @@ const (
 )
 
 // DefaultScheduleVersion keeps the existing default for an already-confirmed
-// legacy master. A newly initialized V9 master uses the V9 schedule.
+// legacy master. A V9 master uses the slot-based schedule.
 func DefaultScheduleVersion(masterVersion string) string {
 	if masterVersion == V9MasterVersion {
-		return V9ScheduleVersion
+		return SlotScheduleVersion
 	}
 	return LegacyScheduleVersion
 }
@@ -64,8 +63,7 @@ func betterEntrant(score float64, tie int, bestScore float64, bestTie int, rng *
 func finalChallengeShortlist(master Master, race Race, schedule Schedule, history []Schedule) [3]int {
 	blocked := make(map[int]bool)
 	check := func(other Race) {
-		if other.Cancelled || other.Start.Equal(race.Start) ||
-			!sameDate(other.Start, race.Start) && absDuration(other.Start.Sub(race.Start)) >= 24*time.Hour {
+		if other.Cancelled || other.Start.Equal(race.Start) || !scheduleRestConflict(other, race, schedule.Version) {
 			return
 		}
 		for _, entry := range other.Entries {
@@ -86,7 +84,7 @@ func finalChallengeShortlist(master Master, race Race, schedule Schedule, histor
 }
 
 func reconcileChallenges(master Master, schedule *Schedule, history []Schedule, trace *ScheduleSearchTrace) {
-	if schedule.Version != V9ScheduleVersion {
+	if !challengeSchedule(schedule.Version) {
 		return
 	}
 	divisions := make(map[int]int, len(master.Horses))
@@ -135,13 +133,13 @@ func validateChallenges(master Master, schedule Schedule, history []Schedule, ho
 				continue
 			}
 			marked++
-			if schedule.Version != V9ScheduleVersion || race.Division != 1 || marked > 1 ||
+			if !challengeSchedule(schedule.Version) || race.Division != 1 || marked > 1 ||
 				horses[entry.HorseID].Division != 2 ||
 				!shortlisted(finalChallengeShortlist(master, race, schedule, history), entry.HorseID) {
 				return fmt.Errorf("race %d has invalid challenge selection", i)
 			}
 		}
-		wantFallback := schedule.Version == V9ScheduleVersion && race.Division == 1 && d2 > 0 && marked == 0
+		wantFallback := challengeSchedule(schedule.Version) && race.Division == 1 && d2 > 0 && marked == 0
 		hasFallback := race.ChallengeFallback == challengeInitialFallback || race.ChallengeFallback == challengeFinalFallback
 		if wantFallback != hasFallback || !hasFallback && race.ChallengeFallback != "" {
 			return fmt.Errorf("race %d has inconsistent challenge fallback", i)
@@ -152,7 +150,7 @@ func validateChallenges(master Master, schedule Schedule, history []Schedule, ho
 
 func challengeIDs(schedule Schedule) map[int]int {
 	ids := make(map[int]int)
-	if schedule.Version == V9ScheduleVersion {
+	if challengeSchedule(schedule.Version) {
 		for i, race := range schedule.Races {
 			for _, entry := range race.Entries {
 				if entry.Challenge {
@@ -165,13 +163,13 @@ func challengeIDs(schedule Schedule) map[int]int {
 }
 
 func recordChallenges(trace *ScheduleSearchTrace, before, final Schedule) {
-	if trace != nil && final.Version == V9ScheduleVersion {
+	if trace != nil && challengeSchedule(final.Version) {
 		recordChallengeCounts(trace, challengeIDs(before), final)
 	}
 }
 
 func recordChallengeCounts(trace *ScheduleSearchTrace, before map[int]int, final Schedule) {
-	if trace == nil || final.Version != V9ScheduleVersion {
+	if trace == nil || !challengeSchedule(final.Version) {
 		return
 	}
 	trace.ChallengeBeforeOptimization = len(before)

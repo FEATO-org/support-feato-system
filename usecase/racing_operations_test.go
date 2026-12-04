@@ -79,6 +79,12 @@ func (f startValidationFixture) Master() (racing.Master, error) { return f.maste
 func (f startValidationFixture) PreviousStarts([]int) (map[int]time.Time, error) {
 	return f.previous, nil
 }
+func (f startValidationFixture) Race(id string) (FinanceRace, error) {
+	if id == FinanceRaceID(f.schedule.Week.Format(financeDate), 1) {
+		return FinanceRace{State: Refunded}, nil
+	}
+	return FinanceRace{}, ErrFinanceMissing
+}
 func (f startValidationFixture) Schedule(week string) (racing.Schedule, error) {
 	if week == f.schedule.Week.Format(financeDate) {
 		return f.schedule, nil
@@ -107,12 +113,23 @@ func TestLateStartChecksAllConfirmedSlotsAndDependencies(t *testing.T) {
 	}
 	fixture.schedule.Races = append([]racing.Race(nil), schedule.Races...)
 	fixture.schedule.Races[2].Entries = append([]racing.Entry(nil), schedule.Races[2].Entries...)
-	// The next day's first slot is less than 24 hours after this delayed start.
-	// It is two slots away, so the immediate-next check alone cannot protect it.
+	// The next afternoon is less than 24 hours away and has an intervening slot.
 	fixture.schedule.Races[2].Entries[0].HorseID = race.Input.Entries[0].Horse.ID
-	if err := validateStart(fixture, race); !errors.Is(err, ErrRaceCannotStart) {
-		t.Fatalf("later lineup conflict: %v", err)
+	if err := validateStart(fixture, race); err != nil {
+		t.Fatalf("non-adjacent slot rejected: %v", err)
 	}
+	night := FinanceRace{ID: FinanceRaceID(week.Format(financeDate), 2), Week: week.Format(financeDate), Slot: 2, Scheduled: schedule.Races[1].Start, ScheduleVersion: schedule.Version}
+	fixture.now = night.Scheduled.Add(4 * time.Hour)
+	if err := service.freezeRace(fixture, &night, schedule.Races[1]); err != nil {
+		t.Fatal(err)
+	}
+	// Slot 4 is not adjacent to slot 2, but shares the delayed start's day.
+	fixture.schedule.Races[3].Entries = append([]racing.Entry(nil), schedule.Races[3].Entries...)
+	fixture.schedule.Races[3].Entries[0].HorseID = night.Input.Entries[0].Horse.ID
+	if err := validateStart(fixture, night); !errors.Is(err, ErrRaceCannotStart) {
+		t.Fatalf("cross-midnight same-day start: %v", err)
+	}
+	fixture.now = race.Scheduled.Add(time.Second)
 	dependencyErr := errors.New("schedule unavailable")
 	fixture.followingErr = dependencyErr
 	if err := validateStart(fixture, race); !errors.Is(err, dependencyErr) {

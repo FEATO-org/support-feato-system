@@ -95,7 +95,7 @@ func runOperations(ctx context.Context, args []string, getenv func(string) strin
 		RuntimeConfigError                string
 		Delivery                          infrastructure.RacingDeliveryDiagnostic
 	}{RacingOperationsStatus: status, Delivery: deliveryStatus, Runtime: runtime,
-		Versions: map[string]string{"master_default": racing.DefaultMasterVersion, "schedule_default": racing.V9ScheduleVersion,
+		Versions: map[string]string{"master_default": racing.DefaultMasterVersion, "schedule_default": racing.SlotScheduleVersion,
 			"condition": racing.ConditionVersion, "engine": racing.EngineVersion, "engine_config": racing.EngineConfigVersion2,
 			"odds": racing.OddsVersion}, CurrentWeek: racing.WeekStart(status.DatabaseTime).Format("2006-01-02"),
 		ClockDifference: time.Since(status.DatabaseTime).Round(time.Millisecond).String(),

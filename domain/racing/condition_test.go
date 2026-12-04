@@ -154,3 +154,21 @@ func TestConditionDrawAndPublication(t *testing.T) {
 		}
 	}
 }
+
+func TestDrawSlotConditionUsesExistingShortBucket(t *testing.T) {
+	now := time.Date(2027, 1, 5, 12, 30, 0, 0, jst)
+	exact := now.Add(-24 * time.Hour)
+	delayed := exact.Add(5 * time.Second)
+	want, err := DrawCondition(now, &exact, []string{"conditioning"}, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := DrawSlotCondition(now, &delayed, []string{"conditioning"}, 7)
+	if err != nil || got != want {
+		t.Fatalf("short slot draw = %+v, %v; want %+v", got, err, want)
+	}
+	sameDay := now.Add(-time.Hour)
+	if _, err := DrawSlotCondition(now, &sameDay, nil, 7); err == nil {
+		t.Fatal("accepted a same-day start")
+	}
+}

@@ -40,7 +40,11 @@ func supportedScheduleVersion(version string) bool {
 }
 
 func optimizedSchedule(version string) bool {
-	return version == OptimizedScheduleVersion || version == V9ScheduleVersion
+	return version == OptimizedScheduleVersion || challengeSchedule(version)
+}
+
+func challengeSchedule(version string) bool {
+	return version == V9ScheduleVersion || version == SlotScheduleVersion
 }
 
 func SupportsScheduleVersion(version string) bool { return supportedScheduleVersion(version) }
