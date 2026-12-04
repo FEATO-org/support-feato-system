@@ -13,10 +13,12 @@ import (
 // EngineSimulationOptions separates real consecutive schedule sampling from
 // repeated outcomes and controlled, paired comparisons on those inputs.
 type EngineSimulationOptions struct {
-	Seed        int64
-	Weeks       int
-	Races       int
-	Comparisons int
+	Seed          int64
+	Weeks         int
+	Races         int
+	Comparisons   int
+	ConfigVersion string `json:",omitempty"`
+	Diagnostics   bool   `json:",omitempty"`
 }
 
 type EngineSimulationReport struct {
@@ -25,6 +27,7 @@ type EngineSimulationReport struct {
 	Schedule                                                                       ScheduleSample
 	Outcomes                                                                       EngineOutcomeMetrics
 	Comparisons                                                                    map[string]EngineComparison
+	Diagnostics                                                                    *EngineBalanceDiagnostics `json:",omitempty"`
 }
 
 type ScheduleSample struct {
@@ -61,6 +64,8 @@ type EngineComparison struct {
 	BaselineRankSum, VariantRankSum       float64
 	BaselineStaminaSum, VariantStaminaSum float64
 	BaselineEvents, VariantEvents         map[string]int
+	Context                               map[string]*EngineComparisonContext `json:",omitempty"`
+	Activation                            *EngineComparisonActivation         `json:",omitempty"`
 }
 
 type engineTemplate struct {
@@ -90,6 +95,16 @@ func SimulateRacingEngine(ctx context.Context, options EngineSimulationOptions) 
 		ConfigVersion: racing.EngineConfigVersion,
 		Schedule:      ScheduleSample{StartsByDivision: map[int]int{}, IntervalsByDivision: map[int]map[string]int{1: {}, 2: {}}, ConditionsByDivision: map[int]map[racing.Condition]int{1: {}, 2: {}}, ConditionsByRest: map[int]map[string]map[racing.Condition]int{1: {}, 2: {}}},
 		Outcomes:      newEngineOutcomeMetrics(), Comparisons: map[string]EngineComparison{},
+	}
+	if options.ConfigVersion == "" {
+		options.ConfigVersion = racing.EngineConfigVersion
+	}
+	if !racing.SupportsEngineConfig(options.ConfigVersion) {
+		return report, fmt.Errorf("unsupported engine config version %q", options.ConfigVersion)
+	}
+	report.ConfigVersion = options.ConfigVersion
+	if options.Diagnostics {
+		report.Diagnostics = newEngineBalanceDiagnostics()
 	}
 	if options.Weeks < 1 || options.Races < 0 || options.Comparisons < 0 {
 		return report, fmt.Errorf("weeks must be positive and race and comparison counts nonnegative")
@@ -135,7 +150,7 @@ func SimulateRacingEngine(ctx context.Context, options EngineSimulationOptions) 
 			if len(race.Entries) < 4 {
 				return report, fmt.Errorf("non-cancelled race has only %d entries", len(race.Entries))
 			}
-			template := engineTemplate{input: racing.EngineInput{RaceID: fmt.Sprintf("%s-%d", race.Start.UTC().Format(time.RFC3339), i), Race: race, Course: courses[race.CourseID], EngineVersion: racing.EngineVersion, ConfigVersion: racing.EngineConfigVersion}, previous: map[int]*time.Time{}, conditionSeeds: map[int]int64{}}
+			template := engineTemplate{input: racing.EngineInput{RaceID: fmt.Sprintf("%s-%d", race.Start.UTC().Format(time.RFC3339), i), Race: race, Course: courses[race.CourseID], EngineVersion: racing.EngineVersion, ConfigVersion: options.ConfigVersion}, previous: map[int]*time.Time{}, conditionSeeds: map[int]int64{}}
 			entries := append([]racing.Entry(nil), race.Entries...)
 			sort.Slice(entries, func(i, j int) bool { return entries[i].HorseID < entries[j].HorseID })
 			for _, entry := range entries {
@@ -170,6 +185,9 @@ func SimulateRacingEngine(ctx context.Context, options EngineSimulationOptions) 
 				previous[horse.ID] = race.Start
 			}
 			templates = append(templates, template)
+			if report.Diagnostics != nil {
+				report.Diagnostics.observeField(template)
+			}
 			report.Schedule.Races++
 		}
 		history = append(history, schedule)
@@ -192,6 +210,9 @@ func SimulateRacingEngine(ctx context.Context, options EngineSimulationOptions) 
 			return report, fmt.Errorf("outcome %d: %w", i, err)
 		}
 		report.Outcomes.observe(input, result)
+		if report.Diagnostics != nil {
+			report.Diagnostics.observeRace(templates[i%len(templates)], input, result)
+		}
 	}
 	if options.Comparisons > 0 {
 		if err := compareEngine(ctx, templates, options, report.Comparisons); err != nil {
@@ -334,6 +355,9 @@ func comparisonScenarios() []engineScenario {
 func compareEngine(ctx context.Context, templates []engineTemplate, options EngineSimulationOptions, output map[string]EngineComparison) error {
 	for _, scenario := range comparisonScenarios() {
 		comparison := EngineComparison{BaselineEvents: map[string]int{}, VariantEvents: map[string]int{}}
+		if options.Diagnostics {
+			comparison.Activation = &EngineComparisonActivation{}
+		}
 		for i := 0; i < options.Comparisons; i++ {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -405,6 +429,12 @@ func compareEngine(ctx context.Context, templates []engineTemplate, options Engi
 			}
 			id := changed.Horse.ID
 			comparison.Pairs++
+			if comparison.Activation != nil {
+				comparison.Activation.observe(entry.Condition != changed.Condition, baseResult, variantResult)
+			}
+			if options.Diagnostics && (scenario.name == "trait/timing" || scenario.name == "trait/early") {
+				comparison.observeContext(baseline, baseResult, variantResult, id)
+			}
 			comparison.observe(baseResult, id, false)
 			comparison.observe(variantResult, id, true)
 		}
