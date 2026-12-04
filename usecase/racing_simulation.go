@@ -10,16 +10,17 @@ import (
 )
 
 type RacingSimulation struct {
-	MasterSeeds       int
-	MasterErrors      []string
-	SeasonSeeds       int
-	WeeksPerSeed      int
-	FirstSeed         int64
-	MasterVersion     string
-	ScheduleVersion   string
-	MasterElapsedMS   int64
-	ScheduleElapsedMS int64
-	Metrics           RacingMetrics
+	MasterSeeds        int
+	MasterErrors       []string
+	SeasonSeeds        int
+	WeeksPerSeed       int
+	FirstSeed          int64
+	MasterVersion      string
+	ScheduleVersion    string
+	CandidateAlgorithm string `json:",omitempty"`
+	MasterElapsedMS    int64
+	ScheduleElapsedMS  int64
+	Metrics            RacingMetrics
 }
 
 type RacingMetrics struct {
@@ -45,26 +46,54 @@ type RacingMetrics struct {
 	AllHorsesRan     int
 	InactiveFourWeek map[string]int // key is season seed and horse name
 
-	DistanceThresholds map[int]int
-	MaxOverlapBySize   map[int]map[int]int
-	ComparableBySize   map[int]int
-	IdenticalFields    int
-	PriorPairMeetings  map[int]int
-	RaceDivisions      map[int]int
-	CourseDistances    map[string]int
-	DistanceGroups     map[int]int
-	Tracks             map[string]int
-	Directions         map[string]int
-	Going              map[string]int
-	GradeCounts        map[string]int
-	GradePlanned       map[string]int
-	FilliesPlanned     int
-	FilliesHeld        int
+	DistanceThresholds   map[int]int
+	MaxOverlapBySize     map[int]map[int]int
+	ComparableBySize     map[int]int
+	IdenticalFields      int
+	ByFieldSizes         map[string]*PairMeasures
+	D1RacesPerWeek       map[int]int
+	D1EntrantsByRaceType map[string]map[int]int
+	IntervalCounts       map[string]int
+	AptitudeBySize       map[int]map[int]int
+	LatestUnder48h       map[int]int
+	PairOverlap          map[int]map[int]int
+	LatestOverlap        map[int]map[int]int
+	ComparisonCounts     map[int]map[int]int
+	PriorPairMeetings    map[int]int
+	RaceDivisions        map[int]int
+	CourseDistances      map[string]int
+	DistanceGroups       map[int]int
+	Tracks               map[string]int
+	Directions           map[string]int
+	Going                map[string]int
+	GradeCounts          map[string]int
+	GradePlanned         map[string]int
+	FilliesPlanned       int
+	FilliesHeld          int
+}
+
+type PairMeasures struct {
+	Pairs           int
+	Common          map[int]int
+	JaccardSum      float64
+	CurrentShareSum float64
+	PriorShareSum   float64
+	Identical       int
+	OneReplacement  int
 }
 
 func newRacingMetrics() RacingMetrics {
 	return RacingMetrics{
-		D1RunsPerWeek: make(map[int]int), D2RunsPerWeek: make(map[int]int),
+		IntervalCounts:       make(map[string]int),
+		AptitudeBySize:       make(map[int]map[int]int),
+		LatestUnder48h:       make(map[int]int),
+		ByFieldSizes:         make(map[string]*PairMeasures),
+		D1RacesPerWeek:       make(map[int]int),
+		D1EntrantsByRaceType: make(map[string]map[int]int),
+		PairOverlap:          make(map[int]map[int]int),
+		LatestOverlap:        make(map[int]map[int]int),
+		ComparisonCounts:     make(map[int]map[int]int),
+		D1RunsPerWeek:        make(map[int]int), D2RunsPerWeek: make(map[int]int),
 		InactiveFourWeek: make(map[string]int), DistanceThresholds: make(map[int]int),
 		MaxOverlapBySize: make(map[int]map[int]int), ComparableBySize: make(map[int]int),
 		PriorPairMeetings: make(map[int]int), RaceDivisions: make(map[int]int),
@@ -75,6 +104,19 @@ func newRacingMetrics() RacingMetrics {
 }
 
 func SimulateRacing(ctx context.Context, masterSeeds, seasonSeeds, weeks int, firstSeed int64) (RacingSimulation, error) {
+	return simulateRacing(ctx, masterSeeds, seasonSeeds, weeks, firstSeed, racing.GenerateSchedule)
+}
+
+// SimulateRacingCandidate evaluates P1.1 alongside the default generator.
+func SimulateRacingCandidate(ctx context.Context, masterSeeds, seasonSeeds, weeks int, firstSeed int64) (RacingSimulation, error) {
+	report, err := simulateRacing(ctx, masterSeeds, seasonSeeds, weeks, firstSeed, racing.GenerateScheduleCandidate)
+	report.CandidateAlgorithm = "p011-lineups-and-replacements"
+	return report, err
+}
+
+type racingScheduleGenerator func(context.Context, racing.Master, time.Time, int64, []racing.Schedule) (racing.Schedule, error)
+
+func simulateRacing(ctx context.Context, masterSeeds, seasonSeeds, weeks int, firstSeed int64, generate racingScheduleGenerator) (RacingSimulation, error) {
 	report := RacingSimulation{
 		MasterSeeds: masterSeeds, SeasonSeeds: seasonSeeds, WeeksPerSeed: weeks,
 		FirstSeed: firstSeed, Metrics: newRacingMetrics(),
@@ -103,7 +145,7 @@ func SimulateRacing(ctx context.Context, masterSeeds, seasonSeeds, weeks int, fi
 			return report, fmt.Errorf("generate season master for seed %d: %w", seed, err)
 		}
 		report.MasterVersion = master.Version
-		if err := simulateRacingSeasons(ctx, master, seed, weeks, &report.Metrics); err != nil {
+		if err := simulateRacingSeasonsWith(ctx, master, seed, weeks, &report.Metrics, generate); err != nil {
 			return report, err
 		}
 	}
@@ -118,16 +160,25 @@ type racingObservedWeek struct {
 }
 
 func simulateRacingSeasons(ctx context.Context, master racing.Master, seed int64, weeks int, metrics *RacingMetrics) error {
+	return simulateRacingSeasonsWith(ctx, master, seed, weeks, metrics, racing.GenerateSchedule)
+}
+
+func simulateRacingSeasonsWith(ctx context.Context, master racing.Master, seed int64, weeks int, metrics *RacingMetrics, generate racingScheduleGenerator) error {
 	week := racing.WeekStart(time.Date(2027, 1, 4, 3, 0, 0, 0, time.UTC))
 	random := rand.New(rand.NewSource(seed))
 	var history []racing.Schedule
 	var observations []racingObservedWeek
+	lastStart := make(map[int]time.Time)
+	horses := make(map[int]racing.Horse)
+	for _, horse := range master.Horses {
+		horses[horse.ID] = horse
+	}
 	for i := 0; i < weeks; i, week = i+1, week.AddDate(0, 0, 7) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		metrics.AttemptedWeeks++
-		schedule, err := racing.GenerateSchedule(ctx, master, week, random.Int63(), history)
+		schedule, err := generate(ctx, master, week, random.Int63(), history)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -154,6 +205,36 @@ func simulateRacingSeasons(ctx context.Context, master racing.Master, seed int64
 					metrics.FirstWeekError = fmt.Sprintf("seed %d, %s: %v", seed, week.Format("2006-01-02"), err)
 				}
 				schedule = racing.Schedule{Week: week}
+			}
+		}
+		for _, race := range schedule.Races {
+			if race.Cancelled {
+				continue
+			}
+			size := len(race.Entries)
+			if metrics.AptitudeBySize[size] == nil {
+				metrics.AptitudeBySize[size] = make(map[int]int)
+			}
+			for _, entry := range race.Entries {
+				metrics.AptitudeBySize[size][horses[entry.HorseID].Distance[racing.DistanceGroup(race.Distance)]]++
+				age := race.Start.Sub(lastStart[entry.HorseID])
+				switch {
+				case lastStart[entry.HorseID].IsZero():
+					metrics.IntervalCounts["first"]++
+				case age < 24*time.Hour:
+					metrics.IntervalCounts["under1d"]++
+				case age < 48*time.Hour:
+					metrics.IntervalCounts["1d-<2d"]++
+				case age <= 120*time.Hour:
+					metrics.IntervalCounts["2d-5d"]++
+				case age <= 168*time.Hour:
+					metrics.IntervalCounts[">5d-7d"]++
+				case age <= 336*time.Hour:
+					metrics.IntervalCounts[">7d-14d"]++
+				default:
+					metrics.IntervalCounts[">14d"]++
+				}
+				lastStart[entry.HorseID] = race.Start
 			}
 		}
 		history = append(history, schedule)
@@ -196,7 +277,31 @@ func (m *RacingMetrics) observeWeek(master racing.Master, seed int64, schedule r
 			}
 		}
 	}
+	divisionOneRaces := 0
+	horseDivision := make(map[int]int)
+	for _, h := range master.Horses {
+		horseDivision[h.ID] = h.Division
+	}
 	for _, race := range schedule.Races {
+		if !race.Cancelled && race.Division == 1 {
+			divisionOneRaces++
+			n := 0
+			for _, e := range race.Entries {
+				if horseDivision[e.HorseID] == 1 {
+					n++
+				}
+			}
+			key := "ordinary"
+			if race.FilliesOnly {
+				key = "fillies"
+			} else if race.FilliesPlanned {
+				key = "replacement"
+			}
+			if m.D1EntrantsByRaceType[key] == nil {
+				m.D1EntrantsByRaceType[key] = make(map[int]int)
+			}
+			m.D1EntrantsByRaceType[key][n]++
+		}
 		if race.Cancelled {
 			m.CancelledSlots++
 			continue
@@ -233,6 +338,7 @@ func (m *RacingMetrics) observeWeek(master racing.Master, seed int64, schedule r
 		m.observeOverlap(race, comparable)
 		comparable = append(comparable, race)
 	}
+	m.D1RacesPerWeek[divisionOneRaces]++
 	if len(observed.races) == 14 {
 		m.FullWeeks++
 	}
@@ -267,6 +373,14 @@ func (m *RacingMetrics) observeOverlap(race racing.Race, previous []racing.Race)
 	found := false
 	identical := false
 	largest := 0
+	count, latest := 0, 0
+	var latestStart time.Time
+	observe := func(metric map[int]map[int]int, value int) {
+		if metric[fieldSize] == nil {
+			metric[fieldSize] = make(map[int]int)
+		}
+		metric[fieldSize][value]++
+	}
 	for _, other := range previous {
 		if race.Division != other.Division || racing.DistanceGroup(race.Distance) != racing.DistanceGroup(other.Distance) {
 			continue
@@ -282,9 +396,36 @@ func (m *RacingMetrics) observeOverlap(race racing.Race, previous []racing.Race)
 			}
 		}
 		largest = max(largest, shared)
+		count++
+		latest = shared
+		latestStart = other.Start
+		observe(m.PairOverlap, shared)
+		otherSize := len(other.Entries)
+		key := fmt.Sprintf("%d/%d", fieldSize, otherSize)
+		measures := m.ByFieldSizes[key]
+		if measures == nil {
+			measures = &PairMeasures{Common: make(map[int]int)}
+			m.ByFieldSizes[key] = measures
+		}
+		measures.Pairs++
+		measures.Common[shared]++
+		measures.JaccardSum += float64(shared) / float64(fieldSize+otherSize-shared)
+		measures.CurrentShareSum += float64(shared) / float64(fieldSize)
+		measures.PriorShareSum += float64(shared) / float64(otherSize)
+		if fieldSize == otherSize && shared == fieldSize {
+			measures.Identical++
+		}
+		if fieldSize == otherSize && shared == fieldSize-1 {
+			measures.OneReplacement++
+		}
 		identical = identical || shared == fieldSize && shared == len(other.Entries)
 	}
 	if found {
+		observe(m.LatestOverlap, latest)
+		if race.Start.Sub(latestStart) < 48*time.Hour {
+			m.LatestUnder48h[fieldSize]++
+		}
+		observe(m.ComparisonCounts, count)
 		m.ComparableBySize[fieldSize]++
 		if m.MaxOverlapBySize[fieldSize] == nil {
 			m.MaxOverlapBySize[fieldSize] = make(map[int]int)
