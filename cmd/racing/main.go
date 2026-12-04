@@ -52,9 +52,10 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 func runAdmin(ctx context.Context, flags *flag.FlagSet, args []string, getenv func(string) string, out io.Writer) error {
 	seed := flags.Int64("seed", 0, "explicit signed 64-bit generation seed (required)")
 	dryRun := flags.Bool("dry-run", false, "generate and validate without writing to the database")
-	var weekArg *string
+	var weekArg, version *string
 	if flags.Name() == "schedule" {
 		weekArg = flags.String("week", "", "JST Monday date in YYYY-MM-DD format (required)")
+		version = flags.String("schedule-version", racing.ScheduleVersion, "schedule generator version (1 or 2)")
 	}
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -92,7 +93,7 @@ func runAdmin(ctx context.Context, flags *flag.FlagSet, args []string, getenv fu
 		service = usecase.NewRacing(infrastructure.NewRacingRepository(db))
 	}
 	if weekArg != nil {
-		schedule, err := service.ConfirmWeek(ctx, week, *seed, *dryRun)
+		schedule, err := service.ConfirmWeekVersion(ctx, week, *seed, *dryRun, *version)
 		if err != nil {
 			return err
 		}
@@ -110,18 +111,18 @@ func runSimulation(ctx context.Context, flags *flag.FlagSet, args []string, out 
 	seeds := flags.Int("seeds", 2, "number of independent program histories")
 	weeks := flags.Int("weeks", 52, "weeks per program history")
 	firstSeed := flags.Int64("seed", 1, "first seed in each consecutive seed range")
-	candidate := flags.Bool("p011-candidate", false, "evaluate the P1.1 lineup and replacement algorithm")
+	version := flags.String("schedule-version", racing.ScheduleVersion, "schedule generator version (1 or 2)")
+	candidate := flags.Bool("p011-candidate", false, "alias for -schedule-version 2")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if *masters < 0 || *seeds < 0 || *weeks < 1 || flags.NArg() != 0 {
 		return errors.New("use non-negative master and season counts and a positive week count")
 	}
-	simulate := usecase.SimulateRacing
 	if *candidate {
-		simulate = usecase.SimulateRacingCandidate
+		*version = racing.OptimizedScheduleVersion
 	}
-	report, err := simulate(ctx, *masters, *seeds, *weeks, *firstSeed)
+	report, err := usecase.SimulateRacingVersion(ctx, *masters, *seeds, *weeks, *firstSeed, *version)
 	if writeErr := writeJSON(out, report); writeErr != nil {
 		return writeErr
 	}

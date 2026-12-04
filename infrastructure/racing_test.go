@@ -1,7 +1,9 @@
 package infrastructure
 
 import (
+	"bytes"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"reflect"
@@ -51,7 +53,7 @@ func TestRacingMariaDBConfirmation(t *testing.T) {
 	}
 
 	week := racing.WeekStart(time.Date(2027, 1, 4, 10, 0, 0, 0, time.UTC))
-	first, err := racing.GenerateSchedule(ctx, master, week, 10, nil)
+	first, err := racing.GenerateScheduleVersion(ctx, master, week, 10, nil, racing.LegacyScheduleVersion, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +70,7 @@ func TestRacingMariaDBConfirmation(t *testing.T) {
 	if err != nil || len(history) != 1 || !history[0].Week.Equal(week) || len(history[0].Races) != 14 {
 		t.Fatalf("expected one complete week: %d weeks, %v", len(history), err)
 	}
-	next, err := racing.GenerateSchedule(ctx, master, week.AddDate(0, 0, 7), 20, history)
+	next, err := racing.GenerateScheduleVersion(ctx, master, week.AddDate(0, 0, 7), 20, history, racing.OptimizedScheduleVersion, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,12 +82,35 @@ func TestRacingMariaDBConfirmation(t *testing.T) {
 	if err := store.Confirm(ctx, gap, week); !errors.Is(err, repository.ErrRacingNonconsecutiveWeek) {
 		t.Fatalf("nonconsecutive week: got %v", err)
 	}
-	if err := store.Confirm(ctx, next, week); err != nil {
-		t.Fatal(err)
+	unknown := next
+	unknown.Version = "unknown"
+	if err := store.Confirm(ctx, unknown, week); err == nil {
+		t.Fatal("unknown schedule version was persisted")
 	}
+	assertRacingConcurrentInsert(t, repository.ErrRacingWeekExists, func() error {
+		return store.Confirm(ctx, next, week)
+	})
 	history, err = store.RecentSchedules(ctx)
-	if err != nil || len(history) != 2 || !history[1].Week.Equal(next.Week) || history[1].Seed != next.Seed {
+	if err != nil || len(history) != 2 {
 		t.Fatalf("week round trip failed: %d weeks, %v", len(history), err)
+	}
+	// Compare serialized snapshots because SQL/JSON decoding may use a
+	// different time.Location even when the original timestamps are preserved.
+	for i, want := range []racing.Schedule{first, next} {
+		actual, err := json.Marshal(history[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		expected, err := json.Marshal(want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(actual, expected) {
+			t.Fatalf("saved schedule %d changed", i)
+		}
+	}
+	if _, err := racing.GenerateScheduleVersion(ctx, master, week.AddDate(0, 0, 14), 30, history, racing.OptimizedScheduleVersion, nil); err != nil {
+		t.Fatalf("generate against mixed schedule history: %v", err)
 	}
 }
 
