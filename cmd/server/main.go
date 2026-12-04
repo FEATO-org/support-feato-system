@@ -7,7 +7,9 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/FEATO-org/support-feato-system/config"
 	"github.com/FEATO-org/support-feato-system/infrastructure"
@@ -34,9 +36,9 @@ func run() error {
 	defer dbtx.Close()
 	discordToken := os.Getenv("DISCORD_TOKEN")
 	guildIDList := strings.Split(os.Getenv("GUILD_IDS"), ",")
-	racingConfig, err := config.NewRacingDiscordConfig(guildIDList)
+	racingConfig, err := config.NewRacingOperationsConfig(guildIDList)
 	if err != nil {
-		return err
+		log.Printf("racing configuration: %v", err)
 	}
 	discordConfig := config.NewDiscordConfig()
 	p2pEarthquakeConfig := config.NewP2PEarthquake()
@@ -51,6 +53,18 @@ func run() error {
 
 	discordInterfaces := interfaces.NewDiscordInterfaces(discordCommandInterfaces, guildIDList, *discordConfig)
 
+	var racingWorkers sync.WaitGroup
+	defer func() {
+		cancel()
+		racingWorkers.Wait()
+	}()
+	financeStore := infrastructure.NewRacingFinanceRepository(dbtx)
+	finance := usecase.NewRacingFinanceWithAdmissions(financeStore, racingConfig.Admissions)
+	ops := usecase.NewRacingOperations(financeStore, finance)
+	if racingConfig.Enabled {
+		startRacingFinance(ctx, &racingWorkers, ops, racingConfig)
+	}
+
 	// discordへの接続と初期化処理
 	dg, err := discordgo.New("Bot " + discordToken)
 	if err != nil {
@@ -59,32 +73,27 @@ func run() error {
 	dg.AddHandlerOnce(func(s *discordgo.Session, r *discordgo.Ready) {
 		log.Printf("Logged in as: %v#%v", s.State.User.Username, s.State.User.Discriminator)
 	})
-	err = dg.Open()
-	if err != nil {
-		return fmt.Errorf("open Discord session: %w", err)
+	if err := dg.Open(); err != nil {
+		if !racingConfig.Enabled || !racingConfig.Automation {
+			return fmt.Errorf("open Discord session: %w", err)
+		}
+		for err != nil && ctx.Err() == nil {
+			log.Print("Discord gateway unavailable; racing finance worker remains active")
+			timer := time.NewTimer(15 * time.Second)
+			select {
+			case <-timer.C:
+				err = dg.Open()
+			case <-ctx.Done():
+				timer.Stop()
+			}
+		}
+		if err != nil {
+			return nil
+		}
 	}
 	fmt.Println("Bot open connection.  Press CTRL-C to exit.")
-	if racingConfig.GuildID != "" {
-		reader := usecase.NewRacingRead(infrastructure.NewRacingReadRepository(dbtx))
-		finance := usecase.NewRacingFinance(infrastructure.NewRacingFinanceRepository(dbtx))
-		adapter := interfaces.NewRacingDiscord(reader, finance, racingConfig.GuildID, racingConfig.ChannelIDs)
-		client := interfaces.RacingDiscordSession{Session: dg, ApplicationID: dg.State.User.ID}
-		if racingConfig.RoleID != "" {
-			roles := &interfaces.RacingRoleSync{Accounts: reader, Client: client, GuildID: racingConfig.GuildID,
-				RoleID: racingConfig.RoleID, BotID: dg.State.User.ID}
-			adapter.RoleSync = roles.Sync
-		}
-		if err := adapter.Register(ctx, client); err != nil {
-			_ = dg.Close()
-			return fmt.Errorf("register racing Discord commands: %w", err)
-		}
-		dg.AddHandler(func(_ *discordgo.Session, i *discordgo.InteractionCreate) {
-			requestCtx, cancel := context.WithTimeout(ctx, config.RacingInteractionTimeout)
-			defer cancel()
-			if handled, err := adapter.Handle(requestCtx, client, i); handled && err != nil {
-				log.Print("racing Discord interaction response failed")
-			}
-		})
+	if racingConfig.Enabled {
+		startRacingDiscord(ctx, &racingWorkers, dbtx, dg, racingConfig, ops, finance)
 	}
 
 	notifier := infrastructure.NewEEWDiscordNotifier(dg, discordConfig.NotifyChannelID)
@@ -108,6 +117,7 @@ func run() error {
 
 	<-ctx.Done()
 	<-done
+	racingWorkers.Wait()
 	// discordInterfaces.DeleteApplicationCommands(dg)
 	dg.Close()
 	fmt.Println("Bot is shutdown.")

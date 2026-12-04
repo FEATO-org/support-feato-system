@@ -18,16 +18,33 @@ import (
 )
 
 type RacingFinance struct {
-	store    RacingFinanceStore
-	raceSeed func() (int64, error)
+	store      RacingFinanceStore
+	raceSeed   func() (int64, error)
+	admissions bool
 }
 
 func NewRacingFinance(store RacingFinanceStore) *RacingFinance {
-	return &RacingFinance{store: store, raceSeed: func() (int64, error) {
+	return NewRacingFinanceWithAdmissions(store, true)
+}
+
+// NewRacingFinanceWithAdmissions controls new participation and ticket purchases.
+// Settlement, existing ticket cancellation and leaving remain available.
+func NewRacingFinanceWithAdmissions(store RacingFinanceStore, admissions bool) *RacingFinance {
+	return &RacingFinance{store: store, admissions: admissions, raceSeed: func() (int64, error) {
 		var seed [8]byte
 		_, err := rand.Read(seed[:])
 		return int64(binary.LittleEndian.Uint64(seed[:])), err
 	}}
+}
+
+// NewRacingFinanceWithSeedSource permits deterministic reproduction in isolated
+// tests. Production callers should use NewRacingFinanceWithAdmissions.
+func NewRacingFinanceWithSeedSource(store RacingFinanceStore, admissions bool, source func() (int64, error)) *RacingFinance {
+	finance := NewRacingFinanceWithAdmissions(store, admissions)
+	if source != nil {
+		finance.raceSeed = source
+	}
+	return finance
 }
 
 const financeDate = "2006-01-02"
@@ -121,6 +138,9 @@ func (s *RacingFinance) Account(ctx context.Context, user string) (FinanceAccoun
 // Join requires the currently published consent version. Rejoining preserves
 // the original opening time, balances, debt and all historical counters.
 func (s *RacingFinance) Join(ctx context.Context, user, request, consent string) error {
+	if !s.admissions {
+		return ErrFinanceState
+	}
 	if !snowflake(user) || !snowflake(request) || consent != FGBConsentVersion {
 		return ErrParticipation
 	}

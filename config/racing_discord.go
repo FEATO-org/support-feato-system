@@ -22,18 +22,22 @@ func racingConfigID(id string) bool {
 }
 
 func NewRacingDiscordConfig(guilds []string) (RacingDiscordConfig, error) {
-	g := strings.TrimSpace(os.Getenv("RACING_DISCORD_GUILD_ID"))
+	return racingDiscordConfig(guilds, os.Getenv)
+}
+
+func racingDiscordConfig(guilds []string, env func(string) string) (RacingDiscordConfig, error) {
+	g := strings.TrimSpace(env("RACING_DISCORD_GUILD_ID"))
 	if g == "" {
 		return RacingDiscordConfig{}, nil
 	}
-	c := RacingDiscordConfig{GuildID: g, RoleID: strings.TrimSpace(os.Getenv("RACING_DISCORD_ROLE_ID"))}
+	c := RacingDiscordConfig{GuildID: g, RoleID: strings.TrimSpace(env("RACING_DISCORD_ROLE_ID"))}
 	if !racingConfigID(g) || !slices.Contains(guilds, g) {
 		return RacingDiscordConfig{}, errors.New("racing guild must be listed in GUILD_IDS")
 	}
 	if c.RoleID != "" && (!racingConfigID(c.RoleID) || c.RoleID == g) {
 		return RacingDiscordConfig{}, errors.New("invalid racing role configuration")
 	}
-	for _, channel := range strings.Split(os.Getenv("RACING_DISCORD_CHANNEL_IDS"), ",") {
+	for _, channel := range strings.Split(env("RACING_DISCORD_CHANNEL_IDS"), ",") {
 		channel = strings.TrimSpace(channel)
 		if !racingConfigID(channel) {
 			return RacingDiscordConfig{}, errors.New("invalid racing channel configuration")

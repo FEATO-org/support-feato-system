@@ -55,6 +55,11 @@ func (r FinanceRace) public() PublicFinanceRace {
 	return out
 }
 
+// PublicFinanceRaceFromStored projects persisted race state for operational status.
+func PublicFinanceRaceFromStored(r FinanceRace) PublicFinanceRace {
+	return r.public()
+}
+
 func (s *RacingFinance) Race(ctx context.Context, id string) (PublicFinanceRace, error) {
 	return s.raceCommand(ctx, id, func(_ RacingFinanceTx, r FinanceRace) (FinanceRace, error) { return r, nil })
 }
@@ -81,7 +86,20 @@ func (s *RacingFinance) newRace(tx RacingFinanceTx, id string) (FinanceRace, rac
 		// Start at the Monday slot of an explicitly selected management week.
 		// Earlier schedules remain historical and have no finance records.
 		monday, _ := financeWeek(week)
-		if slot != 1 || tx.Now().Before(monday.Add(-3*time.Hour)) || !tx.Now().Before(monday.AddDate(0, 0, 7)) {
+		late := !tx.Now().Before(monday.AddDate(0, 0, 7))
+		if managed, ok := tx.(interface{ FirstManagedWeek() (string, error) }); ok {
+			first, err := managed.FirstManagedWeek()
+			if err != nil && !errors.Is(err, ErrFinanceMissing) {
+				return out, racing.Race{}, err
+			}
+			if err == nil && first == week {
+				late = false
+			}
+			if err == nil && first != week {
+				return out, racing.Race{}, ErrFinanceState
+			}
+		}
+		if slot != 1 || tx.Now().Before(monday.Add(-3*time.Hour)) || late {
 			return out, racing.Race{}, ErrFinanceState
 		}
 	case err != nil:
@@ -241,35 +259,165 @@ func (s *RacingFinance) Close(ctx context.Context, id string) (PublicFinanceRace
 func (s *RacingFinance) Start(ctx context.Context, id string) (PublicFinanceRace, error) {
 	return s.raceCommand(ctx, id, func(tx RacingFinanceTx, r FinanceRace) (FinanceRace, error) {
 		if !r.ActualStart.IsZero() {
-			return r, nil
+			if r.State == Running || r.State == ResultConfirmed || r.State == Settled {
+				return r, nil
+			}
+			return r, ErrFinanceState
 		}
 		if r.State != BettingClosed || tx.Now().Before(r.Scheduled) {
 			return r, ErrFinanceState
 		}
-		// A recovery run must leave the next slot available.
-		scheduled := r.Scheduled.In(financeJST)
-		next := scheduled.Add(8*time.Hour + 30*time.Minute)
-		if scheduled.Hour() == 21 {
-			next = scheduled.Add(15*time.Hour + 30*time.Minute)
-		}
-		if !tx.Now().Before(next) {
-			return r, ErrFinanceState
-		}
-		for _, c := range r.Conditions {
-			if !c.PreviousStart.IsZero() && (tx.Now().Sub(c.PreviousStart) < 24*time.Hour ||
-				tx.Now().In(financeJST).Format(financeDate) == c.PreviousStart.In(financeJST).Format(financeDate)) {
-				return r, ErrFinanceState
-			}
+		if err := validateStart(tx, r); err != nil {
+			return r, err
 		}
 		r.State, r.ActualStart = Running, tx.Now()
 		return r, tx.SaveRace(r)
 	})
 }
 
+func validateStart(tx RacingFinanceTx, r FinanceRace) error {
+	// A recovery run must leave the next slot available.
+	scheduled := r.Scheduled.In(financeJST)
+	next := scheduled.Add(8*time.Hour + 30*time.Minute)
+	if scheduled.Hour() == 21 {
+		next = scheduled.Add(15*time.Hour + 30*time.Minute)
+	}
+	if r.Input == nil || r.Odds == nil || r.Input.RaceID != r.ID || r.Odds.RaceID != r.ID ||
+		r.Odds.Version != racing.OddsVersion || !racing.SupportsMasterVersion(r.MasterVersion) ||
+		!racing.SupportsScheduleVersion(r.ScheduleVersion) || len(r.Conditions) != len(r.Input.Entries) || len(r.Odds.Entries) != len(r.Input.Entries) {
+		return ErrFinanceInvariant
+	}
+	// Validate the frozen version and its input before recording a start.
+	if err := racing.ValidateEngineInput(*r.Input); err != nil {
+		return ErrFinanceInvariant
+	}
+	ids := make([]int, 0, len(r.Conditions))
+	seen := make(map[int]bool, len(r.Conditions))
+	conditions := make(map[int]racing.Condition, len(r.Conditions))
+	for _, c := range r.Conditions {
+		if c.HorseID <= 0 || seen[c.HorseID] || c.Snapshot.Version != racing.ConditionVersion {
+			return ErrFinanceInvariant
+		}
+		seen[c.HorseID] = true
+		conditions[c.HorseID] = c.Snapshot.Condition
+		ids = append(ids, c.HorseID)
+	}
+	for _, entry := range r.Input.Entries {
+		if !seen[entry.Horse.ID] || conditions[entry.Horse.ID] != entry.Condition {
+			return ErrFinanceInvariant
+		}
+	}
+	prices := make(map[int]bool, len(r.Odds.Entries))
+	for _, entry := range r.Odds.Entries {
+		if !seen[entry.HorseID] || prices[entry.HorseID] || entry.Tenths < 11 || entry.Tenths > 1000 {
+			return ErrFinanceInvariant
+		}
+		prices[entry.HorseID] = true
+	}
+	previous, err := tx.PreviousStarts(ids)
+	if err != nil {
+		return err
+	}
+	unsafe := !tx.Now().Before(next)
+	for _, c := range r.Conditions {
+		if !previous[c.HorseID].Equal(c.PreviousStart) {
+			unsafe = true
+		}
+		if !c.PreviousStart.IsZero() && (tx.Now().Sub(c.PreviousStart) < 24*time.Hour ||
+			tx.Now().In(financeJST).Format(financeDate) == c.PreviousStart.In(financeJST).Format(financeDate)) {
+			unsafe = true
+		}
+	}
+	// Check every confirmed later slot that the actual start can affect.
+	week, slot, err := splitFinanceRaceID(r.ID)
+	if err != nil {
+		return ErrFinanceInvariant
+	}
+	current, err := tx.Schedule(week)
+	if err != nil {
+		return err
+	}
+	if len(current.Races) != 14 || !current.Races[slot-1].Start.Equal(r.Scheduled) {
+		return ErrFinanceInvariant
+	}
+	date, err := financeWeek(week)
+	if err != nil {
+		return ErrFinanceInvariant
+	}
+	following, err := tx.Schedule(date.AddDate(0, 0, 7).Format(financeDate))
+	if err != nil && !errors.Is(err, ErrFinanceMissing) {
+		return err
+	}
+	if err == nil && len(following.Races) != 14 {
+		return ErrFinanceInvariant
+	}
+	known := append(append([]racing.Race(nil), current.Races[slot:]...), following.Races...)
+	for _, planned := range known {
+		if planned.Cancelled || (planned.Start.Sub(tx.Now()) >= 24*time.Hour && planned.Start.In(financeJST).Format(financeDate) != tx.Now().In(financeJST).Format(financeDate)) {
+			continue
+		}
+		for _, entry := range planned.Entries {
+			if seen[entry.HorseID] {
+				unsafe = true
+			}
+		}
+	}
+	if unsafe {
+		return ErrRaceCannotStart
+	}
+	return nil
+}
+
+// CancelUnstarted atomically excludes an already-started race from automatic cancellation.
+func (s *RacingFinance) CancelUnstarted(ctx context.Context, id, reason string) (PublicFinanceRace, error) {
+	if strings.TrimSpace(reason) == "" || len(reason) > 512 {
+		return PublicFinanceRace{}, ErrFinanceState
+	}
+	var r FinanceRace
+	err := s.store.Transact(ctx, func(tx RacingFinanceTx) error {
+		existing, err := tx.Race(id)
+		switch {
+		case errors.Is(err, ErrFinanceMissing):
+			var planned racing.Race
+			r, planned, err = s.newRace(tx, id)
+			if err != nil {
+				return err
+			}
+			if !planned.Cancelled && tx.Now().Before(planned.Start.Add(-5*time.Minute)) {
+				return ErrFinanceState
+			}
+		case err != nil:
+			return err
+		case existing.State == Cancelled || existing.State == Refunded:
+			r = existing
+			return nil
+		case existing.State == BettingClosed && existing.ActualStart.IsZero():
+			r = existing
+			if tx.Now().Before(r.Scheduled) {
+				return ErrFinanceState
+			}
+			if err := validateStart(tx, r); !errors.Is(err, ErrRaceCannotStart) {
+				if err != nil {
+					return err
+				}
+				return ErrFinanceState
+			}
+		default:
+			return ErrFinanceState
+		}
+		r.State, r.ResultID, r.CancellationReason = Cancelled, "cancel:"+id, reason
+		return tx.SaveRace(r)
+	})
+	return publicFinanceResult(r, err)
+}
+
 func (s *RacingFinance) ConfirmResult(ctx context.Context, id string) (PublicFinanceRace, error) {
 	return s.raceCommand(ctx, id, func(tx RacingFinanceTx, r FinanceRace) (FinanceRace, error) {
 		if r.Result != nil {
-			return r, nil
+			if r.State == ResultConfirmed || r.State == Settled {
+				return r, nil
+			}
+			return r, ErrFinanceInvariant
 		}
 		if r.State != Running || r.Input == nil {
 			return r, ErrFinanceState
@@ -319,6 +467,13 @@ func (s *RacingFinance) CancelRace(ctx context.Context, id, reason string) (Publ
 func (s *RacingFinance) SettleRace(ctx context.Context, id string) (PublicFinanceRace, error) {
 	return s.raceCommand(ctx, id, func(tx RacingFinanceTx, r FinanceRace) (FinanceRace, error) {
 		if finishedFinanceRace(r) {
+			tickets, err := tx.RaceTickets(r.ID)
+			if err != nil {
+				return r, err
+			}
+			if len(tickets) != 0 {
+				return r, ErrFinanceInvariant
+			}
 			return r, nil
 		}
 		var winner int
@@ -381,6 +536,32 @@ func pendingFinanceWeek(tx RacingFinanceTx) (FinanceRace, error) {
 // Participation must remain available, so it completes the pending settlement
 // before recording the user's new consent or opt-out in the same transaction.
 func ensureFinanceWeekCurrent(tx RacingFinanceTx) error {
+	latest, err := tx.LatestRace()
+	if err != nil && !errors.Is(err, ErrFinanceMissing) {
+		return err
+	}
+	if errors.Is(err, ErrFinanceMissing) {
+		if managed, ok := tx.(interface{ FirstManagedWeek() (string, error) }); ok {
+			first, lookupErr := managed.FirstManagedWeek()
+			if lookupErr != nil && !errors.Is(lookupErr, ErrFinanceMissing) {
+				return lookupErr
+			}
+			if lookupErr == nil && first < racing.WeekStart(tx.Now()).Format(financeDate) {
+				return ErrFinanceState
+			}
+		}
+	}
+	if err == nil && latest.Week < racing.WeekStart(tx.Now()).Format(financeDate) {
+		if latest.Slot != 14 || !finishedFinanceRace(latest) {
+			return ErrFinanceState
+		}
+		if _, receiptErr := tx.Receipt("weekly:" + latest.Week); receiptErr != nil {
+			if errors.Is(receiptErr, ErrFinanceMissing) {
+				return ErrFinanceState
+			}
+			return receiptErr
+		}
+	}
 	r, err := pendingFinanceWeek(tx)
 	if err == nil && r.ID != "" {
 		return ErrFinanceState
@@ -391,7 +572,10 @@ func ensureFinanceWeekCurrent(tx RacingFinanceTx) error {
 func settlePendingFinanceWeek(tx RacingFinanceTx) error {
 	r, err := pendingFinanceWeek(tx)
 	if err != nil || r.ID == "" {
-		return err
+		if err != nil {
+			return err
+		}
+		return ensureFinanceWeekCurrent(tx)
 	}
 	return settleFinanceWeek(tx, r)
 }
@@ -409,6 +593,13 @@ func (s *RacingFinance) WeeklySettlement(ctx context.Context, week string) error
 		if err != nil {
 			return err
 		}
+		latest, err := tx.LatestRace()
+		if err != nil {
+			return err
+		}
+		if latest.ID != r.ID {
+			return ErrFinanceInvariant
+		}
 		return settleFinanceWeek(tx, r)
 	})
 }
@@ -417,6 +608,26 @@ func settleFinanceWeek(tx RacingFinanceTx, race FinanceRace) error {
 	basis := financeWeekBasis(race)
 	if !finishedFinanceRace(race) || tx.Now().Before(basis) {
 		return ErrFinanceState
+	}
+	// A legacy process could have made next-week financial changes while this
+	// week was stalled. Current balances cannot safely reconstruct that order.
+	if history, ok := tx.(interface {
+		HasFinancialChanges(time.Time, time.Time) (bool, error)
+	}); ok {
+		week, err := financeWeek(race.Week)
+		if err != nil {
+			return err
+		}
+		boundary := week.AddDate(0, 0, 7)
+		if basis.After(boundary) {
+			changed, err := history.HasFinancialChanges(boundary, basis)
+			if err != nil {
+				return err
+			}
+			if changed {
+				return ErrFinanceInvariant
+			}
+		}
 	}
 	accounts, err := tx.Accounts()
 	if err != nil {

@@ -147,3 +147,28 @@ CREATE TABLE fgb_ranking_consents (
   granted_us BIGINT NOT NULL,
   CONSTRAINT fk_fgb_ranking_account FOREIGN KEY (discord_id) REFERENCES fgb_accounts(discord_id)
 ) ENGINE=InnoDB;
+
+CREATE TABLE racing_operations (
+  id TINYINT PRIMARY KEY CHECK (id = 1),
+  first_week DATE NOT NULL,
+  activated_us BIGINT NOT NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE racing_delivery_jobs (
+  job_key VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+  kind VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  subject VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  destination VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `status` VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  attempts INT NOT NULL DEFAULT 0,
+  due_us BIGINT NOT NULL DEFAULT 0,
+  lease_token CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+  lease_until_us BIGINT NOT NULL DEFAULT 0,
+  message_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+  stage INT NOT NULL DEFAULT 0,
+  send_uncertain BOOLEAN NOT NULL DEFAULT FALSE,
+  last_error VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+  created_us BIGINT NOT NULL,
+  updated_us BIGINT NOT NULL,
+  KEY ix_racing_delivery_due (`status`, due_us, lease_until_us)
+) ENGINE=InnoDB;
