@@ -11,3 +11,10 @@
 | 競走統計・本人履歴・管理集計 | `usecase/racing_read.go`、`usecase/racing_stats.go`、`usecase/racing_trial.go`、`infrastructure/racing_read.go`、`cmd/racing/trial.go` |
 | P3.1追跡資料 | [結果・再現手順](../validation/p031-odds-calibration.md) |
 | 採用状態と検証 | [status](status.md)、[decisions](decisions.md)、[P3検証](../validation/p03-economy.md) |
+
+| P5の対象 | 主な場所 |
+| --- | --- |
+| 管理境界・復旧状態機械・実出走による次週確定 | `usecase/racing_operations.go`、`infrastructure/racing_operations.go` |
+| 配送・リースと再送 | `interfaces/racing_delivery.go`、`usecase/racing_delivery.go`、`infrastructure/racing_delivery*.go` |
+| 起動・タイマー・管理CLI | `cmd/server/racing.go`、`config/racing_operations.go`、`interfaces/racing_timer.go`、`cmd/racing/operations.go` |
+| 実DBの連続運用・障害試験 | `infrastructure/racing_p5_integration_test.go`、`infrastructure/racing_delivery_test.go`、[検証結果](../validation/p05-integration.md) |

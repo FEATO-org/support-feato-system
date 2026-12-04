@@ -295,11 +295,27 @@ func (b *RacingBankDelta) observe(l RacingLedgerRow) {
 // Weekly shows the last completed calendar week. When user is blank the DTO
 // contains public aggregates only, with a distinct-bettor privacy floor.
 func (s *RacingRead) Weekly(ctx context.Context, user string) (out RacingWeekly, err error) {
+	return s.weekly(ctx, user, nil)
+}
+
+// WeeklyFor reports the specified completed JST week, even after delayed delivery.
+func (s *RacingRead) WeeklyFor(ctx context.Context, week string) (RacingWeekly, error) {
+	start, err := financeWeek(week)
+	if err != nil {
+		return RacingWeekly{}, err
+	}
+	return s.weekly(ctx, "", &start)
+}
+
+func (s *RacingRead) weekly(ctx context.Context, user string, week *time.Time) (out RacingWeekly, err error) {
 	if user != "" && !snowflake(user) {
 		return out, ErrParticipation
 	}
 	err = s.store.View(ctx, func(tx RacingReadSnapshot) error {
 		out.Period = racingWeekPeriod(tx.Now().AddDate(0, 0, -7))
+		if week != nil {
+			out.Period = RacingPeriod{From: *week, To: week.AddDate(0, 0, 7)}
+		}
 		err := tx.WalkRaces(out.Period, func(r FinanceRace) error {
 			switch r.State {
 			case Settled:

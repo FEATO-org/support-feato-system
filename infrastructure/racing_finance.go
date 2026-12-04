@@ -156,6 +156,14 @@ func (t *racingFinanceTx) BalanceAt(user string, at time.Time) (fgb.Balances, er
 	return b, err
 }
 
+func (t *racingFinanceTx) HasFinancialChanges(from, until time.Time) (bool, error) {
+	var found bool
+	err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS(SELECT 1 FROM fgb_ledger
+		WHERE created_us>=? AND created_us<=? AND kind IN ('grant','join','leave','loan','correction','reserve','release'))`,
+		financeMicros(from), financeMicros(until)).Scan(&found)
+	return found, err
+}
+
 func (t *racingFinanceTx) SaveAccount(a usecase.FinanceAccount) error {
 	_, err := t.tx.ExecContext(t.ctx, "INSERT INTO fgb_accounts ("+financeAccountColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON DUPLICATE KEY UPDATE available=VALUES(available),held=VALUES(held),debt=VALUES(debt),joined_us=VALUES(joined_us),

@@ -43,6 +43,9 @@ func (s *RacingFinance) CancelConfirmedTicket(ctx context.Context, id, user, int
 
 func (s *RacingFinance) updateTicket(ctx context.Context, bet FinanceBet, action string) (FinanceBetReceipt, error) {
 	var receipt FinanceBetReceipt
+	if !s.admissions && action != "cancel" {
+		return receipt, ErrFinanceState
+	}
 	if !snowflake(bet.Interaction) {
 		return receipt, ErrInvalidBet
 	}

@@ -219,6 +219,10 @@ func snapshot(out *EngineResult, name string, runners []*engineRunner) {
 	}
 	out.Phases = append(out.Phases, p)
 }
+
+// ValidateEngineInput checks a frozen input and its supported versions before a start.
+func ValidateEngineInput(in EngineInput) error { return validateEngineInput(in) }
+
 func validateEngineInput(in EngineInput) error {
 	if in.RaceID == "" || in.EngineVersion != EngineVersion || !SupportsEngineConfig(in.ConfigVersion) {
 		return fmt.Errorf("missing race ID or unsupported engine/config version")

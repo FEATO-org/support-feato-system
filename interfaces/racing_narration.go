@@ -16,6 +16,7 @@ var (
 	ErrRacingNarrationMissing   = errors.New("racing narration message was deleted")
 	ErrRacingNarrationUncertain = errors.New("racing narration send outcome is uncertain")
 	ErrRacingNarrationBusy      = errors.New("racing narration is already in progress")
+	ErrRacingDeliveryPermission = errors.New("racing Discord destination is inaccessible")
 )
 
 type RacingNarrationClient interface {
@@ -40,7 +41,9 @@ type RacingNarrator struct {
 	Client         RacingNarrationClient
 	Channel        string
 	Normal, Graded time.Duration
-	Wait           func(context.Context, time.Duration) error
+	// Summary sends only the final result when replaying an old event.
+	Summary bool
+	Wait    func(context.Context, time.Duration) error
 	// Checkpoint can persist a send intent before its outcome is known, then
 	// the message ID and stage after each successful Discord operation.
 	Checkpoint func(context.Context, RacingNarrationProgress) error
@@ -165,6 +168,9 @@ func (n *RacingNarrator) Narrate(ctx context.Context, id string, previous Racing
 		return p, err
 	}
 	stages := racingNarrationStages(race)
+	if n.Summary && len(stages) > 0 && p.MessageID == "" {
+		stages = stages[len(stages)-1:]
+	}
 	if len(stages) == 0 || p.NextStage >= len(stages) || p.NextStage != 0 && p.MessageID == "" {
 		return p, usecase.ErrFinanceState
 	}
@@ -241,11 +247,17 @@ func narrationAPIError(err error, sending bool) error {
 	if racingRESTCode(err) == discordgo.ErrCodeUnknownMessage {
 		return ErrRacingNarrationMissing
 	}
+	var rest *discordgo.RESTError
+	if errors.As(err, &rest) && rest.Response != nil && (rest.Response.StatusCode == 403 || rest.Response.StatusCode == 404) {
+		return ErrRacingDeliveryPermission
+	}
 	if sending {
-		var rest *discordgo.RESTError
 		if !errors.As(err, &rest) || rest.Response == nil || rest.Response.StatusCode >= 500 {
 			return ErrRacingNarrationUncertain
 		}
+	}
+	if rest != nil && rest.Response != nil && rest.Response.StatusCode >= 500 {
+		return errors.Join(ErrRacingDiscordRequest, ErrRacingDiscordServer)
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
