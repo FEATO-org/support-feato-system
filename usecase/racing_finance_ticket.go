@@ -14,6 +14,7 @@ type FinanceBet struct {
 	User, RaceID, Interaction string
 	HorseID                   int
 	Stake                     int64
+	ExpectedTicketID          int64
 }
 
 type FinanceBetReceipt struct {
@@ -33,6 +34,13 @@ func (s *RacingFinance) CancelTicket(ctx context.Context, id, user, interaction 
 	return s.updateTicket(ctx, FinanceBet{User: user, RaceID: id, Interaction: interaction}, "cancel")
 }
 
+func (s *RacingFinance) CancelConfirmedTicket(ctx context.Context, id, user, interaction string, expected int64) (FinanceBetReceipt, error) {
+	if expected <= 0 {
+		return FinanceBetReceipt{}, ErrInvalidBet
+	}
+	return s.updateTicket(ctx, FinanceBet{User: user, RaceID: id, Interaction: interaction, ExpectedTicketID: expected}, "cancel")
+}
+
 func (s *RacingFinance) updateTicket(ctx context.Context, bet FinanceBet, action string) (FinanceBetReceipt, error) {
 	var receipt FinanceBetReceipt
 	if !snowflake(bet.Interaction) {
@@ -40,6 +48,9 @@ func (s *RacingFinance) updateTicket(ctx context.Context, bet FinanceBet, action
 	}
 	key := "interaction:" + bet.Interaction
 	fingerprint := fmt.Sprintf("%s:%s:%s:%d:%d", action, bet.User, bet.RaceID, bet.HorseID, bet.Stake)
+	if bet.ExpectedTicketID > 0 {
+		fingerprint += fmt.Sprintf(":ticket:%d", bet.ExpectedTicketID)
+	}
 	err := s.store.Transact(ctx, func(tx RacingFinanceTx) error {
 		replay, err := financeReplay(tx, key, fingerprint, &receipt.Ticket)
 		receipt.Replay = replay
@@ -80,6 +91,9 @@ func (s *RacingFinance) updateTicket(ctx context.Context, bet FinanceBet, action
 			return ErrFinanceConflict
 		case action != "purchase" && err != nil:
 			return err
+		}
+		if bet.ExpectedTicketID > 0 && old.ID != bet.ExpectedTicketID {
+			return ErrFinanceConflict
 		}
 		if action == "cancel" {
 			receipt.Ticket, err = releaseFinanceTicket(tx, &a, old, TicketCancelled, "ticket cancellation")

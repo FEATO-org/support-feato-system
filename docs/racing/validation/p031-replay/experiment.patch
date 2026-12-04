@@ -1,0 +1,1154 @@
+diff --git a/cmd/p031/main.go b/cmd/p031/main.go
+new file mode 100644
+--- /dev/null
++++ b/cmd/p031/main.go
+@@ -0,0 +1,41 @@
++package main
++
++import (
++	"bufio"
++	"context"
++	"encoding/json"
++	"flag"
++	"fmt"
++	"github.com/FEATO-org/support-feato-system/usecase"
++	"os"
++)
++
++func main() {
++	seed := flag.Int64("seed", 25001, "master")
++	weeks := flag.Int("weeks", 520, "weeks")
++	out := flag.String("out", "", "cache path")
++	economy := flag.Bool("economy", false, "economic cancellations")
++	flag.Parse()
++	if *out == "" {
++		panic("required output")
++	}
++	file, err := os.Create(*out)
++	if err != nil {
++		panic(err)
++	}
++	w := bufio.NewWriterSize(file, 1<<20)
++	report, err := usecase.P031Generate(context.Background(), *seed, *weeks, *economy, w)
++	if err == nil {
++		err = w.Flush()
++	}
++	if err == nil {
++		err = file.Close()
++	}
++	if err != nil {
++		fmt.Fprintln(os.Stderr, err)
++		os.Exit(1)
++	}
++	if err = json.NewEncoder(os.Stdout).Encode(report); err != nil {
++		panic(err)
++	}
++}
+diff --git a/cmd/p031-econ/main.go b/cmd/p031-econ/main.go
+new file mode 100644
+--- /dev/null
++++ b/cmd/p031-econ/main.go
+@@ -0,0 +1,42 @@
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"flag"
++	"github.com/FEATO-org/support-feato-system/usecase"
++	"os"
++	"strings"
++)
++
++func main() {
++	config := flag.String("models", "", "fitted coefficients")
++	names := flag.String("names", "", "comma-separated candidates including control")
++	seed := flag.Int64("seed", 25001, "master")
++	weeks := flag.Int("weeks", 520, "weeks")
++	flag.Parse()
++	data, err := os.ReadFile(*config)
++	if err != nil {
++		panic(err)
++	}
++	var c struct{ Models []usecase.P031Model }
++	if err = json.Unmarshal(data, &c); err != nil {
++		panic(err)
++	}
++	var mm []usecase.P031Model
++	for _, m := range c.Models {
++		if strings.Contains(","+*names+",", ","+m.Name+",") {
++			mm = append(mm, m)
++		}
++	}
++	if len(mm) == 0 {
++		panic("no models")
++	}
++	r, err := usecase.P031Economy(context.Background(), *seed, *weeks, mm)
++	if err != nil {
++		panic(err)
++	}
++	if err = json.NewEncoder(os.Stdout).Encode(r); err != nil {
++		panic(err)
++	}
++}
+diff --git a/cmd/p031-eval/main.go b/cmd/p031-eval/main.go
+new file mode 100644
+--- /dev/null
++++ b/cmd/p031-eval/main.go
+@@ -0,0 +1,52 @@
++package main
++
++import (
++	"encoding/json"
++	"flag"
++	"fmt"
++	"github.com/FEATO-org/support-feato-system/usecase"
++	"os"
++	"strings"
++)
++
++func main() {
++	train := flag.String("train", "", "comma-separated training caches")
++	models := flag.String("models", "", "path to fitted model JSON")
++	candidates := flag.String("names", "", "optional subset")
++	limit := flag.Int("limit", 0, "maximum races per file")
++	flag.Parse()
++	enc := json.NewEncoder(os.Stdout)
++	if *train != "" {
++		m, err := usecase.P031Models(strings.Split(*train, ","))
++		check(err)
++		check(enc.Encode(struct {
++			Models   []usecase.P031Model
++			Features []string
++		}{m, usecase.P031FeatureNames()}))
++		return
++	}
++	b, err := os.ReadFile(*models)
++	check(err)
++	var cfg struct{ Models []usecase.P031Model }
++	check(json.Unmarshal(b, &cfg))
++	if *candidates != "" {
++		m := cfg.Models[:0]
++		for _, v := range cfg.Models {
++			if strings.Contains(","+*candidates+",", ","+v.Name+",") {
++				m = append(m, v)
++			}
++		}
++		cfg.Models = m
++	}
++	for _, path := range flag.Args() {
++		e, err := usecase.P031Evaluate(path, cfg.Models, *limit)
++		check(err)
++		check(enc.Encode(e))
++	}
++}
++func check(err error) {
++	if err != nil {
++		fmt.Fprintln(os.Stderr, err)
++		os.Exit(1)
++	}
++}
+diff --git a/cmd/p031-mc/main.go b/cmd/p031-mc/main.go
+new file mode 100644
+--- /dev/null
++++ b/cmd/p031-mc/main.go
+@@ -0,0 +1,37 @@
++package main
++
++import (
++	"encoding/json"
++	"flag"
++	"github.com/FEATO-org/support-feato-system/usecase"
++	"os"
++)
++
++func main() {
++	config := flag.String("models", "", "fitted coefficients")
++	prior := flag.String("prior", "BC-class-field", "model")
++	workers := flag.Int("workers", 4, "workers")
++	cut := flag.Int("cut", 10000, "1000, 5000 or 10000")
++	flag.Parse()
++	data, err := os.ReadFile(*config)
++	if err != nil {
++		panic(err)
++	}
++	var c struct{ Models []usecase.P031Model }
++	if err = json.Unmarshal(data, &c); err != nil {
++		panic(err)
++	}
++	for _, m := range c.Models {
++		if m.Name == *prior {
++			out, err := usecase.P031MonteCarlo(flag.Args(), m, *workers, *cut)
++			if err != nil {
++				panic(err)
++			}
++			if err = json.NewEncoder(os.Stdout).Encode(out); err != nil {
++				panic(err)
++			}
++			return
++		}
++	}
++	panic("invalid prior")
++}
+diff --git a/usecase/p031_cache.go b/usecase/p031_cache.go
+new file mode 100644
+--- /dev/null
++++ b/usecase/p031_cache.go
+@@ -0,0 +1,66 @@
++package usecase
++
++import (
++	"context"
++	"crypto/sha256"
++	"encoding/gob"
++	"encoding/json"
++	"fmt"
++	"github.com/FEATO-org/support-feato-system/domain/racing"
++	"io"
++	"time"
++)
++
++type P031Race struct {
++	Input  racing.EngineInput
++	Winner int
++	Styles map[int]int
++	Void   bool
++}
++type P031CacheMeta struct {
++	Seed                               int64
++	Weeks, Races, Voids, ChallengeWins int
++	BaseSHA, OutcomeSHA                string
++	Seconds                            float64
++}
++
++func P031Generate(ctx context.Context, seed int64, weeks int, economy bool, out io.Writer) (P031CacheMeta, error) {
++	start := time.Now()
++	meta := P031CacheMeta{Seed: seed, Weeks: weeks, BaseSHA: "c8760db15c66292076f4455b091d17fc273254e2"}
++	p, _ := RacingV9Profile("V9")
++	enc := gob.NewEncoder(out)
++	h := sha256.New()
++	counter := 0
++	var cancel func() bool
++	if economy {
++		cancel = func() bool { counter++; return counter%113 == 0 }
++	}
++	_, err := simulateRacingV9(ctx, p, seed, weeks, func(in racing.EngineInput, res racing.EngineResult) error {
++		in.Seed = 0
++		r := P031Race{Input: in, Void: len(res.Finish) == 0}
++		if r.Void {
++			meta.Voids++
++		} else {
++			meta.Races++
++			r.Winner = res.Finish[0].HorseID
++			r.Styles = map[int]int{}
++			for _, e := range res.Phases[0].Horses {
++				r.Styles[e.HorseID] = e.Style
++			}
++			for _, e := range in.Entries {
++				if in.Race.Division == 1 && e.Horse.Division == 2 && e.Horse.ID == r.Winner {
++					meta.ChallengeWins++
++				}
++			}
++			b, err := json.Marshal(res)
++			if err != nil {
++				return err
++			}
++			h.Write(b)
++		}
++		return enc.Encode(r)
++	}, cancel)
++	meta.OutcomeSHA = fmt.Sprintf("%x", h.Sum(nil))
++	meta.Seconds = time.Since(start).Seconds()
++	return meta, err
++}
+diff --git a/usecase/p031_economy.go b/usecase/p031_economy.go
+new file mode 100644
+--- /dev/null
++++ b/usecase/p031_economy.go
+@@ -0,0 +1,80 @@
++package usecase
++
++import (
++	"context"
++	"crypto/sha256"
++	"encoding/json"
++	"fmt"
++	"github.com/FEATO-org/support-feato-system/domain/fgb"
++	"github.com/FEATO-org/support-feato-system/domain/racing"
++	"math/rand"
++	"time"
++)
++
++type P031EconomyPair struct {
++	Seed                int64
++	Weeks, Observed     int
++	OutcomeSHA          string
++	Seconds             float64
++	Reports, Supplement map[string]*P3EconomyReport
++}
++
++func P031Economy(ctx context.Context, seed int64, weeks int, models []P031Model) (P031EconomyPair, error) {
++	start := time.Now()
++	o := P031EconomyPair{Seed: seed, Weeks: weeks, Reports: map[string]*P3EconomyReport{}, Supplement: map[string]*P3EconomyReport{}}
++	base, more := make([]*p3Economy, len(models)), make([]*p3Economy, len(models))
++	for i := range models {
++		e, err := newP3Economy(seed)
++		if err != nil {
++			return o, err
++		}
++		e.neutralP031 = true
++		base[i] = e
++		extra := &p3Economy{seed: seed, random: rand.New(rand.NewSource(seed ^ 0x33454121)), nextDay: e.nextDay, publicStyle: map[int]int{}, neutralP031: true}
++		for _, name := range []string{"past_front_proxy_50", "top_d1_50", "odds_2_to_4_9_50"} {
++			for range 10 {
++				a := p3Agent{P3EconomicAgent: P3EconomicAgent{ID: len(extra.agents) + 1, Strategy: name}, joined: true, opened: e.nextDay}
++				if err := extra.apply(&a, fgb.InitialGrant()); err != nil {
++					return o, err
++				}
++				extra.agents = append(extra.agents, a)
++			}
++		}
++		more[i] = extra
++	}
++	profile, _ := RacingV9Profile("V9")
++	h := sha256.New()
++	slots := 0
++	cancel := func() bool { slots++; return slots%113 == 0 }
++	_, err := simulateRacingV9(ctx, profile, seed, weeks, func(in racing.EngineInput, res racing.EngineResult) error {
++		o.Observed++
++		if slots%113 != 0 {
++			raw, err := json.Marshal(res)
++			if err != nil {
++				return err
++			}
++			h.Write(raw)
++		}
++		f, err := p031FrameFor(P031Race{Input: in, Winner: res.Finish[0].HorseID})
++		if err != nil {
++			return err
++		}
++		for i, m := range models {
++			odds := racing.OddsSnapshot{RaceID: in.RaceID, Version: "calibration-research", Entries: p031Odds(f, m)}
++			if err := base[i].race(in, res, odds); err != nil {
++				return err
++			}
++			if err := more[i].race(in, res, odds); err != nil {
++				return err
++			}
++		}
++		return nil
++	}, cancel)
++	for i, m := range models {
++		o.Reports[m.Name] = base[i].report()
++		o.Supplement[m.Name] = more[i].report()
++	}
++	o.OutcomeSHA = fmt.Sprintf("%x", h.Sum(nil))
++	o.Seconds = time.Since(start).Seconds()
++	return o, err
++}
+diff --git a/usecase/p031_eval.go b/usecase/p031_eval.go
+new file mode 100644
+--- /dev/null
++++ b/usecase/p031_eval.go
+@@ -0,0 +1,156 @@
++package usecase
++
++import (
++	"fmt"
++	"github.com/FEATO-org/support-feato-system/domain/racing"
++	"math"
++	"strconv"
++)
++
++type P031Bin struct {
++	Starts, Wins, ActualTenths, Lower, Upper int64
++	Forecast, ExpectedTenths                 float64
++}
++type P031Metrics struct {
++	Races                                                   int
++	Brier, LogLoss, RandomPerRaceROI, ExpectedRandomPerRace float64
++	Bins                                                    map[string]*P031Bin
++	Sensitivity                                             map[string]*P031Bin
++}
++
++func P031NewMetrics() *P031Metrics {
++	return &P031Metrics{Bins: map[string]*P031Bin{}, Sensitivity: map[string]*P031Bin{}}
++}
++func p031Add(bins map[string]*P031Bin, key string, p float64, tenths int, won bool) {
++	b := bins[key]
++	if b == nil {
++		b = new(P031Bin)
++		bins[key] = b
++	}
++	b.Starts++
++	b.Forecast += p
++	b.ExpectedTenths += p * float64(tenths)
++	if won {
++		b.Wins++
++		b.ActualTenths += int64(tenths)
++	}
++	if tenths == 11 {
++		b.Lower++
++	}
++	if tenths == 1000 {
++		b.Upper++
++	}
++}
++func p031Band(p int) string {
++	for _, b := range []int{19, 29, 49, 99, 199, 499, 999, 1000} {
++		if p <= b {
++			return strconv.Itoa(b)
++		}
++	}
++	return "above-cap"
++}
++func (t *P031Metrics) Observe(f p031Frame, out []racing.OddsEntry) {
++	rs := p031Ranks(out)
++	t.Races++
++	size := len(out)
++	for i, price := range out {
++		h := f.Entrants[i]
++		p := price.Probability
++		actual := h.Horse.ID == f.Winner
++		d := p
++		if actual {
++			d--
++			t.LogLoss -= math.Log(p)
++			t.RandomPerRaceROI += float64(price.Tenths) / float64(10*size)
++		}
++		t.Brier += d * d
++		t.ExpectedRandomPerRace += p * float64(price.Tenths) / float64(10*size)
++		probBin := min(19, int(p*20))
++		add := func(key string) { p031Add(t.Bins, key, p, price.Tenths, actual) }
++		add("all")
++		add("popularity/" + strconv.Itoa(rs[i]))
++		add("prob/" + strconv.Itoa(probBin))
++		add("odds_through/" + p031Band(price.Tenths))
++		add("race_div/" + strconv.Itoa(f.Div))
++		add("horse_div/" + strconv.Itoa(h.Horse.Division))
++		add("distance/" + strconv.Itoa(f.Distance))
++		add("size/" + strconv.Itoa(size))
++		add("style/" + strconv.Itoa(h.OriginalStyle))
++		add("rating/" + price.Rank)
++		challenge := f.Div == 1 && h.Horse.Division == 2
++		class := fmt.Sprintf("div%d_d%d", f.Div, h.Horse.Division)
++		add(class)
++		if challenge {
++			add("challenge")
++		}
++		if 9/p > 1000 {
++			add("upper_bound_active")
++			if challenge {
++				add("challenge_upper_bound_active")
++			}
++		}
++		if 9/p < 11 {
++			add("lower_bound_active")
++		}
++		raw := 9 / p
++		unclipped := int(min(raw, 1e12))
++		for _, co := range []struct {
++			key string
++			v   int
++		}{
++			{"no_limit", unclipped}, {"max_50", max(11, min(500, unclipped))}, {"max_200", max(11, min(2000, unclipped))}, {"max_500", max(11, min(5000, unclipped))}, {"no_floor", min(1000, unclipped)},
++		} {
++			for _, k := range []string{"all", class} {
++				p031Add(t.Sensitivity, co.key+"/"+k, p, co.v, actual)
++			}
++			if rs[i] == 1 {
++				p031Add(t.Sensitivity, co.key+"/favorite", p, co.v, actual)
++			}
++		}
++	}
++}
++
++type P031Evaluation struct {
++	Path                    string
++	Limit                   int
++	Outcomes, ChallengeWins int
++	Metrics                 map[string]*P031Metrics
++	PriceParityFailures     int
++}
++
++func P031Evaluate(path string, models []P031Model, limit int) (P031Evaluation, error) {
++	e := P031Evaluation{Path: path, Limit: limit, Metrics: map[string]*P031Metrics{}}
++	for _, m := range models {
++		e.Metrics[m.Name] = P031NewMetrics()
++	}
++	err := P031Read(path, func(r P031Race) error {
++		if r.Void || limit > 0 && e.Outcomes >= limit {
++			return nil
++		}
++		e.Outcomes++
++		f, err := p031FrameFor(r)
++		if err != nil {
++			return err
++		}
++		for _, h := range f.Entrants {
++			if h.Horse.ID == f.Winner && f.Div == 1 && h.Horse.Division == 2 {
++				e.ChallengeWins++
++			}
++		}
++		for _, m := range models {
++			out := p031Odds(f, m)
++			if m.Name == "A0" {
++				l, p := p031Raw(f, m)
++				for i, v := range out {
++					if v.Tenths != p031Price(p[i], l[:len(out)], i, f, m, 11, 1000) {
++						e.PriceParityFailures++
++					}
++				}
++			}
++			e.Metrics[m.Name].Observe(f, out)
++		}
++		return nil
++	})
++	return e, err
++}
++func P031FeatureNames() []string { return p031FeatureNames }
+diff --git a/usecase/p031_mc.go b/usecase/p031_mc.go
+new file mode 100644
+--- /dev/null
++++ b/usecase/p031_mc.go
+@@ -0,0 +1,267 @@
++package usecase
++
++import (
++	"crypto/sha256"
++	"encoding/binary"
++	"fmt"
++	"github.com/FEATO-org/support-feato-system/domain/racing"
++	"math"
++	"runtime"
++	"sort"
++	"sync"
++	"time"
++)
++
++type p031Sample struct {
++	Race P031Race
++	Key  uint64
++}
++type P031MC struct {
++	Races, Workers int
++	Strata         map[string]int
++	Metrics        map[string]*P031Metrics
++	Runs           map[string]*P031MCPerformance
++}
++type P031MCPerformance struct {
++	Calls                                    int
++	Seconds                                  float64
++	AllocatedBytes, GCCount                  uint64
++	PerRaceP50MS, PerRaceP95MS, PerRaceMaxMS float64
++	Prediction                               map[string]P031MCUncertainty
++}
++type P031MCUncertainty struct {
++	Starts, Zero, ChallengeStarts, ChallengeZero, ChallengeLowExpected                       int
++	AverageAbsoluteDeltaFrom10k, ChallengeAverageWilson95Width, ChallengeMedianWilson95Width float64
++}
++type p031MCResult struct {
++	f      p031Frame
++	counts [3][8]int
++	timing [3]float64
++	err    error
++}
++
++var p031Trials = []int{1000, 5000, 10000}
++
++func p031Select(paths []string) ([]p031Sample, map[string]int, error) {
++	samples := map[string][]p031Sample{}
++	for i, path := range paths {
++		err := P031Read(path, func(r P031Race) error {
++			if r.Void {
++				return nil
++			}
++			key := fmt.Sprintf("div=%d distance=%d field=%d", r.Input.Race.Division, racing.DistanceGroup(r.Input.Race.Distance), len(r.Input.Entries))
++			hash := sha256.Sum256(fmt.Appendf(nil, "P031/representative/v1/%d/%s", i, r.Input.RaceID))
++			value := binary.LittleEndian.Uint64(hash[:8])
++			s := samples[key]
++			if len(s) < 40 {
++				s = append(s, p031Sample{r, value})
++			} else {
++				if value >= s[len(s)-1].Key {
++					return nil
++				}
++				s[len(s)-1] = p031Sample{r, value}
++			}
++			sort.Slice(s, func(i, j int) bool { return s[i].Key < s[j].Key })
++			samples[key] = s
++			return nil
++		})
++		if err != nil {
++			return nil, nil, err
++		}
++	}
++	var out []p031Sample
++	sizes := map[string]int{}
++	keys := make([]string, 0, len(samples))
++	for k := range samples {
++		keys = append(keys, k)
++	}
++	sort.Strings(keys)
++	for _, k := range keys {
++		out = append(out, samples[k]...)
++		sizes[k] = len(samples[k])
++	}
++	return out, sizes, nil
++}
++func p031Neutral(in racing.EngineInput) racing.EngineInput {
++	out := in
++	out.Course.Corner = "normal"
++	out.Course.Slope = "flat"
++	out.Course.Straight = 400
++	out.Race.Going = "good"
++	out.Entries = append([]racing.EngineEntry(nil), in.Entries...)
++	for i := range out.Entries {
++		out.Entries[i].Trainer.Traits = nil
++	}
++	return out
++}
++func p031Roll(in racing.EngineInput, key uint64, cut int) ([3][8]int, [3]float64, error) {
++	hash := sha256.Sum256(fmt.Appendf(nil, "P031/FORECAST-ONLY/v1/%d/%s", key, in.RaceID))
++	seed := int64(binary.LittleEndian.Uint64(hash[:8]))
++	index := map[int]int{}
++	for i, e := range in.Entries {
++		index[e.Horse.ID] = i
++	}
++	var ranges [3][8]int
++	var timing [3]float64
++	const multiplier = uint64(0x9e3779b97f4a7c15)
++	start := time.Now()
++	var counts [8]int
++	checkpoint := 0
++	for i := 1; i <= cut; i++ {
++		in.Seed = int64(uint64(seed) + uint64(i)*multiplier)
++		result, err := racing.RunRace(in)
++		if err != nil {
++			return ranges, timing, err
++		}
++		counts[index[result.Finish[0].HorseID]]++
++		if i == p031Trials[checkpoint] {
++			ranges[checkpoint] = counts
++			timing[checkpoint] = float64(time.Since(start).Microseconds()) / 1000
++			checkpoint++
++		}
++	}
++	return ranges, timing, nil
++}
++func P031MonteCarlo(paths []string, prior P031Model, workers int, cut int) (P031MC, error) {
++	samples, strata, err := p031Select(paths)
++	if err != nil {
++		return P031MC{}, err
++	}
++	out := P031MC{Races: len(samples), Workers: workers, Strata: strata, Metrics: map[string]*P031Metrics{}, Runs: map[string]*P031MCPerformance{}}
++	presets := []P031Model{{Name: "A0", Temperature: 15}, prior}
++	for _, m := range presets {
++		out.Metrics[m.Name] = P031NewMetrics()
++	}
++	observed := make([]p031Frame, len(samples))
++	for i, s := range samples {
++		f, err := p031FrameFor(s.Race)
++		if err != nil {
++			return out, err
++		}
++		observed[i] = f
++		for _, m := range presets {
++			out.Metrics[m.Name].Observe(f, p031Odds(f, m))
++		}
++	}
++	for _, mode := range []string{"neutral", "full"} {
++		ctx := make(chan int, len(samples))
++		rs := make([]p031MCResult, len(samples))
++		var wg sync.WaitGroup
++		var before, after runtime.MemStats
++		runtime.ReadMemStats(&before)
++		start := time.Now()
++		for range workers {
++			wg.Go(func() {
++				for i := range ctx {
++					s := samples[i]
++					in := s.Race.Input
++					if mode == "neutral" {
++						in = p031Neutral(in)
++					}
++					c, t, err := p031Roll(in, s.Key, cut)
++					if err == nil {
++						ix := map[int]int{}
++						for j, e := range in.Entries {
++							ix[e.Horse.ID] = j
++						}
++						var ranks [3][8]int
++						for n, row := range c {
++							for k, h := range observed[i].Entrants {
++								ranks[n][k] = row[ix[h.Horse.ID]]
++							}
++						}
++						c = ranks
++					}
++					rs[i] = p031MCResult{observed[i], c, t, err}
++				}
++			})
++		}
++		for i := range samples {
++			ctx <- i
++		}
++		close(ctx)
++		wg.Wait()
++		runtime.ReadMemStats(&after)
++		performance := &P031MCPerformance{Calls: cut * len(samples), Seconds: time.Since(start).Seconds(), AllocatedBytes: after.TotalAlloc - before.TotalAlloc, GCCount: uint64(after.NumGC - before.NumGC), Prediction: map[string]P031MCUncertainty{}}
++		out.Runs[mode] = performance
++		var latency []float64
++		cutIdx := 0
++		for k, n := range p031Trials {
++			if cut == n {
++				cutIdx = k
++			}
++		}
++		for _, r := range rs {
++			if r.err != nil {
++				return out, r.err
++			}
++			latency = append(latency, r.timing[cutIdx])
++		}
++		sort.Float64s(latency)
++		performance.PerRaceP50MS = latency[len(latency)/2]
++		performance.PerRaceP95MS = latency[(len(latency)-1)*95/100]
++		performance.PerRaceMaxMS = latency[len(latency)-1]
++		for k, n := range p031Trials {
++			if n > cut {
++				break
++			}
++			description := fmt.Sprintf("n%d", n)
++			diagnostic := P031MCUncertainty{}
++			var changes float64
++			var challengeWidths []float64
++			for _, r := range rs {
++				for i, h := range r.f.Entrants {
++					c := r.counts[k][i]
++					p := float64(c) / float64(n)
++					changes += math.Abs(p - float64(r.counts[cutIdx][i])/float64(cut))
++					diagnostic.Starts++
++					if c == 0 {
++						diagnostic.Zero++
++					}
++					if r.f.Div == 1 && h.Horse.Division == 2 {
++						diagnostic.ChallengeStarts++
++						if c == 0 {
++							diagnostic.ChallengeZero++
++						}
++						if c < 10 {
++							diagnostic.ChallengeLowExpected++
++						}
++						z2 := 1.95996398454 * 1.95996398454
++						width := 2 * math.Sqrt(z2*(p*(1-p)/float64(n)+z2/(4*float64(n*n)))) / (1 + z2/float64(n))
++						diagnostic.ChallengeAverageWilson95Width += width
++						challengeWidths = append(challengeWidths, width)
++					}
++				}
++			}
++			diagnostic.AverageAbsoluteDeltaFrom10k = changes / float64(diagnostic.Starts)
++			if diagnostic.ChallengeStarts > 0 {
++				diagnostic.ChallengeAverageWilson95Width /= float64(diagnostic.ChallengeStarts)
++				sort.Float64s(challengeWidths)
++				diagnostic.ChallengeMedianWilson95Width = challengeWidths[len(challengeWidths)/2]
++			}
++			performance.Prediction[description] = diagnostic
++			for _, smooth := range []string{"uniform4", "prior20", "blend25"} {
++				metrics := P031NewMetrics()
++				for _, r := range rs {
++					_, priorProb := p031Raw(r.f, prior)
++					prices := make([]racing.OddsEntry, len(r.f.Entrants))
++					for i, h := range r.f.Entrants {
++						p := (float64(r.counts[k][i]) + 4/float64(len(prices))) / float64(n+4)
++						if smooth != "uniform4" {
++							p = (float64(r.counts[k][i]) + 20*priorProb[i]) / float64(n+20)
++						}
++						if smooth == "blend25" {
++							p = .75*p + .25*priorProb[i]
++						}
++						prices[i] = h.Base
++						prices[i].Probability = p
++						prices[i].Tenths = max(11, min(1000, int(math.Floor(9/p))))
++					}
++					metrics.Observe(r.f, prices)
++				}
++				out.Metrics[mode+"/"+description+"/"+smooth] = metrics
++			}
++		}
++	}
++	return out, nil
++}
+diff --git a/usecase/p031_model.go b/usecase/p031_model.go
+new file mode 100644
+--- /dev/null
++++ b/usecase/p031_model.go
+@@ -0,0 +1,289 @@
++package usecase
++
++import (
++	"bufio"
++	"encoding/gob"
++	"errors"
++	"github.com/FEATO-org/support-feato-system/domain/racing"
++	"io"
++	"math"
++	"math/big"
++	"os"
++	"sort"
++	"strconv"
++)
++
++type P031Model struct {
++	Name         string
++	Temperature  float64
++	Features     []int
++	Coefficients []float64
++}
++
++var P031Temperatures = []float64{15, 10, 7.5, 5, 6, 8, 9, 12, 6.7, 7}
++var p031FeatureNames = []string{"rating/10", "first_front", "first_stalk", "first_close", "short_speed", "mile_speed", "mid_stamina", "long_stamina", "power", "guts", "wisdom", "rating_gap_squared", "ability_gap_below_leader", "DIV1_D2", "first_front_x_field", "first_front_x_early_pressure", "first_stalk_x_field", "first_close_x_field"}
++
++type p031Horse struct {
++	Base                  racing.OddsEntry
++	Horse                 racing.Horse
++	Number, OriginalStyle int
++	X                     [18]float64
++}
++type p031Frame struct {
++	Entrants              []p031Horse
++	Winner, Div, Distance int
++}
++
++func p031FrameFor(r P031Race) (p031Frame, error) {
++	in := r.Input
++	base, err := racing.CalculateOdds(in)
++	if err != nil {
++		return p031Frame{}, err
++	}
++	f := p031Frame{Winner: r.Winner, Div: in.Race.Division, Distance: racing.DistanceGroup(in.Race.Distance)}
++	maxRating := base.Entries[0].Rating
++	means := map[int]float64{}
++	maxAbility := 0.0
++	front := 0.0
++	styles := map[int][4]float64{}
++	for _, e := range in.Entries {
++		maxStyle := e.Horse.Style[0]
++		for _, s := range e.Horse.Style {
++			maxStyle = max(maxStyle, s)
++		}
++		var s [4]float64
++		var c float64
++		for j, v := range e.Horse.Style {
++			if v == maxStyle {
++				s[j] = 1
++				c++
++			}
++		}
++		for j := range s {
++			s[j] /= c
++		}
++		styles[e.Horse.ID] = s
++		front += s[0]
++		total := 0
++		for _, a := range e.Horse.Abilities {
++			total += a
++		}
++		means[e.Horse.ID] = float64(total) / 5
++		maxAbility = max(maxAbility, means[e.Horse.ID])
++	}
++	for _, e := range base.Entries {
++		maxRating = max(maxRating, e.Rating)
++	}
++	byID := map[int]racing.EngineEntry{}
++	for _, e := range in.Entries {
++		byID[e.Horse.ID] = e
++	}
++	for _, p := range base.Entries {
++		e := byID[p.HorseID]
++		h := e.Horse
++		s := styles[h.ID]
++		v := p031Horse{Base: p, Horse: h, Number: e.Number, OriginalStyle: r.Styles[h.ID]}
++		rating := (p.Rating - maxRating) / 10
++		field := float64(len(in.Entries)-6) / 2
++		a := func(k int) float64 { return (float64(h.Abilities[k]) - 60) / 20 }
++		v.X = [18]float64{rating, s[0], s[1], s[2], 0, 0, 0, 0, a(2), a(3), a(4), rating * rating / 4, (means[h.ID] - maxAbility) / 10, 0, s[0] * field, s[0] * (front - s[0] - 1), s[1] * field, s[2] * field}
++		axis := 0
++		if f.Distance >= 2 {
++			axis = 1
++		}
++		v.X[4+f.Distance] = a(axis)
++		if in.Race.Division == 1 && h.Division == 2 {
++			v.X[13] = 1
++		}
++		f.Entrants = append(f.Entrants, v)
++	}
++	return f, nil
++}
++func P031Read(path string, visit func(P031Race) error) error {
++	file, err := os.Open(path)
++	if err != nil {
++		return err
++	}
++	defer file.Close()
++	dec := gob.NewDecoder(bufio.NewReaderSize(file, 1<<20))
++	for {
++		var r P031Race
++		err := dec.Decode(&r)
++		if errors.Is(err, io.EOF) {
++			return nil
++		}
++		if err != nil {
++			return err
++		}
++		if err = visit(r); err != nil {
++			return err
++		}
++	}
++}
++func p031Raw(f p031Frame, m P031Model) ([8]float64, [8]float64) {
++	var logits, prob [8]float64
++	maxLog := math.Inf(-1)
++	for i, e := range f.Entrants {
++		if m.Temperature > 0 {
++			logits[i] = e.Base.Rating / m.Temperature
++		} else {
++			for k, j := range m.Features {
++				logits[i] += m.Coefficients[k] * e.X[j]
++			}
++		}
++		maxLog = max(maxLog, logits[i])
++	}
++	sum := 0.0
++	for i := range f.Entrants {
++		prob[i] = math.Exp(logits[i] - maxLog)
++		sum += prob[i]
++	}
++	for i := range f.Entrants {
++		prob[i] /= sum
++	}
++	return logits, prob
++}
++func p031Exp(x *big.Float) *big.Float {
++	newF := func() *big.Float { return new(big.Float).SetPrec(320) }
++	negative := x.Sign() < 0
++	a := newF().Abs(x)
++	y, t := newF().SetInt64(1), newF().SetInt64(1)
++	for n := int64(1); n <= 512; n++ {
++		t.Mul(t, a)
++		t.Quo(t, newF().SetInt64(n))
++		y.Add(y, t)
++		if t.Sign() == 0 || t.MantExp(nil) < -305 {
++			break
++		}
++	}
++	if negative {
++		y.Quo(newF().SetInt64(1), y)
++	}
++	return y
++}
++func p031Price(p float64, logits []float64, index int, f p031Frame, m P031Model, lower, upper int) int {
++	raw := 9 / p
++	if raw <= float64(lower) {
++		return lower
++	}
++	if raw >= float64(upper+1) {
++		return upper
++	}
++	if math.Abs(raw-math.Round(raw)) > 1e-9 {
++		return min(upper, int(math.Floor(raw)))
++	}
++	newF := func() *big.Float { return new(big.Float).SetPrec(320) }
++	total := newF()
++	for j, z := range logits {
++		var x *big.Float
++		if m.Temperature > 0 {
++			a, b := f.Entrants[j].Base.Rating, f.Entrants[index].Base.Rating
++			x = newF().Quo(newF().SetInt64(int64(math.Round((a-b)*10000))), newF().SetFloat64(10000*m.Temperature))
++		} else {
++			x = newF().Sub(newF().SetFloat64(z), newF().SetFloat64(logits[index]))
++		}
++		total.Add(total, p031Exp(x))
++	}
++	total.Mul(total, newF().SetInt64(9))
++	price, _ := total.Int64()
++	return max(lower, min(upper, int(price)))
++}
++func p031Odds(f p031Frame, m P031Model) []racing.OddsEntry {
++	l, p := p031Raw(f, m)
++	return p031OddsFrom(f, m, l, p)
++}
++func p031OddsFrom(f p031Frame, m P031Model, l, p [8]float64) []racing.OddsEntry {
++	out := make([]racing.OddsEntry, len(f.Entrants))
++	for i, e := range f.Entrants {
++		out[i] = e.Base
++		if m.Name != "A0" {
++			out[i].Probability = p[i]
++			out[i].Tenths = p031Price(p[i], l[:len(f.Entrants)], i, f, m, 11, 1000)
++		}
++	}
++	return out
++}
++func p031Ranks(out []racing.OddsEntry) []int {
++	ix := make([]int, len(out))
++	for i := range ix {
++		ix[i] = i
++	}
++	sort.Slice(ix, func(i, j int) bool {
++		a, b := out[ix[i]], out[ix[j]]
++		if a.Tenths == b.Tenths {
++			return a.HorseID < b.HorseID
++		}
++		return a.Tenths < b.Tenths
++	})
++	r := make([]int, len(ix))
++	for i, j := range ix {
++		r[j] = i + 1
++	}
++	return r
++}
++func P031Models(training []string) ([]P031Model, error) {
++	var frames []p031Frame
++	for _, path := range training {
++		n := 0
++		err := P031Read(path, func(r P031Race) error {
++			n++
++			if n > 104*14 || r.Void {
++				return nil
++			}
++			f, err := p031FrameFor(r)
++			if err == nil {
++				frames = append(frames, f)
++			}
++			return err
++		})
++		if err != nil {
++			return nil, err
++		}
++	}
++	var out []P031Model
++	for i, t := range P031Temperatures {
++		out = append(out, P031Model{Name: "A" + strconv.Itoa(i), Temperature: t})
++	}
++	specs := []struct {
++		name  string
++		index []int
++	}{
++		{"B", []int{0, 1, 2, 3}}, {"B-field", []int{0, 1, 2, 3, 14, 15, 16, 17}},
++		{"C-relative", []int{0, 11, 12}},
++		{"C-class", []int{0, 11, 12, 13}},
++		{"C-weight", []int{0, 4, 5, 6, 7, 8, 9, 10, 11, 12}},
++		{"BC", []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}},
++		{"BC-class-field", []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17}},
++	}
++	for _, s := range specs {
++		m := P031Model{Name: s.name, Features: s.index, Coefficients: make([]float64, len(s.index))}
++		m.Coefficients[0] = 1
++		mom, var2 := make([]float64, len(s.index)), make([]float64, len(s.index))
++		for epoch := 1; epoch <= 240; epoch++ {
++			grad := make([]float64, len(s.index))
++			for _, f := range frames {
++				_, p := p031Raw(f, m)
++				for i, e := range f.Entrants {
++					d := p[i]
++					if e.Horse.ID == f.Winner {
++						d--
++					}
++					for j, k := range s.index {
++						grad[j] += d * e.X[k]
++					}
++				}
++			}
++			for j := range m.Coefficients {
++				g := grad[j] / float64(len(frames))
++				if j != 0 {
++					g += 0.006 * m.Coefficients[j]
++				}
++				mom[j] = .9*mom[j] + .1*g
++				var2[j] = .999*var2[j] + .001*g*g
++				m.Coefficients[j] -= .075 * (mom[j] / (1 - math.Pow(.9, float64(epoch)))) / (math.Sqrt(var2[j]/(1-math.Pow(.999, float64(epoch)))) + 1e-8)
++			}
++		}
++		out = append(out, m)
++	}
++	return out, nil
++}
+diff --git a/usecase/racing_p3_economy.go b/usecase/racing_p3_economy.go
+--- a/usecase/racing_p3_economy.go
++++ b/usecase/racing_p3_economy.go
+@@ -21,0 +22 @@
++	FixedStake, FixedPayout                                int64
+@@ -58,0 +60,2 @@
++	neutralP031                     bool
++	publicStyle                     map[int]int
+@@ -169,0 +173,5 @@
++	neutral := ordered
++	if e.neutralP031 {
++		neutral = append([]racing.OddsEntry(nil), ordered...)
++		sort.Slice(neutral, func(i, j int) bool { return neutral[i].HorseID < neutral[j].HorseID })
++	}
+@@ -170,0 +179 @@
++	division := make(map[int]int)
+@@ -172,0 +182 @@
++		division[entry.Horse.ID] = entry.Horse.Division
+@@ -191 +201 @@
+-		choice := ordered[e.random.Intn(len(ordered))]
++		choice := neutral[e.random.Intn(len(neutral))]
+@@ -200 +210 @@
+-			for _, o := range ordered {
++			for _, o := range neutral {
+@@ -214 +224 @@
+-			for _, o := range ordered {
++			for _, o := range neutral {
+@@ -224,0 +235,32 @@
++		case "past_front_proxy_50":
++			best := 0
++			for _, o := range ordered {
++				score := e.publicStyle[o.HorseID]
++				if score > best {
++					best, choice = score, o
++				}
++			}
++			if best == 0 {
++				continue
++			}
++		case "top_d1_50":
++			if input.Race.Division != 1 {
++				continue
++			}
++			for _, o := range ordered {
++				if division[o.HorseID] == 1 {
++					choice = o
++					break
++				}
++			}
++		case "odds_2_to_4_9_50":
++			found := false
++			for _, o := range ordered {
++				if o.Tenths >= 20 && o.Tenths <= 49 {
++					choice, found = o, true
++					break
++				}
++			}
++			if !found {
++				continue
++			}
+@@ -229,0 +272,10 @@
++		if !cancelled {
++			a.FixedStake += stake
++			if choice.HorseID == winner {
++				fixed, err := fgb.Payout(stake, choice.Tenths)
++				if err != nil {
++					return err
++				}
++				a.FixedPayout += fixed
++			}
++		}
+@@ -259,0 +312,7 @@
++		}
++	}
++	if !cancelled && e.publicStyle != nil {
++		for _, event := range result.Public().Events {
++			if event.Type == "runaway" || event.Type == "drop" {
++				e.publicStyle[event.HorseID]++
++			}

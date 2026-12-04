@@ -87,6 +87,7 @@ CREATE TABLE racing_finance_races (
   cancellation_reason VARCHAR(512) NOT NULL,
   UNIQUE KEY uq_finance_race_slot (week_start, slot),
   KEY ix_finance_actual_start (actual_start_us),
+  KEY ix_finance_scheduled (scheduled_us, id),
   CONSTRAINT fk_finance_race_week FOREIGN KEY (week_start) REFERENCES racing_schedules(week_start)
 ) ENGINE=InnoDB;
 
@@ -104,6 +105,7 @@ CREATE TABLE racing_tickets (
   created_us BIGINT NOT NULL,
   UNIQUE KEY uq_racing_ticket_active (race_id, discord_id, active),
   KEY ix_racing_ticket_race (race_id, active, id),
+  KEY ix_racing_ticket_owner (discord_id, id),
   CONSTRAINT fk_racing_ticket_race FOREIGN KEY (race_id) REFERENCES racing_finance_races(id),
   CONSTRAINT fk_racing_ticket_account FOREIGN KEY (discord_id) REFERENCES fgb_accounts(discord_id),
   CONSTRAINT fk_racing_ticket_result FOREIGN KEY (result_id) REFERENCES racing_finance_races(result_id)
@@ -135,5 +137,13 @@ CREATE TABLE fgb_ledger (
   created_us BIGINT NOT NULL,
   UNIQUE KEY uq_fgb_ledger_event (kind, reference_id),
   KEY ix_fgb_ledger_account (discord_id, id),
+  KEY ix_fgb_ledger_time (created_us, id),
   CONSTRAINT fk_fgb_ledger_account FOREIGN KEY (discord_id) REFERENCES fgb_accounts(discord_id)
+) ENGINE=InnoDB;
+
+CREATE TABLE fgb_ranking_consents (
+  discord_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+  alias VARCHAR(24) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL UNIQUE,
+  granted_us BIGINT NOT NULL,
+  CONSTRAINT fk_fgb_ranking_account FOREIGN KEY (discord_id) REFERENCES fgb_accounts(discord_id)
 ) ENGINE=InnoDB;

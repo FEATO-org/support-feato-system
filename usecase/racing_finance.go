@@ -162,6 +162,9 @@ func (s *RacingFinance) participation(ctx context.Context, user, request string,
 				return err
 			}
 		case !join && a.Joined:
+			if err := tx.SaveRankingConsent(user, ""); err != nil {
+				return err
+			}
 			a.Joined, a.Role = false, a.Role.Leave()
 		}
 		if changed {
