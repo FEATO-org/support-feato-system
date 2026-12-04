@@ -1,7 +1,7 @@
 schema = db/schema.sql
 
-build: cmd/server/main.go
-	CGO_ENABLED=0 go build -ldflags="-s -w" -mod=readonly -trimpath -o bin/server $^
+build:
+	CGO_ENABLED=0 go build -ldflags="-s -w" -mod=readonly -trimpath -o bin/server ./cmd/server
 
 start:
 	./bin/server
@@ -27,4 +27,4 @@ migrate.dry:
 db.console:
 	mysql -h $(DBHOST) sfs -u ${DBUSER} -p${DBPASSWORD}
 
-.PHONY: start dev clean migrate.dry db.console
+.PHONY: build start dev clean migrate.dry db.console
