@@ -60,9 +60,10 @@ func startPhase(in EngineInput, out *EngineResult, runners []*engineRunner) {
 }
 func earlyPhase(in EngineInput, out *EngineResult, runners []*engineRunner) {
 	// Determine moves from original groups, then place every runner simultaneously.
+	config := configForVersion(in.ConfigVersion)
 	for _, r := range runners {
 		id := r.entry.Horse.ID
-		r.evaluation = phaseScore(r, 0) + engineEarlyStyle*float64(r.entry.Horse.Style[r.primary]) + r.direction + r.wetScore + ((draw(in.Seed, id, 4)*2 - 1) * engineEarlyNoise)
+		r.evaluation = phaseScore(r, 0) + engineEarlyStyle*float64(r.entry.Horse.Style[r.primary]) + r.direction + r.wetScore + ((draw(in.Seed, id, 4)*2 - 1) * config.earlyNoise)
 		if in.Course.Corner == "sharp" {
 			r.evaluation += .06*(r.a[4]-50) + .04*(r.wetPower-50)
 		}
@@ -161,10 +162,10 @@ func earlyPhase(in EngineInput, out *EngineResult, runners []*engineRunner) {
 		})
 		spacing := engineGroupSpacing
 		if len(members) > 1 {
-			spacing = math.Min(spacing, engineGroupMaxSpread/float64(len(members)-1))
+			spacing = math.Min(spacing, config.groupMaxSpread/float64(len(members)-1))
 		}
 		for i, r := range members {
-			r.position = -2*float64(group) - spacing*float64(i)
+			r.position = -config.groupInterval*float64(group) - spacing*float64(i)
 		}
 		group++
 	}
@@ -215,12 +216,13 @@ func racePace(in EngineInput, runners []*engineRunner) int {
 	return 2
 }
 func middlePhase(in EngineInput, out *EngineResult, runners []*engineRunner) {
+	config := configForVersion(in.ConfigVersion)
 	pace := racePace(in, runners)
 	out.Pace = []string{"slow", "middle", "high"}[pace]
 	group := DistanceGroup(in.Race.Distance)
 	avg := 0.0
 	for _, r := range runners {
-		r.evaluation = phaseScore(r, 1) + r.direction + engineMiddleStyle*float64(r.entry.Horse.Style[r.style]) + draw(in.Seed, r.entry.Horse.ID, 12)*engineMiddleNoiseWidth - engineMiddleNoiseHalf - fatigue(r)
+		r.evaluation = phaseScore(r, 1) + r.direction + engineMiddleStyle*float64(r.entry.Horse.Style[r.style]) + draw(in.Seed, r.entry.Horse.ID, 12)*config.middleNoiseWidth - config.middleNoiseWidth/2 - fatigue(r)
 		avg += r.evaluation
 	}
 	avg /= float64(len(runners))
@@ -276,6 +278,7 @@ func moveProbability(weights *[3]float64, target int, amount float64) {
 	weights[target] += amount
 }
 func straightPhase(in EngineInput, out *EngineResult, runners []*engineRunner) {
+	config := configForVersion(in.ConfigVersion)
 	group := DistanceGroup(in.Race.Distance)
 	lead := math.Inf(-1)
 	for _, r := range runners {
@@ -304,8 +307,8 @@ func straightPhase(in EngineInput, out *EngineResult, runners []*engineRunner) {
 		} else if d < chances[0]+chances[1] {
 			r.timing = 1
 		}
-		r.evaluation = phaseScore(r, 2) + r.wetScore + draw(in.Seed, id, 15)*engineStraightNoiseWidth - engineStraightNoiseHalf - fatigue(r)
-		r.evaluation += engineConfigV1.straightStyle[r.style]
+		r.evaluation = phaseScore(r, 2) + r.wetScore + draw(in.Seed, id, 15)*config.straightNoiseWidth - config.straightNoiseWidth/2 - fatigue(r)
+		r.evaluation += config.straightStyle[r.style]
 		if trait(r.traits, "finish") {
 			r.evaluation += 5
 		}
@@ -340,11 +343,12 @@ func straightPhase(in EngineInput, out *EngineResult, runners []*engineRunner) {
 	snapshot(out, "straight", runners)
 }
 func finishPhase(in EngineInput, out *EngineResult, runners []*engineRunner) {
+	config := configForVersion(in.ConfigVersion)
 	group := DistanceGroup(in.Race.Distance)
 	for _, r := range runners {
 		id := r.entry.Horse.ID
-		r.evaluation = phaseScore(r, 3) + draw(in.Seed, id, 18)*engineFinishNoiseWidth - engineFinishNoiseHalf - fatigue(r)
-		r.evaluation += engineConfigV1.finishStyle[r.style]
+		r.evaluation = phaseScore(r, 3) + draw(in.Seed, id, 18)*config.finishNoiseWidth - config.finishNoiseWidth/2 - fatigue(r)
+		r.evaluation += config.finishStyle[r.style]
 		if r.timing == 2 {
 			r.evaluation += 5
 		}

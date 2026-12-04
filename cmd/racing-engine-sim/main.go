@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/signal"
 	"syscall"
@@ -34,19 +35,39 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	weeks := flags.Int("weeks", 1, "consecutive P1 schedule weeks")
 	races := flags.Int("races", 1000, "outcome races replayed from frozen schedule inputs")
 	comparisons := flags.Int("comparisons", 100, "paired races per controlled scenario")
+	masters := flags.Int("masters", 1, "number of consecutive independent master seeds")
+	diagnostics := flags.Bool("diagnostics", false, "enable P2.1 stratified diagnostics")
+	config := flags.String("config", "", "engine config version (default current)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return errors.New("all arguments must be flags")
 	}
-	report, err := usecase.SimulateRacingEngine(ctx, usecase.EngineSimulationOptions{
-		Seed: *seed, Weeks: *weeks, Races: *races, Comparisons: *comparisons,
-	})
-	if err != nil {
-		return err
+	if *masters < 1 {
+		return errors.New("masters must be positive")
 	}
+	if *seed > math.MaxInt64-int64(*masters-1) {
+		return errors.New("master seed range overflows int64")
+	}
+	options := usecase.EngineSimulationOptions{Seed: *seed, Weeks: *weeks, Races: *races, Comparisons: *comparisons, ConfigVersion: *config, Diagnostics: *diagnostics}
 	encoder := json.NewEncoder(stdout)
 	encoder.SetIndent("", "  ")
-	return encoder.Encode(report)
+	if *masters == 1 {
+		report, err := usecase.SimulateRacingEngine(ctx, options)
+		if err != nil {
+			return err
+		}
+		return encoder.Encode(report)
+	}
+	reports := make([]usecase.EngineSimulationReport, 0, *masters)
+	for i := 0; i < *masters; i++ {
+		options.Seed = *seed + int64(i)
+		report, err := usecase.SimulateRacingEngine(ctx, options)
+		if err != nil {
+			return fmt.Errorf("master seed %d: %w", options.Seed, err)
+		}
+		reports = append(reports, report)
+	}
+	return encoder.Encode(reports)
 }

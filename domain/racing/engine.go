@@ -8,6 +8,7 @@ import (
 
 const EngineVersion = "1"
 const EngineConfigVersion = "1"
+const EngineConfigVersion2 = "2"
 
 // EngineInput is an immutable, private race snapshot. Persist it alongside the
 // result for replay. Race.Entries may be omitted; when present it must agree.
@@ -83,15 +84,21 @@ func (r EngineResult) Public() PublicEngineResult {
 // Fixed by ConfigVersion. Random draws use one independent stream for each
 // horse and purpose, so a trait changing one event does not shift unrelated draws.
 type engineConfig struct {
-	weights       [4][5]float64
-	base          [4][3]float64
-	pace          [4][3]float64
-	timing        [4][3]float64
-	recovery      [4]float64
-	recoveryCost  [4]float64
-	delayWeights  [9]int
-	straightStyle [4]float64
-	finishStyle   [4]float64
+	weights            [4][5]float64
+	base               [4][3]float64
+	pace               [4][3]float64
+	timing             [4][3]float64
+	recovery           [4]float64
+	recoveryCost       [4]float64
+	delayWeights       [9]int
+	straightStyle      [4]float64
+	finishStyle        [4]float64
+	groupInterval      float64
+	groupMaxSpread     float64
+	earlyNoise         float64
+	middleNoiseWidth   float64
+	straightNoiseWidth float64
+	finishNoiseWidth   float64
 }
 
 var engineConfigV1 = engineConfig{
@@ -103,12 +110,41 @@ var engineConfigV1 = engineConfig{
 	delayWeights:  [9]int{30, 23, 16, 11, 8, 5, 4, 2, 1},
 	straightStyle: [4]float64{0, 0, 3, 6},
 	finishStyle:   [4]float64{0, 0, 2, 4},
+	groupInterval: 2, groupMaxSpread: 1.75,
+	earlyNoise: 6, middleNoiseWidth: 12, straightNoiseWidth: 16, finishNoiseWidth: 6,
 }
+
+// Version 2 keeps the race rules and tunes the initial pack spacing,
+// finishing style scores and independent evaluation noise.
+var engineConfigV2 = func() engineConfig {
+	config := engineConfigV1
+	config.groupInterval = 1.75
+	config.groupMaxSpread = 1.53125
+	config.straightStyle = [4]float64{0, 3, 4, 0}
+	config.finishStyle = [4]float64{0, 2, 2, 0}
+	config.middleNoiseWidth = 28
+	config.straightNoiseWidth = 48
+	config.finishNoiseWidth = 10
+	return config
+}()
+
+func configForVersion(version string) *engineConfig {
+	switch version {
+	case EngineConfigVersion:
+		return &engineConfigV1
+	case EngineConfigVersion2:
+		return &engineConfigV2
+	default:
+		return nil
+	}
+}
+
+// SupportsEngineConfig reports whether a stored settings version can be replayed.
+func SupportsEngineConfig(version string) bool { return configForVersion(version) != nil }
 
 // Underspecified initial tuning values belong to config version 1. Formula
 // coefficients specified by the game rules stay alongside their formulas.
 const (
-	engineEarlyNoise            = 6.0
 	engineEarlyStyle            = .6
 	engineRecoveryWisdom        = .002
 	engineFlowCloser            = .70
@@ -119,12 +155,9 @@ const (
 	enginePullSlope             = .012
 	enginePullMaximum           = .6
 	engineGroupSpacing          = .35
-	engineGroupMaxSpread        = 1.75
 	engineContestedPaceCutoff   = .30
 	engineUncontestedPaceCutoff = .50
 	engineMiddleStyle           = .4
-	engineMiddleNoiseWidth      = 12.0
-	engineMiddleNoiseHalf       = engineMiddleNoiseWidth / 2
 	engineMoveThreshold         = 12.0
 	engineMoveChance            = .30
 	engineMoveScore             = 5.0
@@ -134,8 +167,6 @@ const (
 	engineTimingWisdom          = .002
 	engineTimingLeadMargin      = .5
 	engineTimingLeadStamina     = 60.0
-	engineStraightNoiseWidth    = 16.0
-	engineStraightNoiseHalf     = engineStraightNoiseWidth / 2
 	engineBlockBase             = .65
 	engineBlockWisdom           = .004
 	engineBlockMinimum          = .1
@@ -144,8 +175,6 @@ const (
 	engineFadeStamina           = 20.0
 	engineDuelGuts              = .06
 	engineFatigueGuts           = .0025
-	engineFinishNoiseWidth      = 6.0
-	engineFinishNoiseHalf       = engineFinishNoiseWidth / 2
 )
 
 type engineRunner struct {
@@ -191,7 +220,7 @@ func snapshot(out *EngineResult, name string, runners []*engineRunner) {
 	out.Phases = append(out.Phases, p)
 }
 func validateEngineInput(in EngineInput) error {
-	if in.RaceID == "" || in.EngineVersion != EngineVersion || in.ConfigVersion != EngineConfigVersion {
+	if in.RaceID == "" || in.EngineVersion != EngineVersion || !SupportsEngineConfig(in.ConfigVersion) {
 		return fmt.Errorf("missing race ID or unsupported engine/config version")
 	}
 	if in.Race.Cancelled || len(in.Entries) < 4 || len(in.Entries) > 8 {
