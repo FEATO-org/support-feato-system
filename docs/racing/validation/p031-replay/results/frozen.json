@@ -1,0 +1,55 @@
+{
+  "frozen_at_utc": "2026-12-04T07:55:43.003260+00:00",
+  "head": "c8760db15c66292076f4455b091d17fc273254e2",
+  "train_seeds": [
+    25001,
+    25002,
+    25003,
+    25004,
+    25005,
+    25006,
+    25007,
+    25008
+  ],
+  "train_weeks": 104,
+  "selection_seeds": [
+    25009,
+    25010,
+    25011,
+    25012,
+    25013,
+    25014,
+    25015
+  ],
+  "selection_weeks": 104,
+  "selection_rule": "Advance point estimates near both ROI targets and strongest simple-calibration candidate. Freeze all coefficients and candidates before generating holdout. Compare full list for diagnostics, restrict promotion to finalists.",
+  "finalists": [
+    "A8",
+    "A9",
+    "B-field"
+  ],
+  "economy": [
+    "A0",
+    "A8",
+    "A9",
+    "B-field"
+  ],
+  "holdout_seeds": [
+    31001,
+    31002,
+    31003,
+    31004,
+    31005,
+    31006,
+    31007,
+    31008
+  ],
+  "holdout_weeks": 520,
+  "economy_seeds": [
+    25001,
+    31001,
+    31002
+  ],
+  "model_sha256": "a6ae4a17fe2ff13d9e4fa3bd92b6fd91137ffc75d95931c99282a2e4f9797960",
+  "remaining": "MC excluded from economic finalists by representative pilot ROI far below 80% and added complexity; complete staged sample separately."
+}

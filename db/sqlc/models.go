@@ -45,6 +45,12 @@ type FgbLedger struct {
 	CreatedUs       int64
 }
 
+type FgbRankingConsent struct {
+	DiscordID string
+	Alias     string
+	GrantedUs int64
+}
+
 type FgbReceipt struct {
 	OperationKey string
 	Fingerprint  string

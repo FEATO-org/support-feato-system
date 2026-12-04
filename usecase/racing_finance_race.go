@@ -11,8 +11,8 @@ import (
 )
 
 type PublicFinanceEntry struct {
-	HorseID, Number, Division, OddsTenths int
-	Name, Sex, Trainer, Rank, Comment     string
+	HorseID, Number, Division, OddsTenths, TrainerID int
+	Name, Sex, Trainer, Rank, Comment                string
 }
 type PublicFinanceRace struct {
 	ID, Name, Course, Direction, Going, Grade string
@@ -43,7 +43,7 @@ func (r FinanceRace) public() PublicFinanceRace {
 		for _, e := range in.Entries {
 			price := odds[e.Horse.ID]
 			out.Entries = append(out.Entries, PublicFinanceEntry{
-				HorseID: e.Horse.ID, Number: e.Number, Division: e.Horse.Division, OddsTenths: price.Tenths,
+				HorseID: e.Horse.ID, Number: e.Number, Division: e.Horse.Division, OddsTenths: price.Tenths, TrainerID: e.Trainer.ID,
 				Name: e.Horse.Name, Sex: e.Horse.Sex, Trainer: e.Trainer.Name, Rank: price.Rank, Comment: comments[e.Horse.ID],
 			})
 		}
