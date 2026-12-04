@@ -165,6 +165,8 @@ func runP5Continuous(t *testing.T, db *sql.DB, masterSeed int64, injectFault boo
 	}
 
 	faultObserved := false
+	shortRest := 0
+	lastSlot := make(map[int]int)
 	for w := 0; w < 8; w++ {
 		weekKey := week.AddDate(0, 0, 7*w).Format("2006-01-02")
 		var schedule racing.Schedule
@@ -175,7 +177,11 @@ func runP5Continuous(t *testing.T, db *sql.DB, masterSeed int64, injectFault boo
 		}); err != nil {
 			t.Fatalf("week %s: %v", weekKey, err)
 		}
-		if len(schedule.Races) != 14 || schedule.Version != racing.V9ScheduleVersion {
+		wantVersion := racing.SlotScheduleVersion
+		if w == 0 {
+			wantVersion = racing.V9ScheduleVersion // Adopt an existing program without changing it.
+		}
+		if len(schedule.Races) != 14 || schedule.Version != wantVersion {
 			t.Fatalf("week %s has wrong program", weekKey)
 		}
 		for slot, planned := range schedule.Races {
@@ -236,7 +242,7 @@ func runP5Continuous(t *testing.T, db *sql.DB, masterSeed int64, injectFault boo
 			if _, err := ops1.Reconcile(ctx, true); err != nil {
 				t.Fatalf("close %s: %v", id, err)
 			}
-			clock.set(planned.Start)
+			clock.set(planned.Start.Add(time.Duration(5-slot/2%4) * time.Second))
 			var confirmedResult string
 			if injectFault && !faultObserved {
 				brokenStore := &p5InterruptedStore{RacingFinanceStore: store1}
@@ -284,9 +290,19 @@ func runP5Continuous(t *testing.T, db *sql.DB, masterSeed int64, injectFault boo
 				}
 				for _, condition := range stored.Conditions {
 					prior := condition.PreviousStart
-					if !prior.IsZero() && (stored.ActualStart.Sub(prior) < 24*time.Hour || stored.ActualStart.In(week.Location()).Format("2006-01-02") == prior.In(week.Location()).Format("2006-01-02")) {
-						return errors.New("actual rest interval violated")
+					if !prior.IsZero() {
+						if stored.ActualStart.In(week.Location()).Format("2006-01-02") == prior.In(week.Location()).Format("2006-01-02") {
+							return errors.New("multiple actual starts on a JST day")
+						}
+						if stored.ActualStart.Sub(prior) < 24*time.Hour {
+							shortRest++
+						}
 					}
+					currentSlot := 1 + w*14 + slot
+					if previousSlot, ok := lastSlot[condition.HorseID]; ok && currentSlot-previousSlot == 1 {
+						return errors.New("horse appeared in adjacent slots")
+					}
+					lastSlot[condition.HorseID] = currentSlot
 				}
 				return nil
 			}); err != nil {
@@ -296,6 +312,9 @@ func runP5Continuous(t *testing.T, db *sql.DB, masterSeed int64, injectFault boo
 		if n := p5Count(t, db, "SELECT COUNT(*) FROM fgb_receipts WHERE operation_key=?", "weekly:"+weekKey); n != 1 {
 			t.Fatalf("week %s has %d receipts", weekKey, n)
 		}
+	}
+	if shortRest == 0 {
+		t.Fatal("fixture did not exercise a lawful rest interval below 24 hours")
 	}
 	if injectFault && !faultObserved {
 		t.Fatal("settlement fault did not execute")
@@ -310,7 +329,7 @@ func runP5Continuous(t *testing.T, db *sql.DB, masterSeed int64, injectFault boo
 	if audit.BalanceMismatches != 0 || audit.HeldMismatches != 0 || audit.SettlementMismatches != 0 || audit.OpenTickets != 0 {
 		t.Fatalf("ledger audit: %+v", audit)
 	}
-	t.Logf("master=%d weeks=8 settled=112 accounts=%d entries=%d fault=%v", masterSeed, audit.Accounts, audit.Entries, injectFault)
+	t.Logf("master=%d weeks=8 settled=112 accounts=%d entries=%d fault=%v short_rest=%d", masterSeed, audit.Accounts, audit.Entries, injectFault, shortRest)
 	rows, err := db.QueryContext(ctx, "SELECT id,frozen,result FROM racing_finance_races WHERE state='Settled' ORDER BY id")
 	if err != nil {
 		t.Fatal(err)
@@ -438,5 +457,82 @@ func TestRacingP5MariaDBCatchup(t *testing.T) {
 	audit, err := finance.Audit(ctx)
 	if err != nil || audit.BalanceMismatches != 0 || audit.HeldMismatches != 0 || audit.SettlementMismatches != 0 || audit.OpenTickets != 0 {
 		t.Fatalf("audit %+v: %v", audit, err)
+	}
+}
+
+func TestRacingP5MariaDBSundayActualStart(t *testing.T) {
+	db := p5Database(t, "SFS_RACING_P5_SUNDAY_TEST_DSN")
+	ctx := t.Context()
+	clock := &p5Clock{}
+	week := racing.WeekStart(time.Date(2027, 1, 4, 0, 0, 0, 0, time.UTC))
+	clock.set(week.Add(-time.Hour))
+	repo := NewRacingRepository(db)
+	master, err := racing.GenerateMasterVersion(7301, racing.V9MasterVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Initialize(ctx, master); err != nil {
+		t.Fatal(err)
+	}
+	schedule, err := racing.GenerateScheduleVersion(ctx, master, week, 100, nil, racing.V9ScheduleVersion, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Confirm(ctx, schedule, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	store := NewRacingFinanceRepository(db)
+	store.clock = clock.now
+	finance := usecase.NewRacingFinance(store)
+	ops := usecase.NewRacingOperations(store, finance)
+	if err := ops.Activate(ctx, week.Format("2006-01-02")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ops.Reconcile(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	var actual time.Time
+	for i, planned := range schedule.Races {
+		actual = planned.Start
+		if i == 13 {
+			actual = actual.Add(4 * time.Hour)
+		}
+		clock.set(actual)
+		if _, err := ops.Reconcile(ctx, true); err != nil {
+			t.Fatalf("slot %d: %v", i+1, err)
+		}
+	}
+	id := usecase.FinanceRaceID(week.Format("2006-01-02"), 14)
+	final, err := finance.Race(ctx, id)
+	if err != nil || final.State != usecase.Settled || !final.ActualStart.Equal(actual) {
+		t.Fatalf("Sunday final state=%s actual=%s err=%v", final.State, final.ActualStart, err)
+	}
+	horses := make(map[int]bool)
+	for _, entry := range final.Entries {
+		horses[entry.HorseID] = true
+	}
+	next := week.AddDate(0, 0, 7).Format("2006-01-02")
+	if err := store.Transact(ctx, func(tx usecase.RacingFinanceTx) error {
+		schedule, err := tx.Schedule(next)
+		if err != nil {
+			return err
+		}
+		if schedule.Version != racing.SlotScheduleVersion {
+			return fmt.Errorf("next week version = %s", schedule.Version)
+		}
+		for _, race := range schedule.Races[:2] {
+			for _, entry := range race.Entries {
+				if horses[entry.HorseID] {
+					return errors.New("Sunday's delayed starters were scheduled again on the same JST day")
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := finance.Race(ctx, usecase.FinanceRaceID(next, 1))
+	if err != nil || first.State != usecase.BettingOpen {
+		t.Fatalf("Monday first state=%s err=%v", first.State, err)
 	}
 }
