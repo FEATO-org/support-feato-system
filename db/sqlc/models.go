@@ -7,6 +7,51 @@ import (
 	"time"
 )
 
+type FgbAccount struct {
+	DiscordID          string
+	Available          int64
+	Held               int64
+	Debt               int64
+	OpenedUs           int64
+	JoinedUs           int64
+	LastPurchaseUs     int64
+	Joined             bool
+	ConsentVersion     string
+	DesiredRole        bool
+	ConsecutiveWeeks   int64
+	MaximumWeeks       int64
+	TotalWeeks         int64
+	GrantedCount       int64
+	EscapedCount       int64
+	LastSettlementWeek string
+}
+
+type FgbLedger struct {
+	ID              int64
+	DiscordID       string
+	Kind            string
+	ReferenceID     string
+	Reason          string
+	Actor           string
+	AvailableDelta  int64
+	HeldDelta       int64
+	DebtDelta       int64
+	AvailableBefore int64
+	HeldBefore      int64
+	DebtBefore      int64
+	AvailableAfter  int64
+	HeldAfter       int64
+	DebtAfter       int64
+	CreatedUs       int64
+}
+
+type FgbReceipt struct {
+	OperationKey string
+	Fingerprint  string
+	Response     string
+	CreatedUs    int64
+}
+
 type Guild struct {
 	ID        int64
 	Name      string
@@ -14,6 +59,21 @@ type Guild struct {
 	SheetID   sql.NullString
 	CreatedAt time.Time
 	UpdatedAt time.Time
+}
+
+type RacingFinanceRace struct {
+	ID                 string
+	WeekStart          time.Time
+	Slot               int8
+	ScheduledUs        int64
+	ActualStartUs      int64
+	SettledUs          int64
+	State              string
+	ScheduleVersion    string
+	Frozen             sql.NullString
+	Result             sql.NullString
+	ResultID           sql.NullString
+	CancellationReason string
 }
 
 type RacingMaster struct {
@@ -31,6 +91,20 @@ type RacingSchedule struct {
 	GenerationSeed    int64
 	Snapshot          string
 	CreatedAt         time.Time
+}
+
+type RacingTicket struct {
+	ID          int64
+	RaceID      string
+	DiscordID   string
+	HorseID     int32
+	OddsTenths  int16
+	Stake       int64
+	TicketState string
+	Active      sql.NullInt16
+	Payout      int64
+	ResultID    sql.NullString
+	CreatedUs   int64
 }
 
 type SystemUser struct {

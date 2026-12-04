@@ -121,6 +121,12 @@ type V9Season struct {
 }
 
 func SimulateRacingV9(ctx context.Context, profile V9Profile, seed int64, weeks int) (V9Season, error) {
+	return simulateRacingV9(ctx, profile, seed, weeks, nil, nil)
+}
+
+// simulateRacingV9 permits validation to observe the exact production inputs
+// and results without changing the generated schedule or engine random streams.
+func simulateRacingV9(ctx context.Context, profile V9Profile, seed int64, weeks int, observe func(racing.EngineInput, racing.EngineResult) error, cancelRace func() bool) (V9Season, error) {
 	master, err := racing.GenerateMasterVersion(seed, profile.MasterVersion)
 	if err != nil {
 		return V9Season{}, err
@@ -203,6 +209,7 @@ func SimulateRacingV9(ctx context.Context, profile V9Profile, seed int64, weeks 
 			if race.Cancelled {
 				continue
 			}
+			cancelled := cancelRace != nil && cancelRace()
 			input := racing.EngineInput{
 				RaceID: race.Start.UTC().Format(time.RFC3339), Race: race, Course: courses[race.CourseID],
 				EngineVersion: racing.EngineVersion, ConfigVersion: racing.EngineConfigVersion2,
@@ -228,13 +235,27 @@ func SimulateRacingV9(ctx context.Context, profile V9Profile, seed int64, weeks 
 				report.RestByDivision[h.Division-1][interval]++
 				report.ConditionByDivision[h.Division-1][snapshot.Condition]++
 				report.Quality.AptitudeBySize[size][h.Distance[racing.DistanceGroup(race.Distance)]]++
-				lastStart[h.ID] = race.Start
+				if !cancelled {
+					lastStart[h.ID] = race.Start
+				}
 				input.Entries = append(input.Entries, racing.EngineEntry{Horse: h, Trainer: trainer, Number: entry.Number, Condition: snapshot.Condition})
 			}
 			template.input = input
 			result, err := racing.RunRace(input)
 			if err != nil {
 				return report, fmt.Errorf("week %d slot %d: %w", i, slot, err)
+			}
+			if observe != nil {
+				if err := observe(input, result); err != nil {
+					return report, fmt.Errorf("week %d slot %d: %w", i, slot, err)
+				}
+			}
+			if cancelled {
+				// History represents actual starts. The frozen odds were observed
+				// above, but this slot must not become an actual previous start.
+				schedule.Races[slot].Cancelled = true
+				schedule.Races[slot].Entries = nil
+				continue
 			}
 			report.Outcomes.observe(input, result)
 			report.Diagnostics.observeField(template)
