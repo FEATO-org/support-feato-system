@@ -15,9 +15,18 @@ import (
 )
 
 func TestRacingMariaDBConfirmation(t *testing.T) {
-	dsn := os.Getenv("SFS_RACING_TEST_DSN")
+	checkRacingMariaDBConfirmation(t, "SFS_RACING_TEST_DSN", racing.LegacyMasterVersion)
+}
+
+func TestRacingMariaDBV9Confirmation(t *testing.T) {
+	checkRacingMariaDBConfirmation(t, "SFS_RACING_V9_TEST_DSN", racing.V9MasterVersion)
+}
+
+func checkRacingMariaDBConfirmation(t *testing.T, envName, masterVersion string) {
+	t.Helper()
+	dsn := os.Getenv(envName)
 	if dsn == "" {
-		t.Skip("set SFS_RACING_TEST_DSN to an empty, disposable schema")
+		t.Skipf("set %s to an empty, disposable schema", envName)
 	}
 	db, err := sql.Open("mysql", dsn)
 	if err != nil {
@@ -32,7 +41,7 @@ func TestRacingMariaDBConfirmation(t *testing.T) {
 	if history, err := store.RecentSchedules(ctx); err != nil || len(history) != 0 {
 		t.Fatalf("expected empty racing history, got %d weeks, %v", len(history), err)
 	}
-	master, err := racing.GenerateMaster(1)
+	master, err := racing.GenerateMasterVersion(1, masterVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,8 +118,33 @@ func TestRacingMariaDBConfirmation(t *testing.T) {
 			t.Fatalf("saved schedule %d changed", i)
 		}
 	}
-	if _, err := racing.GenerateScheduleVersion(ctx, master, week.AddDate(0, 0, 14), 30, history, racing.OptimizedScheduleVersion, nil); err != nil {
-		t.Fatalf("generate against mixed schedule history: %v", err)
+	third, err := racing.GenerateScheduleVersion(ctx, master, week.AddDate(0, 0, 14), 30, history, racing.V9ScheduleVersion, nil)
+	if err != nil {
+		t.Fatalf("generate V9 against mixed schedule history: %v", err)
+	}
+	if err := store.Confirm(ctx, third, week); !errors.Is(err, repository.ErrRacingHistoryChanged) {
+		t.Fatalf("stale V9 generation history accepted: %v", err)
+	}
+	assertRacingConcurrentInsert(t, repository.ErrRacingWeekExists, func() error { return store.Confirm(ctx, third, next.Week) })
+	if err := store.Confirm(ctx, third, next.Week); !errors.Is(err, repository.ErrRacingWeekExists) {
+		t.Fatalf("V9 retry: %v", err)
+	}
+	final, err := store.RecentSchedules(ctx)
+	if err != nil || len(final) != 3 {
+		t.Fatalf("mixed read: %v", err)
+	}
+	for i, want := range []racing.Schedule{first, next, third} {
+		actual, err := json.Marshal(final[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		expected, err := json.Marshal(want)
+		if err != nil || !bytes.Equal(actual, expected) {
+			t.Fatalf("saved version %s changed", want.Version)
+		}
+	}
+	if _, err := racing.GenerateScheduleVersion(ctx, master, week.AddDate(0, 0, 21), 40, final, racing.V9ScheduleVersion, nil); err != nil {
+		t.Fatal(err)
 	}
 }
 
