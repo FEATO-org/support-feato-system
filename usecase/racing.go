@@ -31,6 +31,13 @@ func NewRacing(repo repository.Racing) *Racing {
 // InitializeRacing screens candidates before any database operation that could
 // modify the master. The selected seed can also reproduce the master directly.
 func (r *Racing) Initialize(ctx context.Context, seed int64, dryRun bool) (RacingInitialization, error) {
+	return r.InitializeVersion(ctx, seed, dryRun, racing.DefaultMasterVersion)
+}
+
+func (r *Racing) InitializeVersion(ctx context.Context, seed int64, dryRun bool, version string) (RacingInitialization, error) {
+	if !racing.SupportsMasterVersion(version) {
+		return RacingInitialization{}, fmt.Errorf("unsupported master version %q", version)
+	}
 	if !dryRun {
 		_, err := r.repo.Master(ctx)
 		if err == nil {
@@ -40,7 +47,7 @@ func (r *Racing) Initialize(ctx context.Context, seed int64, dryRun bool) (Racin
 			return RacingInitialization{}, err
 		}
 	}
-	initialization, err := ScreenRacingMaster(ctx, seed)
+	initialization, err := ScreenRacingMasterVersion(ctx, seed, version)
 	if err != nil || dryRun {
 		return initialization, err
 	}
@@ -48,6 +55,13 @@ func (r *Racing) Initialize(ctx context.Context, seed int64, dryRun bool) (Racin
 }
 
 func ScreenRacingMaster(ctx context.Context, seed int64) (RacingInitialization, error) {
+	return ScreenRacingMasterVersion(ctx, seed, racing.DefaultMasterVersion)
+}
+
+func ScreenRacingMasterVersion(ctx context.Context, seed int64, version string) (RacingInitialization, error) {
+	if !racing.SupportsMasterVersion(version) {
+		return RacingInitialization{}, fmt.Errorf("unsupported master version %q", version)
+	}
 	random := rand.New(rand.NewSource(seed))
 	candidateSeed := seed
 	var lastErr error
@@ -55,10 +69,10 @@ func ScreenRacingMaster(ctx context.Context, seed int64) (RacingInitialization, 
 		if err := ctx.Err(); err != nil {
 			return RacingInitialization{}, err
 		}
-		master, err := racing.GenerateMaster(candidateSeed)
+		master, err := racing.GenerateMasterVersion(candidateSeed, version)
 		if err == nil {
 			metrics := newRacingMetrics()
-			err = simulateRacingSeasons(ctx, master, candidateSeed, masterScreenWeeks, &metrics)
+			err = simulateRacingSeasonsWith(ctx, master, candidateSeed, masterScreenWeeks, &metrics, racing.DefaultScheduleVersion(version), nil)
 			if err == nil && metrics.FullWeeks == masterScreenWeeks && metrics.EligibilityViolations == 0 && metrics.RestViolations == 0 &&
 				metrics.FourWeekRuns == masterScreenWeeks-3 && metrics.AllHorsesRan == metrics.FourWeekRuns {
 				return RacingInitialization{
@@ -77,11 +91,18 @@ func ScreenRacingMaster(ctx context.Context, seed int64) (RacingInitialization, 
 }
 
 func (r *Racing) ConfirmWeek(ctx context.Context, date time.Time, seed int64, dryRun bool) (racing.Schedule, error) {
-	return r.ConfirmWeekVersion(ctx, date, seed, dryRun, racing.ScheduleVersion)
+	return r.confirmWeek(ctx, date, seed, dryRun, "")
 }
 
 // ConfirmWeekVersion plans or confirms the next week using an explicit supported version.
 func (r *Racing) ConfirmWeekVersion(ctx context.Context, date time.Time, seed int64, dryRun bool, version string) (racing.Schedule, error) {
+	if !racing.SupportsScheduleVersion(version) {
+		return racing.Schedule{}, fmt.Errorf("unsupported schedule version %q", version)
+	}
+	return r.confirmWeek(ctx, date, seed, dryRun, version)
+}
+
+func (r *Racing) confirmWeek(ctx context.Context, date time.Time, seed int64, dryRun bool, version string) (racing.Schedule, error) {
 	week := racing.WeekStart(date)
 	if !date.Equal(week) {
 		return racing.Schedule{}, errors.New("racing week must start on Monday at 00:00 JST")
@@ -89,6 +110,9 @@ func (r *Racing) ConfirmWeekVersion(ctx context.Context, date time.Time, seed in
 	master, err := r.repo.Master(ctx)
 	if err != nil {
 		return racing.Schedule{}, err
+	}
+	if version == "" {
+		version = racing.DefaultScheduleVersion(master.Version)
 	}
 	history, err := r.repo.RecentSchedules(ctx)
 	if err != nil {
