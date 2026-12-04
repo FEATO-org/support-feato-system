@@ -52,3 +52,88 @@ CREATE TABLE racing_schedules (
   created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   CONSTRAINT fk_racing_schedules_to_master FOREIGN KEY (master_id) REFERENCES racing_master(id)
 ) ENGINE=InnoDB;
+
+CREATE TABLE fgb_accounts (
+  discord_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+  available BIGINT NOT NULL CHECK (available >= 0),
+  held BIGINT NOT NULL CHECK (held >= 0 AND available <= 9223372036854775807 - held),
+  debt BIGINT NOT NULL CHECK (debt >= 0),
+  opened_us BIGINT NOT NULL,
+  joined_us BIGINT NOT NULL,
+  last_purchase_us BIGINT NOT NULL,
+  joined BOOLEAN NOT NULL,
+  consent_version VARCHAR(32) NOT NULL,
+  desired_role BOOLEAN NOT NULL,
+  consecutive_weeks BIGINT NOT NULL CHECK (consecutive_weeks >= 0),
+  maximum_weeks BIGINT NOT NULL CHECK (maximum_weeks >= consecutive_weeks),
+  total_weeks BIGINT NOT NULL CHECK (total_weeks >= maximum_weeks),
+  granted_count BIGINT NOT NULL CHECK (granted_count >= 0),
+  escaped_count BIGINT NOT NULL CHECK (escaped_count >= 0),
+  last_settlement_week CHAR(10) NOT NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE racing_finance_races (
+  id CHAR(13) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+  week_start DATE NOT NULL,
+  slot TINYINT NOT NULL CHECK (slot BETWEEN 1 AND 14),
+  scheduled_us BIGINT NOT NULL,
+  actual_start_us BIGINT NOT NULL,
+  settled_us BIGINT NOT NULL,
+  state VARCHAR(20) NOT NULL CHECK (state IN ('BettingOpen','BettingClosed','Running','ResultConfirmed','Settled','Cancelled','Refunded')),
+  schedule_version VARCHAR(32) NOT NULL,
+  frozen LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin CHECK (JSON_VALID(frozen)),
+  result LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin CHECK (JSON_VALID(result)),
+  result_id VARCHAR(22) CHARACTER SET ascii COLLATE ascii_bin UNIQUE,
+  cancellation_reason VARCHAR(512) NOT NULL,
+  UNIQUE KEY uq_finance_race_slot (week_start, slot),
+  KEY ix_finance_actual_start (actual_start_us),
+  CONSTRAINT fk_finance_race_week FOREIGN KEY (week_start) REFERENCES racing_schedules(week_start)
+) ENGINE=InnoDB;
+
+CREATE TABLE racing_tickets (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  race_id CHAR(13) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  discord_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  horse_id INT NOT NULL CHECK (horse_id > 0),
+  odds_tenths SMALLINT NOT NULL CHECK (odds_tenths BETWEEN 11 AND 1000),
+  stake BIGINT NOT NULL CHECK (stake BETWEEN 10 AND 300 AND stake % 10 = 0),
+  ticket_state VARCHAR(12) NOT NULL CHECK (ticket_state IN ('open','cancelled','replaced','lost','won','refunded')),
+  active TINYINT NULL CHECK ((ticket_state = 'open' AND active IS NOT NULL AND active = 1) OR (ticket_state <> 'open' AND active IS NULL)),
+  payout BIGINT NOT NULL CHECK (payout >= 0),
+  result_id VARCHAR(22) CHARACTER SET ascii COLLATE ascii_bin,
+  created_us BIGINT NOT NULL,
+  UNIQUE KEY uq_racing_ticket_active (race_id, discord_id, active),
+  KEY ix_racing_ticket_race (race_id, active, id),
+  CONSTRAINT fk_racing_ticket_race FOREIGN KEY (race_id) REFERENCES racing_finance_races(id),
+  CONSTRAINT fk_racing_ticket_account FOREIGN KEY (discord_id) REFERENCES fgb_accounts(discord_id),
+  CONSTRAINT fk_racing_ticket_result FOREIGN KEY (result_id) REFERENCES racing_finance_races(result_id)
+) ENGINE=InnoDB;
+
+CREATE TABLE fgb_receipts (
+  operation_key VARCHAR(95) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+  fingerprint CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  response LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (JSON_VALID(response)),
+  created_us BIGINT NOT NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE fgb_ledger (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  discord_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  kind VARCHAR(12) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  reference_id VARCHAR(95) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  reason VARCHAR(512) NOT NULL,
+  actor VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  available_delta BIGINT NOT NULL,
+  held_delta BIGINT NOT NULL,
+  debt_delta BIGINT NOT NULL,
+  available_before BIGINT NOT NULL,
+  held_before BIGINT NOT NULL,
+  debt_before BIGINT NOT NULL,
+  available_after BIGINT NOT NULL,
+  held_after BIGINT NOT NULL,
+  debt_after BIGINT NOT NULL,
+  created_us BIGINT NOT NULL,
+  UNIQUE KEY uq_fgb_ledger_event (kind, reference_id),
+  KEY ix_fgb_ledger_account (discord_id, id),
+  CONSTRAINT fk_fgb_ledger_account FOREIGN KEY (discord_id) REFERENCES fgb_accounts(discord_id)
+) ENGINE=InnoDB;
