@@ -77,6 +77,11 @@ func ScreenRacingMaster(ctx context.Context, seed int64) (RacingInitialization, 
 }
 
 func (r *Racing) ConfirmWeek(ctx context.Context, date time.Time, seed int64, dryRun bool) (racing.Schedule, error) {
+	return r.ConfirmWeekVersion(ctx, date, seed, dryRun, racing.ScheduleVersion)
+}
+
+// ConfirmWeekVersion plans or confirms the next week using an explicit supported version.
+func (r *Racing) ConfirmWeekVersion(ctx context.Context, date time.Time, seed int64, dryRun bool, version string) (racing.Schedule, error) {
 	week := racing.WeekStart(date)
 	if !date.Equal(week) {
 		return racing.Schedule{}, errors.New("racing week must start on Monday at 00:00 JST")
@@ -101,7 +106,7 @@ func (r *Racing) ConfirmWeek(ctx context.Context, date time.Time, seed int64, dr
 			return racing.Schedule{}, repository.ErrRacingNonconsecutiveWeek
 		}
 	}
-	schedule, err := racing.GenerateSchedule(ctx, master, week, seed, history)
+	schedule, err := racing.GenerateScheduleVersion(ctx, master, week, seed, history, version, nil)
 	if err != nil {
 		return racing.Schedule{}, err
 	}

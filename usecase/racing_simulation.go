@@ -20,10 +20,12 @@ type RacingSimulation struct {
 	CandidateAlgorithm string `json:",omitempty"`
 	MasterElapsedMS    int64
 	ScheduleElapsedMS  int64
+	Seasons            []RacingSeasonMetrics
 	Metrics            RacingMetrics
 }
 
 type RacingMetrics struct {
+	Search                RacingSearchMetrics
 	AttemptedWeeks        int
 	FullWeeks             int
 	InvalidWeeks          int
@@ -70,6 +72,7 @@ type RacingMetrics struct {
 	GradePlanned         map[string]int
 	FilliesPlanned       int
 	FilliesHeld          int
+	FilliesReplaced      int
 }
 
 type PairMeasures struct {
@@ -104,22 +107,20 @@ func newRacingMetrics() RacingMetrics {
 }
 
 func SimulateRacing(ctx context.Context, masterSeeds, seasonSeeds, weeks int, firstSeed int64) (RacingSimulation, error) {
-	return simulateRacing(ctx, masterSeeds, seasonSeeds, weeks, firstSeed, racing.GenerateSchedule)
+	return SimulateRacingVersion(ctx, masterSeeds, seasonSeeds, weeks, firstSeed, racing.ScheduleVersion)
 }
 
-// SimulateRacingCandidate evaluates P1.1 alongside the default generator.
-func SimulateRacingCandidate(ctx context.Context, masterSeeds, seasonSeeds, weeks int, firstSeed int64) (RacingSimulation, error) {
-	report, err := simulateRacing(ctx, masterSeeds, seasonSeeds, weeks, firstSeed, racing.GenerateScheduleCandidate)
-	report.CandidateAlgorithm = "p011-lineups-and-replacements"
-	return report, err
-}
-
-type racingScheduleGenerator func(context.Context, racing.Master, time.Time, int64, []racing.Schedule) (racing.Schedule, error)
-
-func simulateRacing(ctx context.Context, masterSeeds, seasonSeeds, weeks int, firstSeed int64, generate racingScheduleGenerator) (RacingSimulation, error) {
+// SimulateRacingVersion compares supported schedule versions on the same seed series.
+func SimulateRacingVersion(ctx context.Context, masterSeeds, seasonSeeds, weeks int, firstSeed int64, version string) (RacingSimulation, error) {
+	if version != racing.LegacyScheduleVersion && version != racing.OptimizedScheduleVersion {
+		return RacingSimulation{}, fmt.Errorf("unsupported schedule version %q", version)
+	}
 	report := RacingSimulation{
 		MasterSeeds: masterSeeds, SeasonSeeds: seasonSeeds, WeeksPerSeed: weeks,
-		FirstSeed: firstSeed, Metrics: newRacingMetrics(),
+		FirstSeed: firstSeed, Metrics: newRacingMetrics(), ScheduleVersion: version,
+	}
+	if version == racing.OptimizedScheduleVersion {
+		report.CandidateAlgorithm = "p011-lineups-replacements-and-d1-frequency"
 	}
 	started := time.Now()
 	for i := 0; i < masterSeeds; i++ {
@@ -145,11 +146,17 @@ func simulateRacing(ctx context.Context, masterSeeds, seasonSeeds, weeks int, fi
 			return report, fmt.Errorf("generate season master for seed %d: %w", seed, err)
 		}
 		report.MasterVersion = master.Version
-		if err := simulateRacingSeasonsWith(ctx, master, seed, weeks, &report.Metrics, generate); err != nil {
+		before := report.Metrics.seasonSnapshot(seed)
+		seasonStarted := time.Now()
+		starts := make(map[int][4]int, len(master.Horses))
+		if err := simulateRacingSeasonsWith(ctx, master, seed, weeks, &report.Metrics, version, starts); err != nil {
 			return report, err
 		}
+		season := report.Metrics.seasonSnapshot(seed).difference(before)
+		season.ElapsedMS = time.Since(seasonStarted).Milliseconds()
+		season.recordHorseStarts(master, starts)
+		report.Seasons = append(report.Seasons, season)
 	}
-	report.ScheduleVersion = racing.ScheduleVersion
 	report.ScheduleElapsedMS = time.Since(started).Milliseconds()
 	return report, nil
 }
@@ -160,10 +167,10 @@ type racingObservedWeek struct {
 }
 
 func simulateRacingSeasons(ctx context.Context, master racing.Master, seed int64, weeks int, metrics *RacingMetrics) error {
-	return simulateRacingSeasonsWith(ctx, master, seed, weeks, metrics, racing.GenerateSchedule)
+	return simulateRacingSeasonsWith(ctx, master, seed, weeks, metrics, racing.ScheduleVersion, nil)
 }
 
-func simulateRacingSeasonsWith(ctx context.Context, master racing.Master, seed int64, weeks int, metrics *RacingMetrics, generate racingScheduleGenerator) error {
+func simulateRacingSeasonsWith(ctx context.Context, master racing.Master, seed int64, weeks int, metrics *RacingMetrics, version string, starts map[int][4]int) error {
 	week := racing.WeekStart(time.Date(2027, 1, 4, 3, 0, 0, 0, time.UTC))
 	random := rand.New(rand.NewSource(seed))
 	var history []racing.Schedule
@@ -178,7 +185,14 @@ func simulateRacingSeasonsWith(ctx context.Context, master racing.Master, seed i
 			return err
 		}
 		metrics.AttemptedWeeks++
-		schedule, err := generate(ctx, master, week, random.Int63(), history)
+		var trace *racing.ScheduleSearchTrace
+		if starts != nil {
+			trace = &racing.ScheduleSearchTrace{}
+		}
+		schedule, err := racing.GenerateScheduleVersion(ctx, master, week, random.Int63(), history, version, trace)
+		if trace != nil {
+			metrics.Search.observe(*trace)
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -216,7 +230,13 @@ func simulateRacingSeasonsWith(ctx context.Context, master racing.Master, seed i
 				metrics.AptitudeBySize[size] = make(map[int]int)
 			}
 			for _, entry := range race.Entries {
-				metrics.AptitudeBySize[size][horses[entry.HorseID].Distance[racing.DistanceGroup(race.Distance)]]++
+				distanceGroup := racing.DistanceGroup(race.Distance)
+				metrics.AptitudeBySize[size][horses[entry.HorseID].Distance[distanceGroup]]++
+				if starts != nil {
+					counts := starts[entry.HorseID]
+					counts[distanceGroup]++
+					starts[entry.HorseID] = counts
+				}
 				age := race.Start.Sub(lastStart[entry.HorseID])
 				switch {
 				case lastStart[entry.HorseID].IsZero():
@@ -325,6 +345,8 @@ func (m *RacingMetrics) observeWeek(master racing.Master, seed int64, schedule r
 		}
 		if race.FilliesOnly {
 			m.FilliesHeld++
+		} else if race.FilliesPlanned {
+			m.FilliesReplaced++
 		}
 
 		for i, entry := range race.Entries {
