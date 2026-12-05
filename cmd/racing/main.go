@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -90,13 +89,9 @@ func runAdmin(ctx context.Context, flags *flag.FlagSet, args []string, getenv fu
 	if *dryRun && weekArg == nil {
 		service = usecase.NewRacing(nil)
 	} else {
-		dsn := getenv("RACING_DB_DSN")
-		if dsn == "" {
-			return errors.New("set RACING_DB_DSN for the intended database")
-		}
-		db, err := sql.Open("mysql", dsn)
+		db, err := openRacingDB(getenv)
 		if err != nil {
-			return errors.New("invalid RACING_DB_DSN")
+			return err
 		}
 		defer db.Close()
 		service = usecase.NewRacing(infrastructure.NewRacingRepository(db))

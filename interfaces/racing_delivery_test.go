@@ -3,8 +3,11 @@ package interfaces
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/FEATO-org/support-feato-system/usecase"
 	"github.com/bwmarrin/discordgo"
@@ -121,5 +124,94 @@ func TestRacingDeliveryRejectsChannelOutsideGuild(t *testing.T) {
 	err := w.deliver(context.Background(), usecase.RacingDeliveryJob{Kind: "weekly", Subject: "2026-12-07", Destination: "123"})
 	if !errors.Is(err, ErrRacingRoleUnsafe) || client.sends != 0 {
 		t.Fatalf("err %v, sends %d", err, client.sends)
+	}
+}
+
+type deliveryReminderStore struct {
+	deliveryFakeStore
+	allowed bool
+	checks  int
+}
+
+func (s *deliveryReminderStore) ReminderEligible(context.Context, usecase.RacingDeliveryJob) (bool, error) {
+	s.checks++
+	return s.allowed, nil
+}
+
+func TestRacingReminderRequiresCurrentEligibility(t *testing.T) {
+	store := &deliveryReminderStore{deliveryFakeStore: deliveryFakeStore{failCheckpoint: -1}}
+	client := &deliveryFakeClient{}
+	worker := RacingDeliveryWorker{Store: store, Reader: &deliveryFakeReader{}, Client: client, Channel: "123", Guild: "999", Messages: true}
+	if err := worker.deliver(context.Background(), usecase.RacingDeliveryJob{Kind: "reminder", Subject: "2026-12-07/01", Destination: "123"}); err != nil {
+		t.Fatal(err)
+	}
+	if store.checks != 1 || client.sends != 0 {
+		t.Fatalf("checks %d, sends %d", store.checks, client.sends)
+	}
+}
+
+type deliveryPageStore struct {
+	deliveryFakeStore
+	pages map[string]string
+}
+
+func (s *deliveryPageStore) WeeklyPage(_ context.Context, key string) (string, bool, error) {
+	p, ok := s.pages[key]
+	return p, ok, nil
+}
+func (s *deliveryPageStore) PrepareWeeklyPages(_ context.Context, j usecase.RacingDeliveryJob, pages []string) (string, error) {
+	if s.pages == nil {
+		s.pages = map[string]string{}
+	}
+	s.pages[j.Key] = pages[0]
+	for i := 1; i < len(pages); i++ {
+		s.pages[fmt.Sprintf("%s:page:%d", j.Key, i+1)] = pages[i]
+	}
+	return pages[0], nil
+}
+
+type deliveryNamedReader struct{ deliveryFakeReader }
+
+func (*deliveryNamedReader) WeeklyFor(context.Context, string) (usecase.RacingWeekly, error) {
+	now := time.Date(2026, 12, 7, 0, 0, 0, 0, usecase.RacingJST())
+	transitions := make([]usecase.RacingWeeklyRoleTransition, 120)
+	for i := range transitions {
+		transitions[i] = usecase.RacingWeeklyRoleTransition{Kind: "continued", User: "234", After: true, AfterWeeks: 2}
+	}
+	return usecase.RacingWeekly{Period: usecase.RacingPeriod{From: now, To: now.AddDate(0, 0, 7)}, RoleHistoryAvailable: true, RoleTransitions: transitions}, nil
+}
+
+type deliveryNamedClient struct {
+	deliveryFakeClient
+	lookups int
+}
+
+func (c *deliveryNamedClient) Member(_ context.Context, _, id string) (*discordgo.Member, error) {
+	c.lookups++
+	return &discordgo.Member{Nick: "@everyone *name*", User: &discordgo.User{ID: id}}, nil
+}
+func TestRacingWeeklyPagesFreezeConsentNames(t *testing.T) {
+	store := &deliveryPageStore{deliveryFakeStore: deliveryFakeStore{failCheckpoint: -1}}
+	client := &deliveryNamedClient{}
+	worker := RacingDeliveryWorker{Store: store, Reader: &deliveryNamedReader{}, Client: client, Channel: "123", Guild: "999", Messages: true}
+	job := usecase.RacingDeliveryJob{Key: "weekly:2026-12-07:123", Kind: "weekly", Subject: "2026-12-07", Destination: "123"}
+	if err := worker.deliver(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.pages) < 2 || strings.Contains(client.content, "@everyone") || !strings.Contains(client.content, "@\u200beveryone") {
+		t.Fatalf("pages=%d content=%q", len(store.pages), client.content)
+	}
+	for _, page := range store.pages {
+		if len(utf16.Encode([]rune(page))) > 1990 {
+			t.Fatal("page exceeds limit")
+		}
+	}
+	lookups := client.lookups
+	job.MessageID = "345"
+	if err := worker.deliver(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	if client.lookups != lookups {
+		t.Fatal("retry re-resolved frozen names")
 	}
 }

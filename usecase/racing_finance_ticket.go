@@ -15,6 +15,7 @@ type FinanceBet struct {
 	HorseID                   int
 	Stake                     int64
 	ExpectedTicketID          int64
+	ExpectedOddsTenths        int
 }
 
 type FinanceBetReceipt struct {
@@ -43,9 +44,6 @@ func (s *RacingFinance) CancelConfirmedTicket(ctx context.Context, id, user, int
 
 func (s *RacingFinance) updateTicket(ctx context.Context, bet FinanceBet, action string) (FinanceBetReceipt, error) {
 	var receipt FinanceBetReceipt
-	if !s.admissions && action != "cancel" {
-		return receipt, ErrFinanceState
-	}
 	if !snowflake(bet.Interaction) {
 		return receipt, ErrInvalidBet
 	}
@@ -54,11 +52,21 @@ func (s *RacingFinance) updateTicket(ctx context.Context, bet FinanceBet, action
 	if bet.ExpectedTicketID > 0 {
 		fingerprint += fmt.Sprintf(":ticket:%d", bet.ExpectedTicketID)
 	}
+	if bet.ExpectedOddsTenths > 0 {
+		fingerprint += fmt.Sprintf(":odds:%d", bet.ExpectedOddsTenths)
+	}
 	err := s.store.Transact(ctx, func(tx RacingFinanceTx) error {
 		replay, err := financeReplay(tx, key, fingerprint, &receipt.Ticket)
 		receipt.Replay = replay
 		if replay || err != nil {
 			return err
+		}
+		p, err := racingPermission(tx)
+		if err != nil {
+			return err
+		}
+		if !p.CanCollect() || action != "cancel" && (!s.admissions || p.Mode != RacingActive) {
+			return ErrFinanceState
 		}
 		if !snowflake(bet.User) {
 			return ErrInvalidBet
@@ -83,7 +91,7 @@ func (s *RacingFinance) updateTicket(ctx context.Context, bet FinanceBet, action
 		if err != nil {
 			return err
 		}
-		if !a.Joined || a.ConsentVersion != FGBConsentVersion {
+		if action != "cancel" && (!a.Joined || a.ConsentVersion != FGBConsentVersion) {
 			return ErrParticipation
 		}
 		old, err := tx.CurrentTicket(bet.RaceID, bet.User)
@@ -101,10 +109,13 @@ func (s *RacingFinance) updateTicket(ctx context.Context, bet FinanceBet, action
 		if action == "cancel" {
 			receipt.Ticket, err = releaseFinanceTicket(tx, &a, old, TicketCancelled, "ticket cancellation")
 		} else {
-			receipt.Ticket, err = makeFinanceTicket(tx, &a, r, old, bet)
+			receipt.Ticket, err = makeFinanceTicket(tx, &a, r, old, bet, p)
 		}
 		if err != nil {
 			return err
+		}
+		if bet.ExpectedOddsTenths != 0 && receipt.Ticket.OddsTenths != bet.ExpectedOddsTenths {
+			return ErrFinanceConflict
 		}
 		if err := tx.SaveAccount(a); err != nil {
 			return err
@@ -117,7 +128,7 @@ func (s *RacingFinance) updateTicket(ctx context.Context, bet FinanceBet, action
 	return receipt, nil
 }
 
-func makeFinanceTicket(tx RacingFinanceTx, a *FinanceAccount, r FinanceRace, old FinanceTicket, bet FinanceBet) (FinanceTicket, error) {
+func makeFinanceTicket(tx RacingFinanceTx, a *FinanceAccount, r FinanceRace, old FinanceTicket, bet FinanceBet, permission RacingPermission) (FinanceTicket, error) {
 	var ticket FinanceTicket
 	if r.Odds == nil {
 		return ticket, ErrFinanceInvariant
@@ -132,8 +143,12 @@ func makeFinanceTicket(tx RacingFinanceTx, a *FinanceAccount, r FinanceRace, old
 		return ticket, ErrInvalidBet
 	}
 	if !a.Active(tx.Now()) {
-		if err := financeLoan(tx, a, tx.Now().In(financeJST).Format(financeDate)); err != nil {
-			return ticket, err
+		now := tx.Now().In(financeJST)
+		midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, financeJST)
+		if permission.CanLend(midnight) {
+			if err := financeLoan(tx, a, now.Format(financeDate)); err != nil {
+				return ticket, err
+			}
 		}
 	}
 	if old.ID != 0 {

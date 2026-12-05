@@ -3,6 +3,7 @@ package interfaces
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -53,24 +54,39 @@ type RacingDiscord struct {
 	reader   racingDiscordReader
 	finance  racingDiscordFinance
 	guild    string
-	channels map[string]bool
+	mode     func(context.Context) (usecase.RacingMode, error)
 	now      func() time.Time
-	tokens   racingPromptStore
+	tokens   racingPromptRepository
 	RoleSync func(context.Context, string, string) error
 }
 
-func NewRacingDiscord(read racingDiscordReader, finance racingDiscordFinance, guild string, channels []string) *RacingDiscord {
-	allowed := map[string]bool{}
-	for _, ch := range channels {
-		if ch != "" {
-			allowed[ch] = true
-		}
-	}
-	return &RacingDiscord{reader: read, finance: finance, guild: guild, channels: allowed, now: time.Now, tokens: racingPromptStore{tokens: map[string]racingPrompt{}}}
+func NewRacingDiscord(read racingDiscordReader, finance racingDiscordFinance, guild string) *RacingDiscord {
+	return &RacingDiscord{reader: read, finance: finance, guild: guild, now: time.Now, tokens: &racingPromptStore{tokens: map[string]racingPrompt{}}}
 }
 
+func (s *RacingDiscord) SetModeReader(read func(context.Context) (usecase.RacingMode, error)) {
+	s.mode = read
+}
+
+func (s *RacingDiscord) ready(ctx context.Context) error {
+	if s.mode == nil {
+		return nil
+	}
+	mode, err := s.mode(ctx)
+	if err != nil {
+		return err
+	}
+	if mode == usecase.RacingConfigured || mode == usecase.RacingUnconfigured {
+		return usecase.ErrFinanceState
+	}
+	return nil
+}
+
+// SetPromptDB enables durable, cross-replica confirmation claims.
+func (s *RacingDiscord) SetPromptDB(db *sql.DB) { s.tokens = &racingDBPromptStore{db: db} }
+
 func (s *RacingDiscord) Register(ctx context.Context, client RacingCommandRegistrar) error {
-	if s.guild == "" || len(s.channels) == 0 {
+	if s.guild == "" {
 		return errors.New("racing command scope is missing")
 	}
 	for _, command := range RacingDiscordCommands() {
@@ -105,8 +121,39 @@ func (s RacingDiscordSession) Acknowledge(ctx context.Context, i *discordgo.Inte
 }
 
 func (s RacingDiscordSession) Edit(ctx context.Context, i *discordgo.Interaction, msg string, buttons []discordgo.MessageComponent) error {
-	_, err := s.Session.InteractionResponseEdit(i, &discordgo.WebhookEdit{Content: &msg, Components: &buttons, AllowedMentions: racingMentions()}, discordgo.WithContext(ctx))
+	empty := ""
+	embeds := racingInteractionEmbeds(msg)
+	_, err := s.Session.InteractionResponseEdit(i, &discordgo.WebhookEdit{Content: &empty, Embeds: &embeds, Components: &buttons, AllowedMentions: racingMentions()}, discordgo.WithContext(ctx))
 	return err
+}
+
+func racingInteractionEmbeds(message string) []*discordgo.MessageEmbed {
+	const embedLimit, totalLimit = 4000, 5900
+	units := utf16.Encode([]rune(message))
+	if len(units) > totalLimit {
+		end := totalLimit - 1
+		if units[end-1] >= 0xd800 && units[end-1] <= 0xdbff {
+			end--
+		}
+		units = append(units[:end], '…')
+	}
+	if len(units) <= embedLimit {
+		return []*discordgo.MessageEmbed{{Description: string(utf16.Decode(units))}}
+	}
+	split := embedLimit
+	if units[split-1] >= 0xd800 && units[split-1] <= 0xdbff {
+		split--
+	}
+	for i := split - 1; i > split-300; i-- {
+		if units[i] == '\n' {
+			split = i + 1
+			break
+		}
+	}
+	return []*discordgo.MessageEmbed{
+		{Description: string(utf16.Decode(units[:split]))},
+		{Description: string(utf16.Decode(units[split:]))},
+	}
 }
 
 func racingSlash(name, description string, options ...*discordgo.ApplicationCommandOption) *discordgo.ApplicationCommandOption {
@@ -136,7 +183,7 @@ func RacingDiscordCommands() []*discordgo.ApplicationCommand {
 		{Name: "race", Description: "FEATO競馬", Type: discordgo.ChatApplicationCommand,
 			Options: []*discordgo.ApplicationCommandOption{
 				racingSlash("next", "次競走と発売状況"),
-				racingSlash("schedule", "今週の番組", page()),
+				racingSlash("schedule", "確定番組", page(), racingTextOption("week", "対象週の月曜日 YYYY-MM-DD（既定は今週）", false)),
 				racingSlash("bet", "単勝券を確認する", racingTextOption("action", "購入・変更・取消", true, "buy", "change", "cancel"),
 					racingIntOption("number", "馬番（購入・変更）", false, 1, 8), racingIntOption("stake", "金額 F$（10単位）", false, 10, 300)),
 				racingSlash("tickets", "自分の馬券"),
@@ -162,10 +209,15 @@ type racingPrompt struct {
 	actor                  racingActor
 	expires                time.Time
 	action, race, alias    string
-	horse                  int
+	horse, odds            int
 	amount, ticket, cursor int64
 	interaction            string
 }
+type racingPromptRepository interface {
+	add(racingPrompt, time.Time) (string, error)
+	claim(string, racingActor, string, time.Time) (racingPrompt, error)
+}
+
 type racingPromptStore struct {
 	mu     sync.Mutex
 	tokens map[string]racingPrompt
@@ -246,25 +298,14 @@ func (i racingInvocation) integer(key string) int {
 	}
 	return 0
 }
-func (i racingInvocation) private() bool {
-	switch i.root + "/" + i.name {
-	case "race/next", "race/schedule", "race/horse", "race/trainer", "race/result", "race/ranking":
-		return false
-	case "fgb/ranking":
-		return i.text("action") != "net" && i.text("action") != "roi"
-	case "fgb/report":
-		return i.text("scope") != "public"
-	default:
-		return true
-	}
-}
 
 func (s *RacingDiscord) Handle(ctx context.Context, client RacingInteractionClient, i *discordgo.InteractionCreate) (bool, error) {
 	if i == nil || i.Interaction == nil {
 		return false, nil
 	}
 	var call racingInvocation
-	var custom string
+	var custom, publicAction, publicRace, value string
+	var modalOpen bool
 	switch i.Type {
 	case discordgo.InteractionApplicationCommand:
 		d, ok := i.Data.(discordgo.ApplicationCommandInteractionData)
@@ -283,34 +324,112 @@ func (s *RacingDiscord) Handle(ctx context.Context, client RacingInteractionClie
 		}
 	case discordgo.InteractionMessageComponent:
 		d, ok := i.Data.(discordgo.MessageComponentInteractionData)
+		if !ok {
+			return false, nil
+		}
+		if strings.HasPrefix(d.CustomID, racingModalOpenPrefix) {
+			custom = strings.TrimPrefix(d.CustomID, racingModalOpenPrefix)
+			modalOpen = true
+		} else if strings.HasPrefix(d.CustomID, racingPublicPrefix) {
+			parts := strings.Split(strings.TrimPrefix(d.CustomID, racingPublicPrefix), ":")
+			if len(parts) != 2 || !validRacingPublicRace(parts[1]) {
+				return false, nil
+			}
+			publicAction, publicRace = parts[0], parts[1]
+		} else if strings.HasPrefix(d.CustomID, racingPromptPrefix) {
+			custom = d.CustomID
+			if len(d.Values) == 1 {
+				value = d.Values[0]
+			}
+		} else {
+			return false, nil
+		}
+	case discordgo.InteractionModalSubmit:
+		d, ok := i.Data.(discordgo.ModalSubmitInteractionData)
 		if !ok || !strings.HasPrefix(d.CustomID, racingPromptPrefix) {
 			return false, nil
 		}
 		custom = d.CustomID
+		if len(d.Components) == 1 {
+			if row, ok := d.Components[0].(*discordgo.ActionsRow); ok && len(row.Components) == 1 {
+				if input, ok := row.Components[0].(*discordgo.TextInput); ok && input.CustomID == "stake" {
+					value = input.Value
+				}
+			}
+		}
 	default:
 		return false, nil
 	}
-	scopeOK := s.guild != "" && i.GuildID == s.guild && s.channels[i.ChannelID] && i.Member != nil && i.Member.User != nil && !i.Member.User.Bot && validRacingDiscordID(i.Member.User.ID)
-	if err := client.Acknowledge(ctx, i.Interaction, !scopeOK || custom != "" || call.private()); err != nil {
+	scopeOK := s.guild != "" && i.GuildID == s.guild && i.Member != nil && i.Member.User != nil && !i.Member.User.Bot && validRacingDiscordID(i.Member.User.ID)
+	if modalOpen && scopeOK {
+		actor := racingActor{i.GuildID, i.ChannelID, i.Member.User.ID}
+		if opener, ok := client.(racingModalClient); ok {
+			// A modal must be the initial interaction response. Bound the DB
+			// claim and token creation so a slow database still leaves time
+			// for an ephemeral error acknowledgement.
+			modalCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			defer cancel()
+			var p racingPrompt
+			err := s.ready(modalCtx)
+			dbStore, durable := s.tokens.(*racingDBPromptStore)
+			if err == nil && durable {
+				p, err = dbStore.claimContext(modalCtx, custom, actor, i.ID, s.now())
+			} else if err == nil {
+				p, err = s.tokens.claim(custom, actor, i.ID, s.now())
+			}
+			if err == nil && strings.HasPrefix(p.action, "flow-modal:") {
+				p.action = "flow-submit:" + strings.TrimPrefix(p.action, "flow-modal:")
+				p.interaction = ""
+				p.expires = s.now().Add(2 * time.Minute)
+				var id string
+				var e error
+				if durable {
+					id, e = dbStore.addContext(modalCtx, p, s.now())
+				} else {
+					id, e = s.tokens.add(p, s.now())
+				}
+				if e == nil && modalCtx.Err() == nil {
+					return true, opener.OpenRacingStakeModal(ctx, i.Interaction, id)
+				}
+				err = e
+				if err == nil {
+					err = modalCtx.Err()
+				}
+			}
+			if err == nil {
+				err = errRacingPrompt
+			}
+			if e := client.Acknowledge(ctx, i.Interaction, true); e != nil {
+				return true, e
+			}
+			return true, client.Edit(ctx, i.Interaction, racingError(err, call), nil)
+		}
+	}
+	if err := client.Acknowledge(ctx, i.Interaction, true); err != nil {
 		return true, err
 	}
 	var result string
 	var buttons []discordgo.MessageComponent
 	var err error
 	if scopeOK {
+		if err := s.ready(ctx); err != nil {
+			return true, client.Edit(ctx, i.Interaction, "競馬の準備状況を確認できません。運用状況をご確認ください。", nil)
+		}
 		actor := racingActor{i.GuildID, i.ChannelID, i.Member.User.ID}
-		if custom != "" {
-			result, buttons, err = s.handlePrompt(ctx, custom, actor, i.ID)
+		if publicAction != "" {
+			result, buttons, err = s.handlePublic(ctx, publicAction, publicRace, actor)
+		} else if custom != "" {
+			result, buttons, err = s.handlePrompt(ctx, custom, actor, i.ID, value)
 		} else {
 			result, buttons, err = s.handleCommand(ctx, call, actor)
 		}
 	} else {
-		result = "このサーバーまたはチャンネルでは利用できません。"
+		result = "このサーバーでは利用できません。"
 	}
 	if err != nil {
 		result, buttons = racingError(err, call), nil
 	}
-	return true, client.Edit(ctx, i.Interaction, limitRacingText(result), buttons)
+	return true, client.Edit(ctx, i.Interaction, result, buttons)
 }
 
 func validRacingDiscordID(s string) bool {
@@ -365,12 +484,18 @@ func racingError(err error, call racingInvocation) string {
 	}
 }
 
-func (s *RacingDiscord) handlePrompt(ctx context.Context, custom string, actor racingActor, req string) (string, []discordgo.MessageComponent, error) {
+func (s *RacingDiscord) handlePrompt(ctx context.Context, custom string, actor racingActor, req, value string) (string, []discordgo.MessageComponent, error) {
 	p, err := s.tokens.claim(custom, actor, req, s.now())
 	if err != nil {
 		return "", nil, err
 	}
-	bet := usecase.FinanceBet{User: actor.User, RaceID: p.race, Interaction: req, HorseID: p.horse, Stake: p.amount, ExpectedTicketID: p.ticket}
+	if strings.HasPrefix(p.action, "page:") {
+		return s.handlePagePrompt(ctx, p)
+	}
+	if strings.HasPrefix(p.action, "flow-") {
+		return s.handleBetFlow(ctx, p, value)
+	}
+	bet := usecase.FinanceBet{User: actor.User, RaceID: p.race, Interaction: req, HorseID: p.horse, Stake: p.amount, ExpectedTicketID: p.ticket, ExpectedOddsTenths: p.odds}
 	var receipt usecase.FinanceBetReceipt
 	switch p.action {
 	case "join":

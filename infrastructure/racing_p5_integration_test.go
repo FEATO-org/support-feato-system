@@ -146,6 +146,7 @@ func runP5Continuous(t *testing.T, db *sql.DB, masterSeed int64, injectFault boo
 	}
 	store1, store2 := NewRacingFinanceRepository(db), NewRacingFinanceRepository(db)
 	store1.clock, store2.clock = clock.now, clock.now
+	store1.fixtureUnmanaged, store2.fixtureUnmanaged = true, true
 	var seedCounter atomic.Int64
 	nextSeed := func() (int64, error) { return seedCounter.Add(1), nil }
 	finance1 := usecase.NewRacingFinanceWithSeedSource(store1, true, nextSeed)
@@ -372,6 +373,7 @@ func TestRacingP5MariaDBCatchup(t *testing.T) {
 	}
 	store := NewRacingFinanceRepository(db)
 	store.clock = clock.now
+	store.fixtureUnmanaged = true
 	finance := usecase.NewRacingFinance(store)
 	operations := usecase.NewRacingOperations(store, finance)
 	if err := operations.Activate(ctx, week.Format("2006-01-02")); err != nil {
@@ -483,6 +485,7 @@ func TestRacingP5MariaDBSundayActualStart(t *testing.T) {
 	}
 	store := NewRacingFinanceRepository(db)
 	store.clock = clock.now
+	store.fixtureUnmanaged = true
 	finance := usecase.NewRacingFinance(store)
 	ops := usecase.NewRacingOperations(store, finance)
 	if err := ops.Activate(ctx, week.Format("2006-01-02")); err != nil {

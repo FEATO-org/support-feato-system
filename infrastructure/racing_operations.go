@@ -2,13 +2,15 @@ package infrastructure
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
+	"slices"
 	"time"
 
-	"github.com/FEATO-org/support-feato-system/db/sqlc"
 	"github.com/FEATO-org/support-feato-system/domain/racing"
 	"github.com/FEATO-org/support-feato-system/domain/repository"
 	"github.com/FEATO-org/support-feato-system/usecase"
@@ -23,6 +25,123 @@ func (t *racingFinanceTx) FirstManagedWeek() (string, error) {
 }
 
 func (r *RacingFinanceRepository) ActivateOperations(ctx context.Context, week string) error {
+	if r.fixtureUnmanaged {
+		return r.activateLegacyFixture(ctx, week)
+	}
+	// The legacy CLI accepts a week alone. Keep already-confirmed retries
+	// idempotent, but require the previewed slot for a new activation.
+	return r.Transact(ctx, func(generic usecase.RacingFinanceTx) error {
+		t := generic.(*racingFinanceTx)
+		first, err := t.FirstManagedWeek()
+		if err == nil && first == week {
+			return nil
+		}
+		if err != nil && !errors.Is(err, usecase.ErrFinanceMissing) {
+			return err
+		}
+		return usecase.ErrRacingConfirmationChanged
+	})
+}
+
+func activationPreview(t *racingFinanceTx) (usecase.RacingActivation, error) {
+	week := usecase.RacingFirstScheduleWeek(t.now)
+	for attempt := 0; attempt < 2; attempt++ {
+		schedule, err := t.Schedule(week.Format(racingDate))
+		if err != nil {
+			return usecase.RacingActivation{Week: week.Format(racingDate)}, err
+		}
+		if !schedule.Week.Equal(week) {
+			return usecase.RacingActivation{}, usecase.ErrFinanceInvariant
+		}
+		preview, err := usecase.RacingActivationForSchedule(t.now, schedule)
+		if !errors.Is(err, usecase.ErrBettingClosed) {
+			return preview, err
+		}
+		week = week.AddDate(0, 0, 7)
+	}
+	return usecase.RacingActivation{}, usecase.ErrFinanceState
+}
+
+func (r *RacingFinanceRepository) PreviewRacingActivation(ctx context.Context) (out usecase.RacingActivation, err error) {
+	err = r.Transact(ctx, func(generic usecase.RacingFinanceTx) error {
+		t := generic.(*racingFinanceTx)
+		if _, err := t.boundary(); err == nil {
+			return usecase.ErrFinanceConflict
+		} else if !errors.Is(err, usecase.ErrFinanceMissing) {
+			return err
+		}
+		out, err = activationPreview(t)
+		return err
+	})
+	return
+}
+
+func (r *RacingFinanceRepository) ConfirmRacingActivation(ctx context.Context, expected usecase.RacingActivation, actor usecase.RacingAdminActor) error {
+	return r.Transact(ctx, func(generic usecase.RacingFinanceTx) error {
+		t := generic.(*racingFinanceTx)
+		_, replay, err := t.validateAdmin(actor, "activate", false)
+		if err != nil || replay {
+			return err
+		}
+		if _, err := t.boundary(); err == nil {
+			return usecase.ErrFinanceConflict
+		} else if !errors.Is(err, usecase.ErrFinanceMissing) {
+			return err
+		}
+		preview, err := activationPreview(t)
+		if errors.Is(err, usecase.ErrFinanceMissing) || errors.Is(err, usecase.ErrFinanceState) {
+			return usecase.ErrRacingConfirmationChanged
+		}
+		if err != nil {
+			return err
+		}
+		if preview != expected {
+			return usecase.ErrRacingConfirmationChanged
+		}
+		var existing bool
+		if err := t.tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM racing_finance_races)").Scan(&existing); err != nil {
+			return err
+		}
+		if existing {
+			return usecase.ErrFinanceConflict
+		}
+		schedule, err := t.Schedule(preview.Week)
+		if err != nil {
+			return err
+		}
+		if _, err := t.tx.ExecContext(ctx, `INSERT INTO racing_operations
+			(id,first_week,first_slot,activated_us,activated_by) VALUES (1,?,?,?,?)`,
+			preview.Week, preview.Slot, financeMicros(t.now), actor.UserID); err != nil {
+			return err
+		}
+		for i := 0; i < preview.Skipped; i++ {
+			id := usecase.FinanceRaceID(preview.Week, i+1)
+			if err := t.SaveRace(usecase.FinanceRace{
+				ID: id, Week: preview.Week, Slot: i + 1, State: usecase.Refunded,
+				Scheduled: schedule.Races[i].Start, SettledAt: t.now, ScheduleVersion: schedule.Version,
+				CancellationReason: "PRE_ACTIVATION_SKIP", PreActivationSkip: true,
+			}); err != nil {
+				return err
+			}
+		}
+		loc := racing.WeekStart(t.now).Location()
+		today := t.now.In(loc).Format(racingDate)
+		midnight, err := time.ParseInLocation(racingDate, today, loc)
+		if err != nil {
+			return err
+		}
+		if midnight.Before(usecase.RacingLoanStart(t.now, schedule.Week, time.Time{})) {
+			if err := t.InsertReceipt(usecase.FinanceReceipt{Key: "daily-skip:" + today,
+				Fingerprint: fmt.Sprintf("%x", sha256.Sum256([]byte("before activation"))),
+				Response:    json.RawMessage(`"before_activation"`), At: t.now}); err != nil {
+				return err
+			}
+		}
+		return t.recordManagement(actor, "activate", nil, preview)
+	})
+}
+
+func (r *RacingFinanceRepository) activateLegacyFixture(ctx context.Context, week string) error {
 	return r.Transact(ctx, func(generic usecase.RacingFinanceTx) error {
 		t := generic.(*racingFinanceTx)
 		first, err := t.FirstManagedWeek()
@@ -74,15 +193,20 @@ func (r *RacingFinanceRepository) OperationsStatus(ctx context.Context) (out use
 	}
 	err = func(t *racingFinanceTx) error {
 		out.DatabaseTime = t.now
-		out.FirstWeek, err = t.FirstManagedWeek()
+		permission, err := t.RacingPermission()
+		if err != nil {
+			return err
+		}
+		out.Mode = permission.Mode
+		boundary, err := t.boundary()
 		if errors.Is(err, usecase.ErrFinanceMissing) {
-			err = nil
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		out.Active = true
+		out.FirstWeek, out.FirstSlot, out.ActivatedAt, out.FaultReason = boundary.week, boundary.slot, boundary.activated, boundary.fault
+		out.Active = permission.CanCollect()
 		if _, err := t.Master(); err != nil {
 			return err
 		}
@@ -90,9 +214,12 @@ func (r *RacingFinanceRepository) OperationsStatus(ctx context.Context) (out use
 		if e != nil && !errors.Is(e, usecase.ErrFinanceMissing) {
 			return e
 		}
-		week, slot := out.FirstWeek, 1
+		if errors.Is(e, usecase.ErrFinanceMissing) && out.FirstSlot > 1 {
+			return usecase.ErrFinanceInvariant
+		}
+		week, slot := out.FirstWeek, out.FirstSlot
 		if e == nil {
-			if latest.Week < out.FirstWeek {
+			if latest.Week < out.FirstWeek || latest.PreActivationSkip != (latest.Week == out.FirstWeek && latest.Slot < out.FirstSlot) {
 				return usecase.ErrFinanceInvariant
 			}
 			out.LatestRace = usecase.PublicFinanceRaceFromStored(latest)
@@ -132,12 +259,15 @@ func (r *RacingFinanceRepository) OperationsStatus(ctx context.Context) (out use
 			out.NextScheduled, out.NextCancelled = schedule.Races[slot-1].Start, schedule.Races[slot-1].Cancelled
 		}
 		_, e = t.Receipt("daily:" + t.now.In(racing.WeekStart(t.now).Location()).Format(racingDate))
-		out.DailyPending = errors.Is(e, usecase.ErrFinanceMissing)
-		if e != nil && !out.DailyPending {
+		missing := errors.Is(e, usecase.ErrFinanceMissing)
+		day := t.now.In(racing.WeekStart(t.now).Location())
+		midnight := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, day.Location())
+		out.DailyPending = missing && permission.CanLend(midnight)
+		if e != nil && !missing {
 			return e
 		}
 		return nil
-	}(&racingFinanceTx{tx: readTx, ctx: ctx, now: now})
+	}(&racingFinanceTx{tx: readTx, ctx: ctx, now: now, fixtureUnmanaged: r.fixtureUnmanaged})
 	return
 }
 
@@ -165,7 +295,7 @@ func actualScheduleInput(t *racingFinanceTx, week string) (racing.Master, []raci
 	if err != nil {
 		return master, nil, time.Time{}, err
 	}
-	history, err := recentSchedules(t.ctx, sqlc.New(t.tx))
+	history, err := t.racingSchedulesThrough(latest.Week)
 	if err != nil {
 		return master, nil, time.Time{}, err
 	}
@@ -241,4 +371,46 @@ func (r *RacingFinanceRepository) ConfirmActualSchedule(ctx context.Context, sch
 		}
 		return err
 	})
+}
+
+// Read only weeks that have been managed. A preconfirmed successor must be
+// validated against the actual preceding races, including a short first week.
+func (t *racingFinanceTx) racingSchedulesThrough(week string) ([]racing.Schedule, error) {
+	rows, err := t.tx.QueryContext(t.ctx, "SELECT snapshot FROM racing_schedules WHERE week_start<=? ORDER BY week_start DESC LIMIT 8", week)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var history []racing.Schedule
+	for rows.Next() {
+		var raw []byte
+		var schedule racing.Schedule
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(raw, &schedule); err != nil {
+			return nil, err
+		}
+		history = append(history, schedule)
+	}
+	slices.Reverse(history)
+	return history, rows.Err()
+}
+
+func (t *racingFinanceTx) ValidateRacingSuccessor(schedule racing.Schedule) error {
+	if t.fixtureUnmanaged {
+		return nil
+	}
+	week := schedule.Week.Format(racingDate)
+	master, history, _, err := actualScheduleInput(t, week)
+	if errors.Is(err, usecase.ErrFinanceMissing) || errors.Is(err, repository.ErrRacingHistoryChanged) {
+		return usecase.ErrFinanceInvariant
+	}
+	if err != nil {
+		return err
+	}
+	if err := racing.ValidateSchedule(master, schedule, history); err != nil {
+		return fmt.Errorf("%w: next program conflicts with actual history", usecase.ErrFinanceInvariant)
+	}
+	return nil
 }

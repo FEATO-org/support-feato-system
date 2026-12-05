@@ -67,11 +67,67 @@ type Guild struct {
 	UpdatedAt time.Time
 }
 
+type RacingAdminConfirmation struct {
+	Token         string
+	GuildID       string
+	ChannelID     string
+	ActorID       string
+	Payload       string
+	ExpiresUs     int64
+	InteractionID string
+}
+
+type RacingAdminJob struct {
+	InteractionID string
+	GuildID       string
+	ActorID       string
+	Kind          string
+	Subject       string
+	Seed          int64
+	Status        string
+	LeaseToken    string
+	LeaseUntilUs  int64
+	Result        string
+	CreatedUs     int64
+	UpdatedUs     int64
+}
+
+type RacingDeliveryJob struct {
+	JobKey        string
+	Kind          string
+	Subject       string
+	Destination   string
+	Status        string
+	Attempts      int32
+	DueUs         int64
+	LeaseToken    string
+	LeaseUntilUs  int64
+	MessageID     string
+	Stage         int32
+	SendUncertain bool
+	LastError     string
+	CreatedUs     int64
+	UpdatedUs     int64
+}
+
+type RacingDiscordPrompt struct {
+	ID            []byte
+	GuildID       string
+	ChannelID     string
+	UserID        string
+	Payload       string
+	ExpiresUs     int64
+	InteractionID sql.NullString
+}
+
 type RacingFinanceRace struct {
 	ID                 string
 	WeekStart          time.Time
 	Slot               int8
 	ScheduledUs        int64
+	OpenedUs           int64
+	ResultReadyUs      int64
+	PreActivationSkip  bool
 	ActualStartUs      int64
 	SettledUs          int64
 	State              string
@@ -82,12 +138,39 @@ type RacingFinanceRace struct {
 	CancellationReason string
 }
 
+type RacingManagementAudit struct {
+	ID            int64
+	InteractionID sql.NullString
+	GuildID       string
+	ActorID       string
+	Operation     string
+	BeforeState   string
+	AfterState    string
+	CreatedUs     int64
+}
+
+type RacingManagementLock struct {
+	ID int8
+}
+
 type RacingMaster struct {
 	ID                int8
 	GenerationVersion string
 	GenerationSeed    int64
 	Snapshot          string
 	CreatedAt         time.Time
+}
+
+type RacingOperation struct {
+	ID               int8
+	FirstWeek        time.Time
+	FirstSlot        int8
+	ActivatedUs      int64
+	ActivatedBy      string
+	SuspendedUs      int64
+	LoansNotBeforeUs int64
+	FaultReason      string
+	FaultedUs        int64
 }
 
 type RacingSchedule struct {
@@ -97,6 +180,18 @@ type RacingSchedule struct {
 	GenerationSeed    int64
 	Snapshot          string
 	CreatedAt         time.Time
+}
+
+type RacingSetting struct {
+	ID                  int8
+	GuildID             string
+	ChannelID           string
+	RoleID              string
+	Notifications       bool
+	RoleSync            bool
+	Revision            int64
+	NotificationSinceUs int64
+	UpdatedUs           int64
 }
 
 type RacingTicket struct {
@@ -111,6 +206,23 @@ type RacingTicket struct {
 	Payout      int64
 	ResultID    sql.NullString
 	CreatedUs   int64
+}
+
+type RacingWeeklyDeliveryPage struct {
+	JobKey  string
+	Content string
+}
+
+type RacingWeeklyRoleTransition struct {
+	EventKey      string
+	WeekStart     time.Time
+	DiscordID     string
+	BeforeDesired bool
+	AfterDesired  bool
+	BeforeWeeks   int64
+	AfterWeeks    int64
+	Kind          string
+	CreatedUs     int64
 }
 
 type SystemUser struct {

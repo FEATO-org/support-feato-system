@@ -35,7 +35,15 @@ func (r *RacingRepository) Initialize(ctx context.Context, master racing.Master)
 	if err != nil {
 		return fmt.Errorf("encode racing master: %w", err)
 	}
-	err = sqlc.New(r.db).CreateRacingMaster(ctx, sqlc.CreateRacingMasterParams{
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := lockRacingManagement(ctx, tx); err != nil {
+		return err
+	}
+	err = sqlc.New(tx).CreateRacingMaster(ctx, sqlc.CreateRacingMasterParams{
 		GenerationVersion: master.Version,
 		GenerationSeed:    master.Seed,
 		Snapshot:          string(snapshot),
@@ -46,7 +54,7 @@ func (r *RacingRepository) Initialize(ctx context.Context, master racing.Master)
 	if err != nil {
 		return fmt.Errorf("insert racing master: %w", err)
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (r *RacingRepository) Master(ctx context.Context) (racing.Master, error) {
@@ -95,6 +103,9 @@ func (r *RacingRepository) Confirm(ctx context.Context, schedule racing.Schedule
 		return fmt.Errorf("begin racing confirmation: %w", err)
 	}
 	defer tx.Rollback()
+	if err := lockRacingManagement(ctx, tx); err != nil {
+		return err
+	}
 
 	// Lock the singleton before checking latest week, including on a fresh database
 	// where there are no schedule rows to lock.

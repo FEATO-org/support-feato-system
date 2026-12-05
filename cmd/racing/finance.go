@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
@@ -27,6 +26,7 @@ func runFinance(ctx context.Context, args []string, getenv func(string) string, 
 	consent := flags.String("consent", "", "explicitly accepted FGB consent version")
 	reason := flags.String("reason", "", "private administrative reason")
 	actor := flags.String("actor", "", "authorized administrator's Discord ID (correction)")
+	guild := flags.String("guild", "", "installed guild ID (race cancellation)")
 	available := flags.Int64("available-delta", 0, "audited correction to available funds")
 	debt := flags.Int64("debt-delta", 0, "audited correction to debt")
 	horse := flags.Int("horse", 0, "horse ID for exercising the wager contract")
@@ -37,13 +37,9 @@ func runFinance(ctx context.Context, args []string, getenv func(string) string, 
 	if flags.NArg() != 0 {
 		return errors.New(usage)
 	}
-	dsn := getenv("RACING_DB_DSN")
-	if dsn == "" {
-		return errors.New("set RACING_DB_DSN for the authorized database")
-	}
-	db, err := sql.Open("mysql", dsn)
+	db, err := openRacingDB(getenv)
 	if err != nil {
-		return errors.New("invalid RACING_DB_DSN")
+		return err
 	}
 	defer db.Close()
 	service := usecase.NewRacingFinance(infrastructure.NewRacingFinanceRepository(db))
@@ -61,7 +57,7 @@ func runFinance(ctx context.Context, args []string, getenv func(string) string, 
 	case "result":
 		result, err = service.ConfirmResult(ctx, *race)
 	case "cancel-race":
-		result, err = service.CancelRace(ctx, *race, *reason)
+		result, err = service.CancelRaceAs(ctx, *race, *reason, usecase.RacingAdminActor{GuildID: *guild, UserID: *actor, InteractionID: *request})
 	case "settle":
 		result, err = service.SettleRace(ctx, *race)
 	case "daily":
