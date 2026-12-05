@@ -75,6 +75,32 @@ class ControlTest(TestCase):
                      self.assertRaises(ReleaseError):
                     control.validate_merge(PR, RECORD, MERGE)
 
+    def test_cancelled_single_parent_merge_requires_proof_and_no_artifacts(self):
+        state = mock.Mock(names=set())
+        state.names = set()
+        with (mock.patch.object(control, "commit", return_value={"parents": [{"sha": BASE}]}),
+              mock.patch.object(control, "is_ancestor", return_value=True),
+              mock.patch.object(control, "verify_reservation_proof") as proof):
+            control.verify_cancelled_merge(PR, RECORD, MERGE, state)
+            proof.assert_called_once_with(RECORD)
+            for name in (VERSION, f"sha-{MERGE}", f"sha-{HEAD}"):
+                state.names = {name}
+                with self.subTest(name=name), self.assertRaises(ReleaseError):
+                    control.verify_cancelled_merge(PR, RECORD, MERGE, state)
+            state.names = set()
+            with mock.patch.object(control, "is_ancestor", return_value=False), self.assertRaises(ReleaseError):
+                control.verify_cancelled_merge(PR, RECORD, MERGE, state)
+            with mock.patch.object(control, "verify_reservation_proof", side_effect=ReleaseError("invalid proof")), self.assertRaises(ReleaseError):
+                control.verify_cancelled_merge(PR, RECORD, MERGE, state)
+
+    def test_cancelled_normal_merge_is_rejected(self):
+        state = mock.Mock()
+        state.names = set()
+        with (mock.patch.object(control, "commit", return_value={"parents": [{"sha": BASE}, {"sha": HEAD}]}),
+              mock.patch.object(control, "is_ancestor", return_value=True),
+              self.assertRaisesRegex(ReleaseError, "single-parent")):
+            control.verify_cancelled_merge(PR, RECORD, MERGE, state)
+
     def test_direct_push_and_fork_are_skipped(self):
         fork = copy.deepcopy(PR)
         fork["head"]["repo"]["full_name"] = "other/repo"
