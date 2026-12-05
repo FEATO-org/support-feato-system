@@ -1,6 +1,15 @@
 schema = db/schema.sql
 
+# 開発用ビルド
 build: model.build
+	$(MAKE) build.bin
+
+# CI用ビルド
+build.ci: verify
+	$(MAKE) build.bin
+
+# 共通ビルド処理
+build.bin:
 	CGO_ENABLED=0 go build -ldflags="-s -w" -mod=readonly -trimpath -o bin/server ./cmd/server
 
 start:
@@ -27,4 +36,4 @@ migrate.dry:
 db.console:
 	mysql -h $(DBHOST) sfs -u ${DBUSER} -p${DBPASSWORD}
 
-.PHONY: build start dev clean migrate.dry db.console
+.PHONY: build build.ci build.bin start dev clean migrate.dry db.console
