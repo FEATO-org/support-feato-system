@@ -6,3 +6,7 @@
 - P3はPR #44でdevelopへマージ。オッズ1は無換金・無購入のF$試験運用に限り条件付き採用。経済品質は未達。[P3](p03.md)・[P3.1](p031.md)
 - P4はDiscord UI・実況・統計・試験観測を追加。P5はP4のレビュー・採用と統合確認後。[P4](p04.md)・[P4検証](../validation/p04-discord-ui.md)
 - P4はPR #45でdevelopにマージ済み（`86a8ed2`）。P5で定時運用・復旧を接続。[P5](p05.md)・[検証・採用判定](../validation/p05-integration.md)・[運用手順](../operations.md)
+
+## R01/R02 初期リリース前改修
+
+R01/R02の管理・UI・配送を実装し、初回枠の境界とP5からの移行を隔離MariaDBで検証した。実環境の配送・負荷、全障害マトリクスはリリース条件として残る。[運用手順](../operations.md)・[検証](../validation/r01-r02.md)

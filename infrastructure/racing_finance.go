@@ -13,8 +13,9 @@ import (
 )
 
 type RacingFinanceRepository struct {
-	db    *sql.DB
-	clock func(context.Context, *sql.Tx) (time.Time, error)
+	db               *sql.DB
+	clock            func(context.Context, *sql.Tx) (time.Time, error)
+	fixtureUnmanaged bool
 }
 
 func NewRacingFinanceRepository(db *sql.DB) *RacingFinanceRepository {
@@ -33,27 +34,46 @@ func (r *RacingFinanceRepository) Transact(ctx context.Context, work func(usecas
 		return err
 	}
 	defer tx.Rollback()
+	if err := lockRacingManagement(ctx, tx); err != nil {
+		return err
+	}
 	// Share the master lock with weekly schedule publication. Acquire it before
 	// reading the database clock so waiting requests cannot cross the cutoff
 	// with a timestamp sampled before they obtained the lock.
 	var id int
-	if err := tx.QueryRowContext(ctx, "SELECT id FROM racing_master WHERE id=1 FOR UPDATE").Scan(&id); err != nil {
-		return financeRowError(err)
+	if err := tx.QueryRowContext(ctx, "SELECT id FROM racing_master WHERE id=1 FOR UPDATE").Scan(&id); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
 	}
 	now, err := r.clock(ctx, tx)
 	if err != nil {
 		return err
 	}
-	if err := work(&racingFinanceTx{tx: tx, ctx: ctx, now: now}); err != nil {
+	t := &racingFinanceTx{tx: tx, ctx: ctx, now: now, fixtureUnmanaged: r.fixtureUnmanaged}
+	if _, err := tx.ExecContext(ctx, "SAVEPOINT racing_work"); err != nil {
 		return err
+	}
+	if err := work(t); err != nil {
+		if !errors.Is(err, usecase.ErrFinanceInvariant) || r.fixtureUnmanaged {
+			return err
+		}
+		// Save only the fault. Discard partial financial changes while keeping
+		// the management lock until the stop is durable.
+		if _, rollbackErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT racing_work"); rollbackErr != nil {
+			return errors.Join(err, rollbackErr)
+		}
+		if latchErr := t.flagRacingFault(); latchErr != nil {
+			return errors.Join(err, latchErr)
+		}
+		return errors.Join(err, tx.Commit())
 	}
 	return tx.Commit()
 }
 
 type racingFinanceTx struct {
-	tx  *sql.Tx
-	ctx context.Context
-	now time.Time
+	tx               *sql.Tx
+	ctx              context.Context
+	now              time.Time
+	fixtureUnmanaged bool
 }
 
 func (t *racingFinanceTx) Now() time.Time { return t.now }
@@ -184,20 +204,20 @@ type financeFrozen struct {
 	Odds          *racing.OddsSnapshot
 }
 
-const financeRaceColumns = "id,CAST(week_start AS CHAR),slot,scheduled_us,actual_start_us,settled_us,state,schedule_version,frozen,result,result_id,cancellation_reason"
+const financeRaceColumns = "id,CAST(week_start AS CHAR),slot,scheduled_us,opened_us,pre_activation_skip,actual_start_us,settled_us,state,schedule_version,frozen,result,result_id,cancellation_reason"
 
 func scanFinanceRace(row financeScanner) (usecase.FinanceRace, error) {
 	var r usecase.FinanceRace
-	var scheduled, actual, settled int64
+	var scheduled, opened, actual, settled int64
 	var frozen, result []byte
 	var resultID sql.NullString
-	err := row.Scan(&r.ID, &r.Week, &r.Slot, &scheduled, &actual, &settled, &r.State,
+	err := row.Scan(&r.ID, &r.Week, &r.Slot, &scheduled, &opened, &r.PreActivationSkip, &actual, &settled, &r.State,
 		&r.ScheduleVersion, &frozen, &result, &resultID, &r.CancellationReason)
 	if err != nil {
 		return r, financeRowError(err)
 	}
 	r.Scheduled, r.ActualStart, r.SettledAt = financeTime(scheduled), financeTime(actual), financeTime(settled)
-	r.ResultID = resultID.String
+	r.ResultID, r.OpenedAt = resultID.String, financeTime(opened)
 	if len(frozen) != 0 {
 		var snapshot financeFrozen
 		if err := json.Unmarshal(frozen, &snapshot); err != nil {
@@ -268,14 +288,19 @@ func (t *racingFinanceTx) SaveRace(r usecase.FinanceRace) error {
 			return err
 		}
 	}
+	var resultReady int64
+	if r.State == usecase.ResultConfirmed || r.State == usecase.Cancelled {
+		resultReady = financeMicros(t.now)
+	}
 	_, err = t.tx.ExecContext(t.ctx, `INSERT INTO racing_finance_races
-		(id,week_start,slot,scheduled_us,actual_start_us,settled_us,state,schedule_version,frozen,result,result_id,cancellation_reason)
-		VALUES (?,?,?,?,?,?,?,?,?,?,NULLIF(?,''),?)
+		(id,week_start,slot,scheduled_us,opened_us,result_ready_us,pre_activation_skip,actual_start_us,settled_us,state,schedule_version,frozen,result,result_id,cancellation_reason)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULLIF(?,''),?)
 		ON DUPLICATE KEY UPDATE actual_start_us=IF(actual_start_us=0,VALUES(actual_start_us),actual_start_us),
-		settled_us=IF(settled_us=0,VALUES(settled_us),settled_us),state=VALUES(state),
+		settled_us=IF(settled_us=0,VALUES(settled_us),settled_us),
+		result_ready_us=IF(result_ready_us=0,VALUES(result_ready_us),result_ready_us),state=VALUES(state),
 		result=COALESCE(result,VALUES(result)),result_id=COALESCE(result_id,VALUES(result_id)),
 		cancellation_reason=IF(cancellation_reason='',VALUES(cancellation_reason),cancellation_reason)`,
-		r.ID, r.Week, r.Slot, financeMicros(r.Scheduled), financeMicros(r.ActualStart), financeMicros(r.SettledAt),
+		r.ID, r.Week, r.Slot, financeMicros(r.Scheduled), financeMicros(r.OpenedAt), resultReady, r.PreActivationSkip, financeMicros(r.ActualStart), financeMicros(r.SettledAt),
 		r.State, r.ScheduleVersion, frozen, result, r.ResultID, r.CancellationReason)
 	return err
 }

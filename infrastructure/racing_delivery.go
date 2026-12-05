@@ -31,20 +31,45 @@ func (r *RacingDeliveryRepository) Reconcile(ctx context.Context, channel, guild
 	}
 	if messages {
 		_, err = tx.ExecContext(ctx, `INSERT IGNORE INTO racing_delivery_jobs (job_key,kind,subject,destination,status,created_us,updated_us)
-            SELECT CONCAT('open:',r.id,':',?), 'open',r.id,?,'pending',?,? FROM racing_finance_races r JOIN racing_operations o ON o.id=1 AND r.week_start>=o.first_week
-            WHERE r.state='BettingOpen' AND r.scheduled_us-300000000>?`, channel, channel, now.UnixMicro(), now.UnixMicro(), now.UnixMicro())
+            SELECT CONCAT('open:',r.id,':',?), 'open',r.id,?,'pending',?,? FROM racing_finance_races r JOIN racing_operations o ON o.id=1 AND r.week_start>=o.first_week JOIN racing_settings s ON s.id=1 AND s.notifications=1 AND s.channel_id=?
+            WHERE r.state='BettingOpen' AND r.opened_us>=COALESCE(NULLIF(s.notification_since_us,0),s.updated_us) AND r.scheduled_us-300000000>?`, channel, channel, now.UnixMicro(), now.UnixMicro(), channel, now.UnixMicro())
+		if err != nil {
+			return err
+		}
+		// A known first-open time is required: legacy rows with unknown timing
+		// cannot safely distinguish a late opening from a delayed worker.
+		_, err = tx.ExecContext(ctx, `INSERT IGNORE INTO racing_delivery_jobs (job_key,kind,subject,destination,status,due_us,created_us,updated_us)
+            SELECT CONCAT('reminder:',r.id), 'reminder',r.id,?,'pending',r.scheduled_us-2100000000,?,?
+            FROM racing_finance_races r JOIN racing_operations o ON o.id=1 AND r.week_start>=o.first_week
+            JOIN racing_settings s ON s.id=1 AND s.notifications=1 AND s.channel_id=?
+            WHERE r.state='BettingOpen' AND r.opened_us>0 AND r.opened_us<r.scheduled_us-2100000000
+              AND r.opened_us>=COALESCE(NULLIF(s.notification_since_us,0),s.updated_us) AND r.scheduled_us-300000000>?
+              AND NOT EXISTS (SELECT 1 FROM racing_delivery_jobs j WHERE j.kind='reminder' AND j.subject=r.id)`,
+			channel, now.UnixMicro(), now.UnixMicro(), channel, now.UnixMicro())
 		if err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `INSERT IGNORE INTO racing_delivery_jobs (job_key,kind,subject,destination,status,created_us,updated_us)
-            SELECT CONCAT('result:',r.id,':',?), 'result',r.id,?,'pending',?,? FROM racing_finance_races r JOIN racing_operations o ON o.id=1 AND r.week_start>=o.first_week
-            WHERE r.state IN ('ResultConfirmed','Settled','Cancelled','Refunded')`, channel, channel, now.UnixMicro(), now.UnixMicro())
+            SELECT CONCAT('result:',r.id,':',?), 'result',r.id,?,'pending',?,? FROM racing_finance_races r JOIN racing_operations o ON o.id=1 AND r.week_start>=o.first_week JOIN racing_settings s ON s.id=1 AND s.notifications=1 AND s.channel_id=?
+            WHERE r.state IN ('ResultConfirmed','Settled','Cancelled','Refunded') AND r.pre_activation_skip=0 AND r.result_ready_us>=COALESCE(NULLIF(s.notification_since_us,0),s.updated_us)`, channel, channel, now.UnixMicro(), now.UnixMicro(), channel)
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT IGNORE INTO racing_delivery_jobs (job_key,kind,subject,destination,status,created_us,updated_us)
-            SELECT CONCAT('weekly:',SUBSTRING(f.operation_key,8),':',?), 'weekly',SUBSTRING(f.operation_key,8),?,'pending',?,? FROM fgb_receipts f JOIN racing_operations o ON o.id=1
-            WHERE f.operation_key LIKE 'weekly:____-__-__' AND SUBSTRING(f.operation_key,8)>=DATE_FORMAT(o.first_week,'%Y-%m-%d')`, channel, channel, now.UnixMicro(), now.UnixMicro())
+		_, err = tx.ExecContext(ctx, `INSERT IGNORE INTO racing_delivery_jobs (job_key,kind,subject,destination,status,due_us,created_us,updated_us)
+			SELECT CONCAT('weekly:',SUBSTRING(f.operation_key,8),':',?), 'weekly',SUBSTRING(f.operation_key,8),?,'pending',
+			  IF(n.week_start IS NULL,f.created_us+120000000,0),?,?
+			FROM fgb_receipts f JOIN racing_operations o ON o.id=1 JOIN racing_settings s ON s.id=1 AND s.notifications=1 AND s.channel_id=?
+			LEFT JOIN racing_schedules n ON n.week_start=DATE_ADD(STR_TO_DATE(SUBSTRING(f.operation_key,8),'%Y-%m-%d'), INTERVAL 7 DAY)
+			WHERE f.operation_key LIKE 'weekly:____-__-__' AND f.created_us>=COALESCE(NULLIF(s.notification_since_us,0),s.updated_us) AND SUBSTRING(f.operation_key,8)>=DATE_FORMAT(o.first_week,'%Y-%m-%d')`, channel, channel, now.UnixMicro(), now.UnixMicro(), channel)
+		if err != nil {
+			return err
+		}
+	}
+	if messages {
+		_, err = tx.ExecContext(ctx, `UPDATE racing_delivery_jobs j JOIN racing_schedules n
+			ON n.week_start=DATE_ADD(STR_TO_DATE(j.subject,'%Y-%m-%d'),INTERVAL 7 DAY)
+			SET j.due_us=0 WHERE j.kind='weekly' AND j.status='pending' AND j.attempts=0 AND j.due_us>? AND j.destination=?`,
+			now.UnixMicro(), channel)
 		if err != nil {
 			return err
 		}
@@ -186,4 +211,42 @@ func (r *RacingDeliveryRepository) Retry(ctx context.Context, key, messageID str
 		return err
 	}
 	return tx.Commit()
+}
+
+// ReminderEligible rechecks the authoritative state and database clock just
+// before sending; a late, suspended, or reconfigured job is terminally skipped.
+func (r *RacingDeliveryRepository) ReminderEligible(ctx context.Context, j usecase.RacingDeliveryJob) (bool, error) {
+	var eligible bool
+	err := r.db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM racing_finance_races r JOIN racing_operations o ON o.id=1
+		JOIN racing_settings s ON s.id=1
+		WHERE r.id=? AND r.state='BettingOpen' AND o.suspended_us=0 AND o.fault_reason=''
+		AND s.notifications=1 AND s.channel_id=? AND COALESCE(NULLIF(s.notification_since_us,0),s.updated_us)<=?
+		AND r.opened_us>0 AND r.opened_us<r.scheduled_us-2100000000
+		AND TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',UTC_TIMESTAMP(6))>=r.scheduled_us-2100000000
+		AND TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',UTC_TIMESTAMP(6))<r.scheduled_us-300000000)`, j.Subject, j.Destination, j.Created.UnixMicro()).Scan(&eligible)
+	return eligible, err
+}
+
+// MessageEligible prevents a leased job from following a changed destination or
+// disabled notification configuration. Already queued jobs remain bound to the
+// configuration under which they were created.
+func (r *RacingDeliveryRepository) MessageEligible(ctx context.Context, j usecase.RacingDeliveryJob, guild string) (bool, error) {
+	var eligible bool
+	err := r.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM racing_settings
+		WHERE id=1 AND notifications=1 AND guild_id=? AND channel_id=? AND COALESCE(NULLIF(notification_since_us,0),updated_us)<=?)`, guild, j.Destination, j.Created.UnixMicro()).Scan(&eligible)
+	if err != nil || !eligible || j.Kind != "open" {
+		return eligible, err
+	}
+	err = r.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM racing_finance_races r JOIN racing_operations o ON o.id=1
+		WHERE r.id=? AND r.state='BettingOpen' AND o.suspended_us=0 AND o.fault_reason=''
+		AND r.scheduled_us-300000000>TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',UTC_TIMESTAMP(6)))`, j.Subject).Scan(&eligible)
+	return eligible, err
+}
+
+// RoleEligible is checked immediately before modifying a Discord role.
+func (r *RacingDeliveryRepository) RoleEligible(ctx context.Context, guild, role string) (bool, error) {
+	var eligible bool
+	err := r.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM racing_settings WHERE id=1 AND role_sync=1 AND guild_id=? AND role_id=?)`, guild, role).Scan(&eligible)
+	return eligible, err
 }

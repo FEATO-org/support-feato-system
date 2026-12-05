@@ -35,6 +35,7 @@ type RacingRoleSync struct {
 	Accounts               racingAccountReader
 	Client                 RacingRoleClient
 	GuildID, RoleID, BotID string
+	BeforeWrite            func(context.Context) error
 	mu                     sync.Mutex
 }
 
@@ -133,6 +134,11 @@ func (s *RacingRoleSync) Sync(ctx context.Context, guild, user string) error {
 			if r := roles[id]; r != nil && !racingRoleAbove(top, r) {
 				return ErrRacingRolePermission
 			}
+		}
+	}
+	if s.BeforeWrite != nil {
+		if err := s.BeforeWrite(ctx); err != nil {
+			return err
 		}
 	}
 	return s.Client.SetMemberRole(ctx, guild, user, s.RoleID, want)

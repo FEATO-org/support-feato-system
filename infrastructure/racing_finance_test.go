@@ -76,6 +76,7 @@ func TestRacingFinanceMariaDB(t *testing.T) {
 	db.SetMaxOpenConns(12)
 	repo := NewRacingRepository(db)
 	store := NewRacingFinanceRepository(db)
+	store.fixtureUnmanaged = true
 	master, err := racing.GenerateMasterVersion(7301, racing.V9MasterVersion)
 	mustFinance(t, err)
 	mustFinance(t, repo.Initialize(ctx, master))

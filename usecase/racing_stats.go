@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"math/big"
 	"slices"
 	"sort"
@@ -262,11 +263,63 @@ func (s *RacingRead) FGRanking(ctx context.Context, roi bool) (out []RacingRank,
 }
 
 type RacingWeekly struct {
-	Period                        RacingPeriod
-	Completed, AwaitingSettlement int
-	PublicFinance                 *RacingTotals
-	OwnFinance                    *RacingTotals
-	OwnBank                       *RacingBankDelta
+	Period                          RacingPeriod
+	Completed, AwaitingSettlement   int
+	Cancelled, PreActivationSkipped int
+	DivisionCompleted               [2]int
+	Grades                          []RacingWeeklyGrade
+	HorseWins, TrainerWins          []RacingRank
+	NextSchedule                    *RacingWeeklySchedule
+	RoleTransitions                 []RacingWeeklyRoleTransition
+	RoleHistoryAvailable            bool
+	ActivatedAt                     time.Time
+	PublicFinance                   *RacingTotals
+	OwnFinance                      *RacingTotals
+	OwnBank                         *RacingBankDelta
+}
+
+// User is used only to resolve a consented display name and must never be rendered.
+type RacingWeeklyRoleTransition struct {
+	Kind                    string
+	User                    string `json:"-"`
+	Before, After           bool
+	BeforeWeeks, AfterWeeks int64
+}
+
+// RacingWeeklyGrade and RacingWeeklySchedule contain only public schedule data.
+type RacingWeeklyGrade struct{ Name, Grade, Winner string }
+type RacingWeeklySchedule struct {
+	Count     int
+	Divisions [2]int
+	Grades    []string
+}
+
+// weeklyWinRanks uses competition ranks (1, 1, 3); all ties in the first
+// three ranks are included.
+func weeklyWinRanks(wins map[string]int) []RacingRank {
+	out := make([]RacingRank, 0, len(wins))
+	for name, count := range wins {
+		out = append(out, RacingRank{Name: name, Wins: count})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Wins != out[j].Wins {
+			return out[i].Wins > out[j].Wins
+		}
+		return out[i].Name < out[j].Name
+	})
+	for i := range out {
+		if i == 0 || out[i].Wins != out[i-1].Wins {
+			out[i].Rank = i + 1
+		} else {
+			out[i].Rank = out[i-1].Rank
+		}
+	}
+	for i, row := range out {
+		if row.Rank > 3 {
+			return out[:i]
+		}
+	}
+	return out
 }
 
 type RacingBankDelta struct {
@@ -316,10 +369,44 @@ func (s *RacingRead) weekly(ctx context.Context, user string, week *time.Time) (
 		if week != nil {
 			out.Period = RacingPeriod{From: *week, To: week.AddDate(0, 0, 7)}
 		}
+		horseWins, trainerWins := map[string]int{}, map[string]int{}
 		err := tx.WalkRaces(out.Period, func(r FinanceRace) error {
 			switch r.State {
 			case Settled:
 				out.Completed++
+				if r.Input == nil || r.Result == nil {
+					return ErrFinanceInvariant
+				}
+				if d := r.Input.Race.Division; d >= 1 && d <= 2 {
+					out.DivisionCompleted[d-1]++
+				}
+				for _, finish := range r.Result.Finish {
+					if finish.Rank != 1 {
+						continue
+					}
+					found := false
+					for _, entry := range r.Input.Entries {
+						if entry.Horse.ID != finish.HorseID {
+							continue
+						}
+						found = true
+						horseWins[entry.Horse.Name]++
+						trainerWins[entry.Trainer.Name]++
+						if grade := r.Input.Race.Grade; grade != "" && grade != "none" {
+							out.Grades = append(out.Grades, RacingWeeklyGrade{Name: r.Input.Race.Name, Grade: grade, Winner: entry.Horse.Name})
+						}
+						break
+					}
+					if !found {
+						return ErrFinanceInvariant
+					}
+				}
+			case Refunded:
+				if r.PreActivationSkip {
+					out.PreActivationSkipped++
+				} else {
+					out.Cancelled++
+				}
 			case ResultConfirmed, Cancelled:
 				out.AwaitingSettlement++
 			}
@@ -327,6 +414,50 @@ func (s *RacingRead) weekly(ctx context.Context, user string, week *time.Time) (
 		})
 		if err != nil {
 			return err
+		}
+		if history, ok := tx.(interface {
+			WeeklyRoleTransitions(string) ([]RacingWeeklyRoleTransition, error)
+		}); ok {
+			rows, err := history.WeeklyRoleTransitions(out.Period.From.Format(financeDate))
+			if err != nil {
+				return err
+			}
+			for _, row := range rows {
+				if row.Kind == "snapshot" {
+					out.RoleHistoryAvailable = true
+					continue
+				}
+				out.RoleTransitions = append(out.RoleTransitions, row)
+			}
+		}
+		if out.PreActivationSkipped > 0 {
+			if boundary, ok := tx.(interface {
+				RacingWeekActivation(string) (time.Time, error)
+			}); ok {
+				out.ActivatedAt, err = boundary.RacingWeekActivation(out.Period.From.Format(financeDate))
+				if err != nil {
+					return err
+				}
+			}
+		}
+		out.HorseWins, out.TrainerWins = weeklyWinRanks(horseWins), weeklyWinRanks(trainerWins)
+		next, scheduleErr := tx.Schedule(out.Period.To.Format(financeDate))
+		if scheduleErr == nil {
+			out.NextSchedule = &RacingWeeklySchedule{}
+			for _, race := range next.Races {
+				if race.Cancelled {
+					continue
+				}
+				out.NextSchedule.Count++
+				if race.Division >= 1 && race.Division <= 2 {
+					out.NextSchedule.Divisions[race.Division-1]++
+				}
+				if race.Grade != "" && race.Grade != "none" {
+					out.NextSchedule.Grades = append(out.NextSchedule.Grades, fmt.Sprintf("%s %s", race.Grade, race.Name))
+				}
+			}
+		} else if !errors.Is(scheduleErr, ErrFinanceMissing) {
+			return scheduleErr
 		}
 		if user != "" {
 			if _, err := tx.Account(user); err != nil {

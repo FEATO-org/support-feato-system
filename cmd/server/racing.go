@@ -5,7 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"log"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/FEATO-org/support-feato-system/config"
@@ -46,82 +49,159 @@ func racingFailure(err error) string {
 
 func startRacingFinance(ctx context.Context, workers *sync.WaitGroup, ops *usecase.RacingOperations, cfg config.RacingOperationsConfig) {
 	timer := interfaces.RacingTimer{Poll: cfg.Poll, RetryMax: cfg.RetryMax, Timeout: cfg.FinanceTimeout}
-	if cfg.Automation {
-		workers.Go(func() {
-			timer.Run(ctx, func(task context.Context) error {
-				started := time.Now()
-				status, err := ops.Reconcile(task, cfg.Admissions)
-				if ctx.Err() == nil && err != nil {
-					log.Printf("racing job=reconcile race=%s failure=%s elapsed=%s", status.NextRaceID, racingFailure(err), time.Since(started).Round(time.Millisecond))
-				}
-				if !status.DatabaseTime.IsZero() && (status.DatabaseTime.Sub(started) > 30*time.Second || time.Since(status.DatabaseTime) > cfg.FinanceTimeout+30*time.Second) {
-					log.Print("racing job=reconcile failure=db_clock_skew")
-				}
-				return err
-			})
+	workers.Go(func() {
+		timer.Run(ctx, func(task context.Context) error {
+			started := time.Now()
+			status, err := ops.Reconcile(task, true)
+			if ctx.Err() == nil && err != nil {
+				log.Printf("racing job=reconcile race=%s failure=%s elapsed=%s", status.NextRaceID, racingFailure(err), time.Since(started).Round(time.Millisecond))
+			}
+			if !status.DatabaseTime.IsZero() && (status.DatabaseTime.Sub(started) > 30*time.Second || time.Since(status.DatabaseTime) > cfg.FinanceTimeout+30*time.Second) {
+				log.Print("racing job=reconcile failure=db_clock_skew")
+			}
+			return err
 		})
-	}
+	})
 }
 
-func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB, dg *discordgo.Session, cfg config.RacingOperationsConfig, ops *usecase.RacingOperations, finance *usecase.RacingFinance) {
-	if cfg.Discord.GuildID == "" {
-		return
+func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB, dg *discordgo.Session, guilds []string, cfg config.RacingOperationsConfig, store *infrastructure.RacingFinanceRepository, ops *usecase.RacingOperations, finance *usecase.RacingFinance) {
+	allowed := make([]string, 0, len(guilds))
+	for _, guild := range guilds {
+		if guild = strings.TrimSpace(guild); guild != "" && !slices.Contains(allowed, guild) {
+			allowed = append(allowed, guild)
+		}
 	}
 	reader := usecase.NewRacingRead(infrastructure.NewRacingReadRepository(db))
 	client := interfaces.RacingDiscordSession{Session: dg, ApplicationID: dg.State.User.ID}
-	if cfg.Notifications || cfg.RoleSync {
-		var roles *interfaces.RacingRoleSync
-		if cfg.RoleSync {
-			roles = &interfaces.RacingRoleSync{Accounts: reader, Client: client, GuildID: cfg.Discord.GuildID,
-				RoleID: cfg.Discord.RoleID, BotID: client.ApplicationID}
+	jobsRepo := infrastructure.NewRacingAdminJobRepository(db)
+	jobs := usecase.NewRacingAdminJobs(jobsRepo, usecase.NewRacing(infrastructure.NewRacingRepository(db)), finance)
+	jobs.SetOperations(ops)
+	jobs.SetRead(reader)
+	admin := interfaces.NewRacingAdminDiscord(store, jobs, jobsRepo, ops, allowed, interfaces.NewRacingAdminValidator(client, client.ApplicationID))
+	admin.SetFinance(finance)
+	deliveryStore := infrastructure.NewRacingDeliveryRepository(db)
+	admin.SetDeliveryDiagnostics(deliveryStore)
+	fallback := interfaces.NewRacingDiscord(reader, finance, "")
+	var ordinary atomic.Pointer[interfaces.RacingDiscord]
+	ordinary.Store(fallback)
+	remove := dg.AddHandler(func(_ *discordgo.Session, i *discordgo.InteractionCreate) {
+		request, cancel := context.WithTimeout(ctx, config.RacingInteractionTimeout)
+		defer cancel()
+		handled, err := admin.Handle(request, client, i)
+		if !handled {
+			handled, err = ordinary.Load().Handle(request, client, i)
 		}
-		delivery := &interfaces.RacingDeliveryWorker{Store: infrastructure.NewRacingDeliveryRepository(db),
-			Reader: reader, Client: client, Roles: roles, Channel: cfg.NotificationChannel, Guild: cfg.Discord.GuildID,
-			Messages: cfg.Notifications, RoleEnabled: cfg.RoleSync, Timeout: cfg.DeliveryTimeout}
-		deliveryTimer := interfaces.RacingTimer{Poll: cfg.Poll, RetryMax: cfg.RetryMax, Timeout: cfg.DeliveryTimeout + 10*time.Second}
-		workers.Go(func() {
-			deliveryTimer.Run(ctx, func(task context.Context) error {
-				err := delivery.RunOnce(task)
-				if err != nil && ctx.Err() == nil {
-					log.Printf("racing job=delivery failure=%s", racingFailure(err))
-				}
-				return err
-			})
-		})
-	}
-	timer := interfaces.RacingTimer{Poll: cfg.Poll, RetryMax: cfg.RetryMax, Timeout: cfg.FinanceTimeout}
-	adapter := interfaces.NewRacingDiscord(reader, finance, cfg.Discord.GuildID, cfg.Discord.ChannelIDs)
+		if handled && err != nil && ctx.Err() == nil {
+			log.Print("racing Discord interaction response failed")
+		}
+	})
+	workers.Go(func() { <-ctx.Done(); remove() })
+
+	registerTimer := interfaces.RacingTimer{Poll: cfg.Poll, RetryMax: cfg.RetryMax, Timeout: cfg.FinanceTimeout}
 	workers.Go(func() {
-		registration, stop := context.WithCancel(ctx)
-		defer stop()
-		timer.Run(registration, func(task context.Context) error {
-			status, err := ops.Status(task)
-			if err == nil && !status.Active {
-				err = usecase.ErrFinanceMissing
+		adminRegistered := false
+		registeredGuild := ""
+		registerTimer.Run(ctx, func(task context.Context) error {
+			if !adminRegistered {
+				if err := admin.Register(task, client); err != nil {
+					log.Print("racing job=admin_registration failure=discord")
+					return err
+				}
+				adminRegistered = true
 			}
+			settings, err := store.RacingSettings(task)
 			if err != nil {
-				if ctx.Err() == nil {
-					log.Printf("racing job=discord_startup failure=%s", racingFailure(err))
-				}
 				return err
 			}
+			if settings.GuildID == "" || !slices.Contains(allowed, settings.GuildID) {
+				ordinary.Store(fallback)
+				registeredGuild = ""
+				return nil
+			}
+			if settings.GuildID == registeredGuild {
+				return nil
+			}
+			adapter := interfaces.NewRacingDiscord(reader, finance, settings.GuildID)
+			adapter.SetPromptDB(db)
+			adapter.SetModeReader(store.RacingMode)
 			if err := adapter.Register(task, client); err != nil {
-				if ctx.Err() == nil {
-					log.Print("racing job=discord_registration failure=discord")
-				}
+				log.Print("racing job=discord_registration failure=discord")
 				return err
 			}
-			remove := dg.AddHandler(func(_ *discordgo.Session, i *discordgo.InteractionCreate) {
-				request, cancel := context.WithTimeout(ctx, config.RacingInteractionTimeout)
-				defer cancel()
-				if handled, err := adapter.Handle(request, client, i); handled && err != nil && ctx.Err() == nil {
-					log.Print("racing Discord interaction response failed")
-				}
-			})
-			defer remove()
-			<-ctx.Done()
-			stop()
+			ordinary.Store(adapter)
+			if err := cleanupRacingCommands(task, client, allowed, settings.GuildID); err != nil {
+				log.Print("racing job=discord_scope_cleanup failure=discord")
+				return err
+			}
+			registeredGuild = settings.GuildID
 			return nil
 		})
 	})
+
+	jobTimer := interfaces.RacingTimer{Poll: cfg.Poll, RetryMax: cfg.RetryMax, Timeout: usecase.RacingAdminJobLease - time.Minute}
+	workers.Go(func() {
+		jobTimer.Run(ctx, func(task context.Context) error {
+			_, err := jobs.RunOne(task)
+			if err != nil && ctx.Err() == nil {
+				log.Printf("racing job=admin failure=%s", racingFailure(err))
+			}
+			return err
+		})
+	})
+
+	deliveryTimer := interfaces.RacingTimer{Poll: cfg.Poll, RetryMax: cfg.RetryMax, Timeout: cfg.DeliveryTimeout + 10*time.Second}
+	workers.Go(func() {
+		deliveryTimer.Run(ctx, func(task context.Context) error {
+			settings, err := store.RacingSettings(task)
+			if err != nil || !slices.Contains(allowed, settings.GuildID) || !settings.Notifications && !settings.RoleSync {
+				return err
+			}
+			var roles *interfaces.RacingRoleSync
+			if settings.RoleSync {
+				roles = &interfaces.RacingRoleSync{Accounts: reader, Client: client, GuildID: settings.GuildID,
+					RoleID: settings.RoleID, BotID: client.ApplicationID, BeforeWrite: func(ctx context.Context) error {
+						current, err := store.RacingSettings(ctx)
+						if err != nil {
+							return err
+						}
+						if !current.RoleSync || settings.GuildID != current.GuildID || settings.RoleID != current.RoleID {
+							return usecase.ErrFinanceState
+						}
+						return nil
+					}}
+			}
+			delivery := &interfaces.RacingDeliveryWorker{Store: deliveryStore, Reader: reader, Client: client,
+				Roles: roles, Channel: settings.ChannelID, Guild: settings.GuildID,
+				ValidateMessage: interfaces.NewRacingMessageValidator(client, client.ApplicationID),
+				Messages:        settings.Notifications, RoleEnabled: settings.RoleSync, Timeout: cfg.DeliveryTimeout}
+			err = delivery.RunOnce(task)
+			if err != nil && ctx.Err() == nil {
+				log.Printf("racing job=delivery failure=%s", racingFailure(err))
+			}
+			return err
+		})
+	})
+}
+
+// The previous adapter registered only guild-scoped commands. Remove those
+// names from other allowed guilds after the current installation is available.
+func cleanupRacingCommands(ctx context.Context, client interfaces.RacingDiscordSession, allowed []string, installed string) error {
+	for _, guild := range allowed {
+		if guild == installed {
+			continue
+		}
+		commands, err := client.Session.ApplicationCommands(client.ApplicationID, guild, discordgo.WithContext(ctx))
+		if err != nil {
+			return err
+		}
+		for _, command := range commands {
+			if command == nil || command.Type != discordgo.ChatApplicationCommand || command.Name != "race" && command.Name != "fgb" {
+				continue
+			}
+			if err := client.Session.ApplicationCommandDelete(client.ApplicationID, guild, command.ID, discordgo.WithContext(ctx)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

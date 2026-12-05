@@ -106,7 +106,7 @@ func cardFor(tx RacingReadSnapshot, schedule racing.Schedule, slot int, master r
 	view := PublicRacingCard{PublicFinanceRace: PublicFinanceRace{
 		ID: id, Name: r.Name, Grade: r.Grade, Going: r.Going,
 		Distance: r.Distance, Division: r.Division, Scheduled: r.Start,
-		Cutoff: r.Start.Add(-5 * time.Minute), State: "Scheduled",
+		Cutoff: r.Start.Add(-5 * time.Minute), State: "Scheduled", PreActivationSkip: stored.PreActivationSkip,
 	}, Cancelled: r.Cancelled || stored.State == Cancelled || stored.State == Refunded}
 	if view.Cancelled {
 		view.State = Cancelled
@@ -202,9 +202,19 @@ func (s *RacingRead) Next(ctx context.Context) (out PublicRacingCard, err error)
 	return
 }
 
-func (s *RacingRead) Schedule(ctx context.Context) (out []PublicRacingCard, err error) {
+func (s *RacingRead) Schedule(ctx context.Context) ([]PublicRacingCard, error) {
+	return s.ScheduleFor(ctx, "")
+}
+
+// ScheduleFor accepts a confirmed JST week, defaulting to the current week.
+func (s *RacingRead) ScheduleFor(ctx context.Context, week string) (out []PublicRacingCard, err error) {
 	err = s.store.View(ctx, func(tx RacingReadSnapshot) error {
-		schedule, err := tx.Schedule(racing.WeekStart(tx.Now()).Format(financeDate))
+		if week == "" {
+			week = racing.WeekStart(tx.Now()).Format(financeDate)
+		} else if _, err := financeWeek(week); err != nil {
+			return err
+		}
+		schedule, err := tx.Schedule(week)
 		if err != nil {
 			return err
 		}
@@ -356,6 +366,40 @@ func (s *RacingRead) Tickets(ctx context.Context, user string, before int64) (ou
 	return
 }
 
+func (s *RacingRead) TicketForRace(ctx context.Context, user, race string) (out RacingOwnTicket, err error) {
+	if !snowflake(user) {
+		return out, ErrInvalidBet
+	}
+	if _, _, err := splitFinanceRaceID(race); err != nil {
+		return out, err
+	}
+	err = s.store.View(ctx, func(tx RacingReadSnapshot) error {
+		reader, ok := tx.(interface {
+			LatestOwnTicketForRace(string, string) (FinanceTicket, error)
+		})
+		if !ok {
+			return ErrFinanceState
+		}
+		t, err := reader.LatestOwnTicketForRace(user, race)
+		if err != nil {
+			return err
+		}
+		out = RacingOwnTicket{ID: t.ID, RaceID: t.RaceID, Status: t.Status, OddsTenths: t.OddsTenths, Stake: t.Stake, Payout: t.Payout, Created: t.Created}
+		master, err := tx.Master()
+		if err != nil {
+			return err
+		}
+		for _, horse := range master.Horses {
+			if horse.ID == t.HorseID {
+				out.Horse = horse.Name
+				break
+			}
+		}
+		return nil
+	})
+	return
+}
+
 func (s *RacingRead) Ledger(ctx context.Context, user string, before int64) (out RacingPage[RacingOwnLedger], err error) {
 	if !snowflake(user) || before < 0 {
 		return out, ErrInvalidBet
@@ -401,6 +445,13 @@ func (s *RacingFinance) SetRankingConsent(ctx context.Context, user, request, al
 	return s.store.Transact(ctx, func(tx RacingFinanceTx) error {
 		if replay, err := financeReplay(tx, key, fingerprint, nil); replay || err != nil {
 			return err
+		}
+		permission, err := racingPermission(tx)
+		if err != nil {
+			return err
+		}
+		if !permission.CanJoin() && permission.Mode != RacingSuspended {
+			return ErrFinanceState
 		}
 		a, err := tx.Account(user)
 		if err != nil {

@@ -18,3 +18,9 @@
 | 配送・リースと再送 | `interfaces/racing_delivery.go`、`usecase/racing_delivery.go`、`infrastructure/racing_delivery*.go` |
 | 起動・タイマー・管理CLI | `cmd/server/racing.go`、`config/racing_operations.go`、`interfaces/racing_timer.go`、`cmd/racing/operations.go` |
 | 実DBの連続運用・障害試験 | `infrastructure/racing_p5_integration_test.go`、`infrastructure/racing_delivery_test.go`、[検証結果](../validation/p05-integration.md) |
+
+## R01/R02の主な入口
+
+- 管理設定・境界・許可・障害ラッチは `infrastructure/racing_management.go` と `infrastructure/racing_operations.go`。通常のワーカーとDiscordの結線は `cmd/server/racing.go`。
+- 管理コマンドと確認は `interfaces/racing_admin.go`、永続ジョブは `usecase/racing_admin_jobs.go` と `infrastructure/racing_admin_jobs.go`。
+- 本人限定の馬券導線は `interfaces/racing_bet_flow.go`、永続確認は `interfaces/racing_prompt_db.go`。公開配送と週報ページは `interfaces/racing_delivery.go` と `infrastructure/racing_delivery_pages.go`。

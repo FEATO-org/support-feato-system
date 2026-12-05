@@ -36,10 +36,7 @@ func run() error {
 	defer dbtx.Close()
 	discordToken := os.Getenv("DISCORD_TOKEN")
 	guildIDList := strings.Split(os.Getenv("GUILD_IDS"), ",")
-	racingConfig, err := config.NewRacingOperationsConfig(guildIDList)
-	if err != nil {
-		log.Printf("racing configuration: %v", err)
-	}
+	racingConfig := config.DefaultRacingOperationsConfig()
 	discordConfig := config.NewDiscordConfig()
 	p2pEarthquakeConfig := config.NewP2PEarthquake()
 	// Keep loading the existing OAuth configuration at startup.
@@ -59,11 +56,9 @@ func run() error {
 		racingWorkers.Wait()
 	}()
 	financeStore := infrastructure.NewRacingFinanceRepository(dbtx)
-	finance := usecase.NewRacingFinanceWithAdmissions(financeStore, racingConfig.Admissions)
+	finance := usecase.NewRacingFinance(financeStore)
 	ops := usecase.NewRacingOperations(financeStore, finance)
-	if racingConfig.Enabled {
-		startRacingFinance(ctx, &racingWorkers, ops, racingConfig)
-	}
+	startRacingFinance(ctx, &racingWorkers, ops, racingConfig)
 
 	// discordへの接続と初期化処理
 	dg, err := discordgo.New("Bot " + discordToken)
@@ -74,9 +69,6 @@ func run() error {
 		log.Printf("Logged in as: %v#%v", s.State.User.Username, s.State.User.Discriminator)
 	})
 	if err := dg.Open(); err != nil {
-		if !racingConfig.Enabled || !racingConfig.Automation {
-			return fmt.Errorf("open Discord session: %w", err)
-		}
 		for err != nil && ctx.Err() == nil {
 			log.Print("Discord gateway unavailable; racing finance worker remains active")
 			timer := time.NewTimer(15 * time.Second)
@@ -92,9 +84,7 @@ func run() error {
 		}
 	}
 	fmt.Println("Bot open connection.  Press CTRL-C to exit.")
-	if racingConfig.Enabled {
-		startRacingDiscord(ctx, &racingWorkers, dbtx, dg, racingConfig, ops, finance)
-	}
+	startRacingDiscord(ctx, &racingWorkers, dbtx, dg, guildIDList, racingConfig, financeStore, ops, finance)
 
 	notifier := infrastructure.NewEEWDiscordNotifier(dg, discordConfig.NotifyChannelID)
 	p2pEarthquakeInterfaces := interfaces.NewP2PEarthquakeInterfaces(*p2pEarthquakeConfig, ctx, usecase.NewEEW(notifier))

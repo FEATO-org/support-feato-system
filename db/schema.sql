@@ -77,6 +77,9 @@ CREATE TABLE racing_finance_races (
   week_start DATE NOT NULL,
   slot TINYINT NOT NULL CHECK (slot BETWEEN 1 AND 14),
   scheduled_us BIGINT NOT NULL,
+  opened_us BIGINT NOT NULL DEFAULT 0,
+  result_ready_us BIGINT NOT NULL DEFAULT 0,
+  pre_activation_skip BOOLEAN NOT NULL DEFAULT FALSE,
   actual_start_us BIGINT NOT NULL,
   settled_us BIGINT NOT NULL,
   state VARCHAR(20) NOT NULL CHECK (state IN ('BettingOpen','BettingClosed','Running','ResultConfirmed','Settled','Cancelled','Refunded')),
@@ -151,7 +154,40 @@ CREATE TABLE fgb_ranking_consents (
 CREATE TABLE racing_operations (
   id TINYINT PRIMARY KEY CHECK (id = 1),
   first_week DATE NOT NULL,
-  activated_us BIGINT NOT NULL
+  first_slot TINYINT NOT NULL DEFAULT 1 CHECK (first_slot BETWEEN 1 AND 14),
+  activated_us BIGINT NOT NULL,
+  activated_by VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+  suspended_us BIGINT NOT NULL DEFAULT 0,
+  loans_not_before_us BIGINT NOT NULL DEFAULT 0,
+  fault_reason VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+  faulted_us BIGINT NOT NULL DEFAULT 0
+) ENGINE=InnoDB;
+
+CREATE TABLE racing_management_lock (
+  id TINYINT PRIMARY KEY CHECK (id = 1)
+) ENGINE=InnoDB;
+
+CREATE TABLE racing_settings (
+  id TINYINT PRIMARY KEY CHECK (id = 1),
+  guild_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  channel_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  role_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  notifications BOOLEAN NOT NULL,
+  role_sync BOOLEAN NOT NULL,
+  revision BIGINT NOT NULL,
+  notification_since_us BIGINT NOT NULL DEFAULT 0,
+  updated_us BIGINT NOT NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE racing_management_audit (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  interaction_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin UNIQUE,
+  guild_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  actor_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  operation VARCHAR(24) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  before_state LONGTEXT NOT NULL CHECK (JSON_VALID(before_state)),
+  after_state LONGTEXT NOT NULL CHECK (JSON_VALID(after_state)),
+  created_us BIGINT NOT NULL
 ) ENGINE=InnoDB;
 
 CREATE TABLE racing_delivery_jobs (
@@ -171,4 +207,63 @@ CREATE TABLE racing_delivery_jobs (
   created_us BIGINT NOT NULL,
   updated_us BIGINT NOT NULL,
   KEY ix_racing_delivery_due (`status`, due_us, lease_until_us)
+) ENGINE=InnoDB;
+
+-- Short-lived, actor-bound Discord confirmations; interaction_id is claimed atomically.
+CREATE TABLE racing_discord_prompts (
+  id VARBINARY(100) NOT NULL PRIMARY KEY,
+  guild_id VARCHAR(32) NOT NULL,
+  channel_id VARCHAR(32) NOT NULL,
+  user_id VARCHAR(32) NOT NULL,
+  payload TEXT NOT NULL,
+  expires_us BIGINT NOT NULL,
+  interaction_id VARCHAR(32) NULL,
+  KEY racing_discord_prompts_expires (expires_us)
+);
+
+-- Administrative jobs retain the interaction as the idempotency key. A lease
+-- can be reclaimed because all supported job operations are idempotent.
+CREATE TABLE racing_admin_jobs (
+  interaction_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+  guild_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  actor_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  kind VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  subject VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+  seed BIGINT NOT NULL,
+  `status` VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  lease_token CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+  lease_until_us BIGINT NOT NULL DEFAULT 0,
+  result VARCHAR(512) NOT NULL DEFAULT '',
+  created_us BIGINT NOT NULL,
+  updated_us BIGINT NOT NULL,
+  KEY ix_racing_admin_job_due (`status`, lease_until_us)
+) ENGINE=InnoDB;
+
+CREATE TABLE racing_weekly_role_transitions (
+  event_key VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+  week_start DATE NOT NULL,
+  discord_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  before_desired BOOLEAN NOT NULL,
+  after_desired BOOLEAN NOT NULL,
+  before_weeks BIGINT NOT NULL,
+  after_weeks BIGINT NOT NULL,
+  kind VARCHAR(24) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  created_us BIGINT NOT NULL,
+  KEY ix_weekly_role_transitions_week (week_start, discord_id)
+) ENGINE=InnoDB;
+
+CREATE TABLE racing_admin_confirmations (
+  token VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+  guild_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  channel_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  actor_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  payload TEXT NOT NULL,
+  expires_us BIGINT NOT NULL,
+  interaction_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+  KEY ix_racing_admin_confirm_expiry (expires_us)
+) ENGINE=InnoDB;
+
+CREATE TABLE racing_weekly_delivery_pages (
+  job_key VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+  content TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL
 ) ENGINE=InnoDB;

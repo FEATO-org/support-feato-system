@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"flag"
 	"io"
@@ -33,13 +32,9 @@ func runTrialReport(ctx context.Context, flags *flag.FlagSet, args []string, get
 	if err != nil {
 		return errors.New("invalid JST date range")
 	}
-	dsn := getenv("RACING_DB_DSN")
-	if dsn == "" {
-		return errors.New("set RACING_DB_DSN for the authorized database")
-	}
-	db, err := sql.Open("mysql", dsn)
+	db, err := openRacingDB(getenv)
 	if err != nil {
-		return errors.New("invalid RACING_DB_DSN")
+		return err
 	}
 	defer db.Close()
 	report, err := usecase.NewRacingRead(infrastructure.NewRacingReadRepository(db)).TrialReport(ctx, period, *week == "last")
