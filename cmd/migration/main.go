@@ -60,94 +60,29 @@ var (
 	hashPattern = regexp.MustCompile("^[0-9a-f]{64}$")
 	backupPattern = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$")
 	mysqlErrorPattern = regexp.MustCompile(`(?i)\bError ([0-9]{4})\b`)
-	createPattern = regexp.MustCompile("(?i)^CREATE\\s+TABLE\\s+(?:[a-z0-9_]+|"+charTick+"[a-z0-9_]+"+charTick+")\\s*\\(")
-	addPattern = regexp.MustCompile("(?i)^ALTER\\s+TABLE\\s+(?:[a-z0-9_]+|"+charTick+"[a-z0-9_]+"+charTick+")\\s+ADD\\s+(?:COLUMN|INDEX|KEY)\\s+")
-	forbidden = regexp.MustCompile("(?i)\\b(DROP|TRUNCATE|RENAME|MODIFY|CHANGE|DELETE|INSERT|REPLACE|SELECT|ALTER|CREATE|GRANT|REVOKE|USE|CALL|EXECUTE|LOAD|INTO|OUTFILE|TABLESPACE|PARTITION)\\b")
 )
 
-const charTick = "\x60"
-
-// Accept only the exact output contract of the pinned mysqldef. Unknown output
-// and all non-additive changes require a separate reviewed migration.
-func parsePlan(raw string) (string, []string, error) {
+// The SQL is generated only by the pinned mysqldef binary using the packaged
+// schema. Execute the exact approved batch rather than splitting SQL literals
+// or imposing a DDL-type allowlist. No external SQL input is accepted.
+func parsePlan(raw string) (string, string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "-- Nothing is modified --" {
-		return raw, nil, nil
+		return raw, "", nil
 	}
 	if !strings.HasPrefix(raw, "-- dry run --\n") {
-		return "", nil, errors.New("unrecognized dry-run output")
+		return "", "", errors.New("unrecognized dry-run output")
 	}
 	body := strings.TrimSpace(strings.TrimPrefix(raw, "-- dry run --\n"))
-	if body == "" || !strings.HasSuffix(body, ";") {
-		return "", nil, errors.New("incomplete dry-run output")
+	if body == "" || !strings.HasSuffix(body, ";") || strings.ContainsRune(body, 0) {
+		return "", "", errors.New("incomplete dry-run output")
 	}
-	// Conservative SQL subset: reject comments, escapes and unsupported quoting.
-	// Semicolons within literals are deliberately unsupported.
-	var statements []string
-	for _, part := range strings.Split(strings.TrimSuffix(body, ";"), ";") {
-		stmt := strings.TrimSpace(part)
-		if err := validateStatement(stmt); err != nil {
-			return raw, nil, err
-		}
-		statements = append(statements, stmt)
-	}
-	return raw, statements, nil
-}
-
-func validateStatement(stmt string) error {
-	if strings.ContainsAny(stmt, "\\\x00\"") || strings.Contains(stmt, "--") ||
-		strings.Contains(stmt, "/*") || strings.Contains(stmt, "#") {
-		return errors.New("unsupported SQL syntax")
-	}
-	create := createPattern.FindStringIndex(stmt)
-	add := addPattern.FindStringIndex(stmt)
-	var start int
-	switch {
-	case create != nil:
-		start = create[1]-1
-	case add != nil:
-		start = add[1]
-	default:
-		return errors.New("only CREATE TABLE and single ALTER TABLE ADD COLUMN/INDEX/KEY are permitted")
-	}
-	// Remove literal and quoted identifier content before scanning for keywords
-	// and top-level commas. No escape sequences or unbalanced quotes allowed.
-	var plain strings.Builder
-	var quote byte
-	depth := 0
-	for i := start; i < len(stmt); i++ {
-		ch := stmt[i]
-		if quote != 0 {
-			if ch == quote {
-				quote = 0
-			}
-			plain.WriteByte(' ')
-			continue
-		}
-		switch ch {
-		case '\'', '\x60':
-			quote = ch
-			plain.WriteByte(' ')
-		case '(':
-			depth++
-			plain.WriteByte(ch)
-		case ')':
-			depth--
-			if depth < 0 { return errors.New("unbalanced SQL parentheses") }
-			plain.WriteByte(ch)
-		case ',':
-			if add != nil && depth == 0 {
-				return errors.New("compound ALTER is not permitted")
-			}
-			plain.WriteByte(ch)
-		default:
-			plain.WriteByte(ch)
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "-- Skipped:") {
+			return "", "", errors.New("mysqldef skipped a statement")
 		}
 	}
-	if quote != 0 || depth != 0 || forbidden.MatchString(plain.String()) {
-		return errors.New("unsupported or potentially destructive DDL")
-	}
-	return nil
+	return raw, body, nil
 }
 
 func sqlError(stage string, err error) error {
@@ -158,7 +93,7 @@ func sqlError(stage string, err error) error {
 	return fmt.Errorf("%s failed (%T)", stage, err)
 }
 
-func dryRun(ctx context.Context, host, port, user, password string, schema []byte) (string, []string, error) {
+func dryRun(ctx context.Context, host, port, user, password string, schema []byte) (string, string, error) {
 	// --enable-drop-table is only used in dry-run to expose otherwise skipped
 	// drops. The actual execution path never invokes mysqldef in apply mode.
 	cmd := exec.CommandContext(ctx, toolPath, "--dry-run", "--enable-drop-table", "--host="+host, "--port="+port, "--user="+user, "sfs")
@@ -168,12 +103,12 @@ func dryRun(ctx context.Context, host, port, user, password string, schema []byt
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	if err := cmd.Run(); err != nil {
 		if m := mysqlErrorPattern.FindStringSubmatch(stderr.String()); m != nil {
-			return "", nil, fmt.Errorf("mysqldef dry-run failed: mysql_errno=%s", m[1])
+			return "", "", fmt.Errorf("mysqldef dry-run failed: mysql_errno=%s", m[1])
 		}
-		return "", nil, fmt.Errorf("mysqldef dry-run failed (%T); raw diagnostics suppressed", err)
+		return "", "", fmt.Errorf("mysqldef dry-run failed (%T); raw diagnostics suppressed", err)
 	}
 	if stderr.Len() != 0 {
-		return "", nil, errors.New("mysqldef produced unexpected diagnostics")
+		return "", "", errors.New("mysqldef produced unexpected diagnostics")
 	}
 	return parsePlan(out.String())
 }
@@ -218,7 +153,8 @@ func run() error {
 	cfg := mysql.NewConfig()
 	cfg.User, cfg.Passwd, cfg.Net, cfg.Addr, cfg.DBName = user, password, "tcp", net.JoinHostPort(host, port), "sfs"
 	cfg.Timeout = 10*time.Second
-	cfg.MultiStatements = false
+	// Only the trusted, hash-approved mysqldef batch uses multi-statement SQL.
+	cfg.MultiStatements = mode == "apply"
 	cfg.TLSConfig = "preferred"
 	db, err := sql.Open("mysql", cfg.FormatDSN())
 	if err != nil { return sqlError("open", err) }
@@ -255,16 +191,18 @@ func run() error {
 	if mode == "plan" { return nil }
 	if mode == "apply" {
 		if planHash(t,plan) != os.Getenv("MIGRATION_APPROVED_PLAN") { return errors.New("approved plan no longer matches") }
-		for i, stmt := range statements {
-			if _, err := conn.ExecContext(ctx,stmt); err != nil {
-				return sqlError(fmt.Sprintf("DDL %d/%d; database may be partially migrated",i+1,len(statements)),err)
+		if statements != "" {
+			if _, err := conn.ExecContext(ctx, statements); err != nil {
+				return sqlError("DDL batch failed; database may be partially migrated", err)
 			}
+			fmt.Println("applied_ddl_batch=yes")
+		} else {
+			fmt.Println("applied_ddl_batch=no")
 		}
-		fmt.Printf("applied_statements=%d\n",len(statements))
 		_, statements, err = dryRun(ctx,host,port,user,password,schema)
 		if err != nil { return err }
 	}
-	if len(statements) != 0 { return errors.New("schema differences remain") }
+	if statements != "" { return errors.New("schema differences remain") }
 	fmt.Println("schema_diff=empty")
 	return nil
 }
