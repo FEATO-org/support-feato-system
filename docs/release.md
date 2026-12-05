@@ -59,6 +59,10 @@ Dry-run は予約、リモート ref、PR、GHCR 公開、GitHub Release を作�
 
 GitHub の Git ref 作成は同名 ref があると失敗する。GHCR のタグには、この運用で使える原子的な比較更新がないため、状態を読み直してから書き込み、書き込み後に照合する。リリース中に人や別 Workflow が同じバージョン・SHA・エイリアスを書き換えないようにする。複数タグの更新は個別に行われるため、通信障害時には一時的に Digest がそろわない場合がある。
 
+## マイグレーターイメージ
+
+対象SHAに Dockerfile.migration がある正式版では、同じGHCRパッケージに migration-YYYY-MM-DD.N と migration-sha-<40桁SHA> を公開する。Botの可変タグとは独立させる。PublishのJob Summaryのdigestを記録し、インフラ側では migration-YYYY-MM-DD.N@sha256:<migration-digest> を使用する。マイグレーターの両タグの一致確認をBotの公開処理より先に行う。途中失敗時は同じ版のResumeで不足タグを補い、既存タグの不一致は上書きせず停止する。Dry-runは公開しない。詳細は [マイグレーション設計](database-migration.md#11-正式ghcr公開の実装)。
+
 ## GitHub Release Notes
 
 GitHub の自動生成機能に、直前の公開済み正式 Release の Git タグを渡す。そのリリースは Git タグ、正式イメージ、SHA タグ、Release 本文が整合していることを確認する。Git タグだけが残った失敗や Draft／Prerelease は比較対象から除く。正式イメージを取得できる Release の公開を基準とするため、可変タグの反映遅れは復旧対象として個別に扱う。初回は既存の Git タグ `0.1.0` を比較元に使う。Git タグ・Release の履歴が空なら GitHub の初回用の自動生成に任せる。既存履歴があり、適切な基準タグを確認できない場合は停止する。
@@ -87,7 +91,7 @@ SHA／Digest 不一致、未知の可変タグ、API エラーは停止して確
 
 ## FEATO インフラでのデプロイと切り戻し
 
-本番DBマイグレーションの後続設計は [SFS 本番DBマイグレーション設計](database-migration.md) を参照する（初期実装あり、正式公開・本番連携は未実装）。
+本番DBマイグレーションの後続設計は [SFS 本番DBマイグレーション設計](database-migration.md) を参照する（初期実装・正式公開Workflowあり、本番連携未実装）。
 
 現行の `FEATO-org/it-infrastructure-server` は `deploys/app/compose.yml` の `sfs-discord-server` で `ghcr.io/feato-org/support-feato-system:main` を参照している。初回正式公開を確認した後、インフラ側の後続 PR で GitHub Release 記載の参照を使用する。
 
