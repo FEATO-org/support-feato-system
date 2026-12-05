@@ -1,6 +1,6 @@
 # SFS 本番DBマイグレーション設計（提案）
 
-状態: 設計レビュー待ち。実装・本番適用はこのPRの対象外。
+状態: マイグレーター初期実装・設計レビュー待ち。ローカル実DB検証、正式GHCR公開との統合、インフラ側の本番実行経路、本番適用は未完了。
 
 ## 1. 背景と目的
 
@@ -39,7 +39,7 @@ DB名sfs、ホストsystem_mariadb、ポート3306は現行構成に合わせる
 
 BotのDBユーザーに追加のDDL権限を常設しない。マイグレーション専用ユーザーとSwarm Secretを推奨し、必要なDDL・メタデータ参照権限を隔離DBで特定して対象sfsに限定する。初回DB作成やGRANTはDB管理者の別作業とする。既存mariadb_app_passwordを利用する暫定手順は実際の権限とリスクを確認した場合に限る。root Secretを通常ジョブへ渡さない。ジョブはSecretファイルを読み、採用ツールで確認済みの安全な認証経路（例: プロセス内のMYSQL_PWD）を使う。秘密を引数、サービス環境設定、ログ、Git、Artifacts、シェルトレースに出さない。Bot側の既存環境変数方式は本設計では変更しない。
 
-## 5. 実行契約（将来実装）
+## 5. 実行契約
 
 | モード | 動作 |
 | --- | --- |
@@ -48,7 +48,7 @@ BotのDBユーザーに追加のDDL権限を常設しない。マイグレーシ
 | apply | 承認済みplan、対象版、対象DB、バックアップ記録を照合し、再計画が一致した場合だけ実行 |
 | verify | 実スキーマの差分が空であること、必要な制約・データ整合・代表クエリを確認。DDLなし |
 
-モード名称は設計上の契約であり、現時点の実行可能コマンドではない。実装では不明なモード、未設定値、接続先不一致、ツール非対応、plan不一致、失敗終了をfail-closedにする。エラー時は段階、MySQLエラー番号（取得可能な場合）、終了コードを記録し、秘密を含むDSNや生エラーの無条件出力は避ける。
+初期実装は下記のローカル手順で実行できる構成とした。preflightは接続・DB・MariaDBエンジンを確認するが、DDL権限の完全性は保証しない。verifyはスキーマ差分ゼロの確認までを実装し、金融データ等の業務整合性検証は別途必要。applyは事前承認したSQLのみを、接続を維持したDBロックの下で実行する。非協調のDDLやBotの書き込みはロックで防げないため、保守停止は必須。バックアップIDと書き込み停止の入力は運用者の申告であり、実際の取得・停止はインフラ側が確認する。
 
 ## 6. 本番配備順序
 
@@ -83,11 +83,101 @@ SFS側CI（隔離DB、テスト用認証情報のみ）:
 
 ## 9. 後続作業
 
-1. SFS側: 採用mysqldef版/CLI仕様の検証、専用マイグレーターとテスト、正式リリースへの成果物追加、運用手順更新。
+1. SFS側: 初期マイグレーターのローカル実DB検証、採用mysqldef版の互換性確定、正式リリースへの成果物追加、業務整合性検証の追加。
 2. インフラ側: 単発Swarmジョブと専用Secret、DB権限、バックアップと保守停止、固定digestによるデプロイゲート。
 3. 両リポジトリの隔離環境検証後、管理者の承認で初回適用。
 
 DBの現存状態、利用者権限、現行Engine版、採用ツール版、旧版スキーマの取得可能性、許容保守時間は未確定。実際の障害復旧はDB接続とスキーマ状態の診断を先行する。
+
+
+## 10. 初期実装とローカル検証
+
+実装ファイルは `cmd/migration/main.go`、`cmd/migration/main_test.go`、`Dockerfile.migration`。BotのDockerfile、DB接続、既存Makefileは変更しない。CIではGoテストおよび専用イメージの非公開ビルドを実施する設定を追加した。正式リリースWorkflowはまだ変更していない。
+
+mysqldef v0.17.11のタグ付きソースで `MYSQL_PWD`、`--dry-run`、`--enable-drop-table`、`-P` と出力形式を確認した。ビルド時にGo moduleのバージョンを固定しsumdbを使用する。起動時もバイナリのGo build metadataを照合する。既存版を初期検証の基準とするが、MariaDB実機互換性は未確認。
+
+実行するDDLはmysqldefのdry-runで生成し、対象DB・接続先・サーバー識別情報・認証アカウント・対象ソースSHA・スキーマSHA-256・ツール版と合わせたSHA-256で承認する。DROP候補を見落とさないためdry-runでだけ `--enable-drop-table` を指定し、mysqldefの直接applyは呼ばない。初期実装ではCREATE TABLEと単一のALTER TABLE ADD COLUMN/INDEX/KEYのみを許す保守的な構文制限を採用する。完全なSQLパーサではなく、複雑なDDL、型変更、制約変更、コメント、複合ALTERなどは拒否する。許可された追加DDLにもロック、既存値、既定値等のレビューが必要である。接続先は単一MariaDBサーバーに固定すること（複数バックエンドや接続先の切替には未対応）。
+
+### 設定
+
+| 環境変数 | 用途 |
+| --- | --- |
+| MIGRATION_DB_HOST | DBホスト名（必須、ポートを含めない） |
+| MIGRATION_DB_PORT | ポート（既定3306） |
+| MIGRATION_DB_USER | DBユーザー（必須） |
+| MIGRATION_DB_PASSWORD_FILE | パスワードファイル（必須、nonrootから読めること） |
+| MIGRATION_APPROVED_PLAN | plan出力のplan_sha256（apply必須） |
+| MIGRATION_EXPECTED_REVISION | 承認対象の40桁SHA（apply必須） |
+| MIGRATION_BACKUP_ID | バックアップ運用記録ID（apply必須） |
+| MIGRATION_WRITERS_STOPPED | yes（apply必須、書き込み停止の明示確認） |
+
+DB名は既存SFSと同じsfsに固定。接続のTLS設定は現行の内部ネットワーク利用を想定しpreferredであり、TLS必須化は別途検討する。
+
+### ローカルの空DBで検証
+
+以下は本番ではなく使い捨てのローカルDB用。パスワードもテスト専用。事前にPRブランチをcheckoutする。
+
+```bash
+go test ./cmd/migration
+
+revision=$(git rev-parse HEAD)
+git archive "$revision" | docker build -f Dockerfile.migration \
+  --build-arg GO_VERSION="$(git show "$revision":.go-version)" \
+  --build-arg SOURCE_REVISION="$revision" \
+  -t sfs-migration:local -
+
+docker network create sfs-migration-test
+docker run -d --name sfs-migration-db --network sfs-migration-test \
+  -e MARIADB_ROOT_PASSWORD=local-test-root \
+  -e MARIADB_DATABASE=sfs -e MARIADB_USER=app \
+  -e MARIADB_PASSWORD=local-test-password mariadb:13.0.2
+# DBの初期化完了を確認してから進む。
+docker logs sfs-migration-db
+
+secret_dir=$(mktemp -d)
+printf '%s' local-test-password > "$secret_dir/password"
+chmod 0444 "$secret_dir/password"
+
+migration() {
+  docker run --rm --network sfs-migration-test \
+    -e MIGRATION_DB_HOST=sfs-migration-db \
+    -e MIGRATION_DB_USER=app \
+    -e MIGRATION_DB_PASSWORD_FILE=/run/secrets/db_password \
+    --mount "type=bind,src=$secret_dir/password,dst=/run/secrets/db_password,readonly" \
+    "$@"
+}
+
+migration sfs-migration:local preflight
+migration sfs-migration:local plan
+```
+
+出力SQLが期待する追加DDLだけであることと、plan_sha256を確認する。空の使い捨てDBに限り、バックアップ記録IDをlocal-emptyとする。実DBでは取得済みかつ復元検証済みのバックアップを使用する。
+
+```bash
+# plan出力の64桁ハッシュを設定
+approved='<plan_sha256>'
+migration \
+  -e MIGRATION_APPROVED_PLAN="$approved" \
+  -e MIGRATION_EXPECTED_REVISION="$revision" \
+  -e MIGRATION_BACKUP_ID=local-empty \
+  -e MIGRATION_WRITERS_STOPPED=yes \
+  sfs-migration:local apply
+migration sfs-migration:local verify
+migration sfs-migration:local plan
+```
+
+期待値: applyが成功し、verifyと再planの差分が空になる。続けて旧スキーマと代表データからの更新、誤パスワード、間違った承認ハッシュ、破壊的差分、同時実行を隔離環境で確認する。旧スキーマは実際の旧正式タグから取得する。v0.17.11で現行スキーマのCHECK制約やMariaDB固有の出力を正しく扱えるかを重点確認し、問題がある場合はツール版の更新と出力契約のテストを先行する。
+
+テスト環境の削除は対象が上記の使い捨て環境であることを確認してから行う。
+
+```bash
+docker rm -f -v sfs-migration-db
+docker network rm sfs-migration-test
+rm -f "$secret_dir/password"
+rmdir "$secret_dir"
+```
+
+今回の初期実装は正式公開や本番デプロイを自動化しない。正式なイメージ配布・復元手順・インフラ側のゲート・業務データの整合性検証が未完成であるため、ローカル確認前に本番へ適用しない。
 
 ## 参照
 
