@@ -171,6 +171,22 @@ def validate_merge(pr, record, current):
     return sha
 
 
+def verify_cancelled_merge(pr, record, current, state):
+    # An explicit cancellation marker may retire a squash/rebase merge only.
+    # Never turn a valid release or an unverifiable API response into a cancellation.
+    verify_pr(pr, record, merged=True)
+    verify_reservation_proof(record)
+    sha = require_sha(pr.get("merge_commit_sha"))
+    if (pr.get("state") != "closed"
+            or {record["version"], f"sha-{sha}", f"sha-{record['head']}"} & state.names):
+        raise ReleaseError("Cannot cancel a merged reservation with formal artifacts or an open PR.")
+    result = commit(sha)
+    parents = result["parents"]
+    if (len(parents) != 1 or not is_ancestor(record["base"], sha)
+            or not is_ancestor(sha, current)):
+        raise ReleaseError("Only a confirmed single-parent release merge on main may be cancelled.")
+
+
 def app_auth():
     slug = os.environ.get("APP_SLUG", "")
     if slug != APP_SLUG:
@@ -229,8 +245,11 @@ def prepare():
                 raise ReleaseError(f"Release {version} has incomplete aliases. Resume it first.")
         marked = cancelled(version, record, cancellations)
         abandoned = marked or (pr and pr.get("state") == "closed" and not pr.get("merged_at"))
-        if marked and (version in state.names or (pr and pr.get("merged_at"))):
-            raise ReleaseError(f"Cancelled reservation {version} has a merged PR or formal artifact.")
+        if marked:
+            if version in state.names:
+                raise ReleaseError(f"Cancelled reservation {version} has a formal artifact.")
+            if pr and pr.get("merged_at"):
+                verify_cancelled_merge(pr, record, current, state)
         if not completed and not abandoned and version != recovery:
             raise ReleaseError(f"Release {version} is unfinished. Recover it before preparing another.")
         if record["head"] == head and version != recovery:
