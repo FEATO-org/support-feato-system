@@ -59,6 +59,7 @@ var (
 	userPattern = regexp.MustCompile("^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$")
 	hashPattern = regexp.MustCompile("^[0-9a-f]{64}$")
 	backupPattern = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$")
+	mysqlErrorPattern = regexp.MustCompile(`(?i)\bError ([0-9]{4})\b`)
 	createPattern = regexp.MustCompile("(?i)^CREATE\\s+TABLE\\s+(?:[a-z0-9_]+|"+charTick+"[a-z0-9_]+"+charTick+")\\s*\\(")
 	addPattern = regexp.MustCompile("(?i)^ALTER\\s+TABLE\\s+(?:[a-z0-9_]+|"+charTick+"[a-z0-9_]+"+charTick+")\\s+ADD\\s+(?:COLUMN|INDEX|KEY)\\s+")
 	forbidden = regexp.MustCompile("(?i)\\b(DROP|TRUNCATE|RENAME|MODIFY|CHANGE|DELETE|INSERT|REPLACE|SELECT|ALTER|CREATE|GRANT|REVOKE|USE|CALL|EXECUTE|LOAD|INTO|OUTFILE|TABLESPACE|PARTITION)\\b")
@@ -161,11 +162,14 @@ func dryRun(ctx context.Context, host, port, user, password string, schema []byt
 	// --enable-drop-table is only used in dry-run to expose otherwise skipped
 	// drops. The actual execution path never invokes mysqldef in apply mode.
 	cmd := exec.CommandContext(ctx, toolPath, "--dry-run", "--enable-drop-table", "--host="+host, "--port="+port, "--user="+user, "sfs")
-	cmd.Env = append([]string{"PATH=/usr/bin:/bin", "MYSQL_PWD="+password}, "HOME=/nonexistent")
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "MYSQL_PWD="+password, "HOME=/nonexistent"}
 	cmd.Stdin = bytes.NewReader(schema)
 	var out, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	if err := cmd.Run(); err != nil {
+		if m := mysqlErrorPattern.FindStringSubmatch(stderr.String()); m != nil {
+			return "", nil, fmt.Errorf("mysqldef dry-run failed: mysql_errno=%s", m[1])
+		}
 		return "", nil, fmt.Errorf("mysqldef dry-run failed (%T); raw diagnostics suppressed", err)
 	}
 	if stderr.Len() != 0 {
