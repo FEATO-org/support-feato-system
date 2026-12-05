@@ -55,7 +55,7 @@ func planHash(t target, plan string) string {
 
 var (
 	revisionPattern = regexp.MustCompile("^[0-9a-f]{40}$")
-	hostPattern = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9.-]*$")
+	hostPattern = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
 	userPattern = regexp.MustCompile("^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$")
 	hashPattern = regexp.MustCompile("^[0-9a-f]{64}$")
 	backupPattern = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$")
