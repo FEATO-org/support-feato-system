@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"log"
 	"os"
@@ -34,13 +35,12 @@ func run() error {
 		return err
 	}
 	defer dbtx.Close()
+	checkDatabase(ctx, dbtx)
 	discordToken := os.Getenv("DISCORD_TOKEN")
 	guildIDList := strings.Split(os.Getenv("GUILD_IDS"), ",")
 	racingConfig := config.DefaultRacingOperationsConfig()
 	discordConfig := config.NewDiscordConfig()
 	p2pEarthquakeConfig := config.NewP2PEarthquake()
-	// Keep loading the existing OAuth configuration at startup.
-	_ = config.NewOauth2()
 
 	dice := usecase.NewDice()
 	character := usecase.NewCharacter(infrastructure.NewCharacterGenerator())
@@ -112,4 +112,18 @@ func run() error {
 	dg.Close()
 	fmt.Println("Bot is shutdown.")
 	return nil
+}
+
+// checkDatabase reports a bounded startup probe without preventing the bot from
+// starting during a transient database outage. Racing workers retain their retries.
+func checkDatabase(ctx context.Context, db *sql.DB) {
+	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := db.PingContext(probe); err != nil {
+		if ctx.Err() == nil {
+			log.Printf("database job=startup_ping %s", racingFailureFields(err))
+		}
+		return
+	}
+	log.Print("database job=startup_ping status=ok")
 }
