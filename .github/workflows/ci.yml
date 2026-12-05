@@ -30,7 +30,7 @@ jobs:
           go mod verify
           go test -mod=readonly ./...
           go vet -mod=readonly ./...
-          make build
+          make build.ci
       - name: Test release logic
         env:
           PYTHONDONTWRITEBYTECODE: '1'
