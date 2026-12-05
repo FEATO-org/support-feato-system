@@ -6,7 +6,7 @@ COPY go.mod go.sum ./
 RUN go mod vendor && go mod verify
 COPY . .
 # ./binの下にserverバイナリが吐かれる
-RUN make clean build
+RUN make clean build.ci
 
 # 開発用コンテナとしてairでhot reloadさせる
 FROM golang:${GO_VERSION} as develop
