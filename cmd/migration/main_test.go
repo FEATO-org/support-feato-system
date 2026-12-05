@@ -38,3 +38,12 @@ func TestPlanHashBindsTarget(t *testing.T) {
 	if h == planHash(b,"CREATE TABLE a (id INT);") { t.Fatal("schema not bound") }
 	if h == planHash(a,"CREATE TABLE b (id INT);") { t.Fatal("SQL not bound") }
 }
+
+func TestSwarmDatabaseHostname(t *testing.T) {
+	if !hostPattern.MatchString("system_mariadb") {
+		t.Fatal("Swarm service hostname rejected")
+	}
+	if hostPattern.MatchString("db:3306") {
+		t.Fatal("port must be specified separately")
+	}
+}
