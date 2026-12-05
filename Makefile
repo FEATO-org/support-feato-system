@@ -1,6 +1,6 @@
 schema = db/schema.sql
 
-build:
+build: model.build
 	CGO_ENABLED=0 go build -ldflags="-s -w" -mod=readonly -trimpath -o bin/server ./cmd/server
 
 start:
