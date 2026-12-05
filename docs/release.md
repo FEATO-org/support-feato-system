@@ -87,6 +87,8 @@ SHA／Digest 不一致、未知の可変タグ、API エラーは停止して確
 
 ## FEATO インフラでのデプロイと切り戻し
 
+本番DBマイグレーションの後続設計は [SFS 本番DBマイグレーション設計](database-migration.md) を参照する（提案段階・未実装）。
+
 現行の `FEATO-org/it-infrastructure-server` は `deploys/app/compose.yml` の `sfs-discord-server` で `ghcr.io/feato-org/support-feato-system:main` を参照している。初回正式公開を確認した後、インフラ側の後続 PR で GitHub Release 記載の参照を使用する。
 
 ```yaml
