@@ -3,6 +3,7 @@ import os
 import re
 import sys
 import tarfile
+import time
 from dataclasses import dataclass
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
@@ -266,16 +267,26 @@ def check_legacy_workflow():
                     raise ReleaseError("A legacy upload.yml run is still pending or running.")
 
 
-def update_aliases(registry, version, manifest, dispatch_sha):
-    for alias in ("latest", "main"):
+def promotion_state(registry, version):
+    # The releases list may lag a successful create response. Retry only absence,
+    # not API errors, inconsistent metadata or the presence of a newer release.
+    for delay in (0, 2, 4, 8, 16):
+        if delay:
+            report(f"- Waiting {delay}s for GitHub Release `{version}` to appear in the release list.")
+            time.sleep(delay)
         state = State.load(registry)
         published = state.published()
-        if not published:
-            raise ReleaseError("The current GitHub Release disappeared during promotion.")
-        newest = published[-1]
+        if version in state.releases and version not in published:
+            raise ReleaseError(f"GitHub Release {version} is not a published formal release.")
+        if published and version_key(published[-1]) >= version_key(version):
+            return state, published[-1]
+    raise ReleaseError(f"GitHub Release {version} is still missing from the release list during promotion. Inspect and resume.")
+
+
+def update_aliases(registry, version, manifest, dispatch_sha):
+    for alias in ("latest", "main"):
+        state, newest = promotion_state(registry, version)
         if newest != version:
-            if version_key(newest) < version_key(version):
-                raise ReleaseError("The current GitHub Release disappeared during promotion.")
             newest_sha, newest_manifest, _ = inspect(registry, state, newest, dispatch_sha)
             if registry.manifest(f"sha-{newest_sha}") != newest_manifest:
                 raise ReleaseError(f"Newer release {newest} has an inconsistent SHA tag.")

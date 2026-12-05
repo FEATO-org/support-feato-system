@@ -1,0 +1,23 @@
+ARG GO_VERSION=1.27.4
+FROM golang:${GO_VERSION} AS build
+WORKDIR /src
+ENV CGO_ENABLED=0 GOSUMDB=sum.golang.org GOBIN=/out
+COPY go.mod go.sum ./
+RUN go mod download && go mod verify
+COPY cmd/migration ./cmd/migration
+RUN go build -mod=readonly -trimpath -o /out/migration ./cmd/migration \
+    && go install github.com/sqldef/sqldef/cmd/mysqldef@v0.17.11
+ARG SOURCE_REVISION
+RUN test "${#SOURCE_REVISION}" -eq 40 \
+    && case "$SOURCE_REVISION" in *[!0-9a-f]*) exit 1;; esac \
+    && printf '%s\n' "$SOURCE_REVISION" > /out/revision
+
+FROM gcr.io/distroless/static-debian11
+ARG SOURCE_REVISION
+LABEL org.opencontainers.image.source="https://github.com/FEATO-org/support-feato-system" \
+      org.opencontainers.image.revision="$SOURCE_REVISION"
+COPY --from=build /out/migration /out/mysqldef /out/revision /opt/migration/
+COPY db/schema.sql /opt/migration/schema.sql
+USER nonroot
+ENTRYPOINT ["/opt/migration/migration"]
+CMD ["preflight"]
