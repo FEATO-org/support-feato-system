@@ -15,11 +15,11 @@ ENV GUILD_IDS=""
 
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends \
-  git default-mysql-client \
+  git default-mysql-client direnv \
   && apt-get clean \
   && rm -rf /var/lib/apt/lists/* \
-  && go install github.com/cosmtrek/air@v1.51.0 \
-  && go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.26.0
+  && go install github.com/air-verse/air@v1.67.4 \
+  && go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
 
 WORKDIR /opt/app
 COPY go.mod go.sum ./
