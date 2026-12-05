@@ -77,8 +77,15 @@ func racingSex(sex string) string {
 }
 
 func racingCardTitle(c usecase.PublicRacingCard) string {
+	if strings.TrimSpace(c.Name) == "" {
+		c.Name = c.Course + " " + c.ID
+	}
+	state := racingState(c.State)
+	if c.PreActivationSkip {
+		state = "開始前のため未開催"
+	}
 	return fmt.Sprintf("**%s**  `%s`\n%s｜DIV.%d %s｜%s %dm｜%s｜%d頭｜%s",
-		c.Name, c.ID, racingTime(c.Scheduled), c.Division, c.Grade, c.Course, c.Distance, racingGoing(c.Going), len(c.Entries), racingState(c.State))
+		c.Name, c.ID, racingTime(c.Scheduled), c.Division, c.Grade, c.Course, c.Distance, racingGoing(c.Going), len(c.Entries), state)
 }
 func racingCard(c usecase.PublicRacingCard) string {
 	lines := []string{racingCardTitle(c)}
@@ -176,6 +183,8 @@ func racingProfileText(p usecase.RacingProfile, trainer bool) string {
 	return b.String()
 }
 
+var racingTicketStatuses = map[string]string{"open": "拘束中", "lost": "失券", "won": "的中", "cancelled": "取消", "replaced": "改券前", "refunded": "中止返還"}
+
 func (s *RacingDiscord) renderPrivatePage(ctx context.Context, action string, actor racingActor, before int64) (string, []discordgo.MessageComponent, error) {
 	var b strings.Builder
 	var next int64
@@ -189,10 +198,9 @@ func (s *RacingDiscord) renderPrivatePage(ctx context.Context, action string, ac
 		if len(p.Rows) == 0 {
 			b.WriteString("馬券はありません。")
 		}
-		ticketState := map[string]string{"open": "拘束中", "lost": "失券", "won": "的中", "cancelled": "取消", "replaced": "改券前", "refunded": "中止返還"}
 		for _, t := range p.Rows {
 			fmt.Fprintf(&b, "券%d｜%s｜%s｜%d F$・%s倍｜%s｜払戻・返還 %d F$\n",
-				t.ID, t.RaceID, t.Horse, t.Stake, racingOdds(t.OddsTenths), ticketState[t.Status], t.Payout)
+				t.ID, t.RaceID, t.Horse, t.Stake, racingOdds(t.OddsTenths), racingTicketStatuses[t.Status], t.Payout)
 		}
 		next = p.Next
 	case "history":
@@ -234,16 +242,32 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 		c, err := s.reader.Next(ctx)
 		return racingCard(c), nil, err
 	case "race/schedule":
-		rows, err := s.reader.Schedule(ctx)
+		week := call.text("week")
+		var rows []usecase.PublicRacingCard
+		var err error
+		if week == "" {
+			rows, err = s.reader.Schedule(ctx)
+		} else if reader, ok := s.reader.(interface {
+			ScheduleFor(context.Context, string) ([]usecase.PublicRacingCard, error)
+		}); ok {
+			rows, err = reader.ScheduleFor(ctx, week)
+		} else {
+			err = usecase.ErrFinanceState
+		}
 		if err != nil {
 			return "", nil, err
 		}
 		items, heading := racingPages(rows, call.integer("page"))
-		lines := []string{"**今週の番組** " + heading}
+		title := "今週の番組"
+		if week != "" {
+			title = week + " 週の番組"
+		}
+		lines := []string{"**" + title + "** " + heading}
 		for _, c := range items {
 			lines = append(lines, racingCardTitle(c))
 		}
-		return strings.Join(lines, "\n"), nil, nil
+		buttons, err := s.racingPageButtons(actor, "schedule", week, call.integer("page"), len(rows))
+		return strings.Join(lines, "\n"), buttons, err
 	case "race/result":
 		c, err := s.reader.Card(ctx, call.text("race-id"))
 		return racingResult(c), nil, err
@@ -265,7 +289,8 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 		for _, r := range items {
 			lines = append(lines, fmt.Sprintf("%d位　%s｜%d/%d勝（%.2f%%）", r.Rank, r.Name, r.Wins, r.Starts, 100*float64(r.Wins)/float64(r.Starts)))
 		}
-		return strings.Join(lines, "\n"), nil, nil
+		buttons, err := s.racingPageButtons(actor, "race-ranking", kind, call.integer("page"), len(ranks))
+		return strings.Join(lines, "\n"), buttons, err
 	case "race/bet":
 		action := call.text("action")
 		preview, err := s.reader.BetPreview(ctx, actor.User, action, call.integer("number"), int64(call.integer("stake")))
@@ -277,13 +302,13 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 		if action == "cancel" {
 			message += fmt.Sprintf("\n取消で拘束済みの%d F$が返還されます。", preview.Stake)
 		}
-		buttons, err := s.prompt(s.now(), racingPrompt{actor: actor, action: action, race: preview.Card.ID, horse: preview.Entry.HorseID, amount: preview.Stake, ticket: preview.TicketID}, "確認して実行")
+		buttons, err := s.prompt(s.now(), racingPrompt{actor: actor, action: action, race: preview.Card.ID, horse: preview.Entry.HorseID, odds: preview.Entry.OddsTenths, amount: preview.Stake, ticket: preview.TicketID}, "確認して実行")
 		return message, buttons, err
 	case "race/tickets", "fgb/history":
 		return s.renderPrivatePage(ctx, call.name, actor, 0)
 	case "fgb/join":
 		buttons, err := s.prompt(s.now(), racingPrompt{actor: actor, action: "join"}, "同意して参加")
-		return "**FGB試験運用・参加同意 v" + usecase.FGBConsentVersion + "**\nF$は購入・換金・譲渡できないゲーム内通貨です。初回のみ1000 F$。活動中は毎日00:00 JSTに保有100 F$まで自動融資され、日曜最終競走後に利用可能残高から返済します。債務は繰り越します。週次返済後も債務がある場合、権限のない負け犬ロールが付きます。離脱後も債務・記録が残り、既発券は精算されます。馬券・残高・債務は本人へ表示します。公開ランキングは別途の明示同意が必要です。", buttons, err
+		return "**FGB試験運用・参加同意 v" + usecase.FGBConsentVersion + "**\nF$は購入・換金・譲渡できないゲーム内通貨です。初回のみ1000 F$。活動中は毎日00:00 JSTに保有100 F$まで自動融資され、日曜最終競走後に利用可能残高から返済します。債務は繰り越します。週次返済後も債務がある場合、権限のない負け犬ロールが付きます。離脱後も債務・記録が残り、既発券は精算されます。負け犬の名前・状態・連続週数は週間報告に公開されます。馬券・残高・債務は本人へ表示します。公開ランキングは別途の明示同意が必要です。", buttons, err
 	case "fgb/leave":
 		buttons, err := s.prompt(s.now(), racingPrompt{actor: actor, action: "leave"}, "離脱する")
 		return "離脱すると日次・週次の対象から外れます。既発券は精算され、残高・債務・過去の記録は残ります。負け犬ロールの希望状態は解除されます。", buttons, err
@@ -293,6 +318,10 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 			return "", nil, err
 		}
 		b, r := a.Balance, a.Role
+		consentNotice := ""
+		if a.Joined && a.ConsentVersion != usecase.FGBConsentVersion {
+			consentNotice = "\n週間報告の公開項目が変わりました。/fgb join で内容を確認し、同意を更新できます。"
+		}
 		status := "参加中"
 		if !a.Joined {
 			status = "離脱中"
@@ -300,7 +329,7 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 			status = "休眠"
 		}
 		return fmt.Sprintf("**FGB口座｜%s**\n利用可能 %d F$｜拘束 %d F$｜債務 %d F$｜純資産 %d F$\n負け犬　連続 %d週・最長 %d週・累計 %d週・付与 %d回・脱却 %d回",
-			status, b.Available, b.Held, b.Debt, b.NetWorth(), r.Consecutive, r.Maximum, r.Total, r.Granted, r.Escaped), nil, nil
+			status, b.Available, b.Held, b.Debt, b.NetWorth(), r.Consecutive, r.Maximum, r.Total, r.Granted, r.Escaped) + consentNotice, nil, nil
 	case "fgb/ranking":
 		action, alias := call.text("action"), call.text("alias")
 		if action == "opt-in" || action == "opt-out" {
@@ -337,7 +366,8 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 			}
 			lines = append(lines, fmt.Sprintf("%d位　%s｜%s", r.Rank, r.Name, value))
 		}
-		return strings.Join(lines, "\n"), nil, nil
+		buttons, err := s.racingPageButtons(actor, "fgb-ranking", action, call.integer("page"), len(ranks))
+		return strings.Join(lines, "\n"), buttons, err
 	case "fgb/report":
 		scope := call.text("scope")
 		if scope != "public" && scope != "self" {

@@ -2,12 +2,10 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"strings"
 	"time"
 
 	"github.com/FEATO-org/support-feato-system/config"
@@ -18,16 +16,21 @@ import (
 
 func runOperations(ctx context.Context, args []string, getenv func(string) string, out, diagnostic io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: racing operations status|activate|reconcile|retry-delivery [flags]")
+		return errors.New("usage: racing operations status|preview|activate|reconcile|retry-delivery [flags]")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(diagnostic)
-	var week, job, message *string
+	var week, job, message, guild, actor, request *string
+	var slot *int
 	var apply, admissions, confirmedAbsent *bool
 	switch args[0] {
-	case "status":
+	case "status", "preview":
 	case "activate":
 		week = flags.String("week", "", "initial JST Monday YYYY-MM-DD (immutable after activation)")
+		slot = flags.Int("slot", 0, "confirmed initial slot from preview")
+		guild = flags.String("guild", "", "installed guild ID")
+		actor = flags.String("actor", "", "administrator Discord ID")
+		request = flags.String("request", "", "unique maintenance interaction ID")
 		apply = flags.Bool("apply", false, "authorize management boundary creation")
 	case "reconcile":
 		apply = flags.Bool("apply", false, "authorize financial and race state changes")
@@ -38,7 +41,7 @@ func runOperations(ctx context.Context, args []string, getenv func(string) strin
 		message = flags.String("message", "", "manually verified Discord message ID for an uncertain send")
 		confirmedAbsent = flags.Bool("confirmed-absent", false, "authorize resend after confirming the message is absent")
 	case "-h", "--help":
-		fmt.Fprintln(out, "usage: racing operations status|activate|reconcile|retry-delivery [flags]")
+		fmt.Fprintln(out, "usage: racing operations status|preview|activate|reconcile|retry-delivery [flags]")
 		return nil
 	default:
 		return errors.New("unknown racing operations command")
@@ -46,16 +49,12 @@ func runOperations(ctx context.Context, args []string, getenv func(string) strin
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
-	if flags.NArg() != 0 || apply != nil && !*apply || week != nil && *week == "" || job != nil && (*job == "" || *message != "" && *confirmedAbsent) {
+	if flags.NArg() != 0 || apply != nil && !*apply || week != nil && (*week == "" || *slot < 1 || *slot > 14 || *guild == "" || *actor == "" || *request == "") || job != nil && (*job == "" || *message != "" && *confirmedAbsent) {
 		return errors.New("supply required flags and explicit -apply for state changes")
 	}
-	dsn := getenv("RACING_DB_DSN")
-	if dsn == "" {
-		return errors.New("set RACING_DB_DSN for the authorized database")
-	}
-	db, err := sql.Open("mysql", dsn)
+	db, err := openRacingDB(getenv)
 	if err != nil {
-		return errors.New("invalid RACING_DB_DSN")
+		return err
 	}
 	defer db.Close()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -64,10 +63,23 @@ func runOperations(ctx context.Context, args []string, getenv func(string) strin
 	ops := usecase.NewRacingOperations(store, usecase.NewRacingFinance(store))
 	delivery := infrastructure.NewRacingDeliveryRepository(db)
 	switch args[0] {
+	case "preview":
+		preview, err := store.PreviewRacingActivation(ctx)
+		if err != nil {
+			return err
+		}
+		return writeJSON(out, preview)
 	case "retry-delivery":
 		return delivery.Retry(ctx, *job, *message, *confirmedAbsent)
 	case "activate":
-		if err := ops.Activate(ctx, *week); err != nil {
+		preview, err := store.PreviewRacingActivation(ctx)
+		if err != nil {
+			return err
+		}
+		if preview.Week != *week || preview.Slot != *slot {
+			return errors.New("activation preview changed; preview and confirm again")
+		}
+		if err := store.ConfirmRacingActivation(ctx, preview, usecase.RacingAdminActor{GuildID: *guild, UserID: *actor, InteractionID: *request}); err != nil {
 			return err
 		}
 	case "reconcile":
@@ -85,14 +97,13 @@ func runOperations(ctx context.Context, args []string, getenv func(string) strin
 	if err != nil {
 		return errors.New("racing delivery schema or database unavailable")
 	}
-	runtime, configErr := config.ReadRacingOperationsConfig(strings.Split(getenv("GUILD_IDS"), ","), getenv)
+	runtime := config.DefaultRacingOperationsConfig()
 	report := struct {
 		usecase.RacingOperationsStatus
 		CurrentWeek                       string
 		CurrentItemDelay, ClockDifference string
 		Versions                          map[string]string
 		Runtime                           config.RacingOperationsConfig
-		RuntimeConfigError                string
 		Delivery                          infrastructure.RacingDeliveryDiagnostic
 	}{RacingOperationsStatus: status, Delivery: deliveryStatus, Runtime: runtime,
 		Versions: map[string]string{"master_default": racing.DefaultMasterVersion, "schedule_default": racing.SlotScheduleVersion,
@@ -102,9 +113,6 @@ func runOperations(ctx context.Context, args []string, getenv func(string) strin
 	}
 	if !status.NextScheduled.IsZero() {
 		report.CurrentItemDelay = max(0, status.DatabaseTime.Sub(status.NextScheduled)).Round(time.Millisecond).String()
-	}
-	if configErr != nil {
-		report.RuntimeConfigError = configErr.Error()
 	}
 	return writeJSON(out, report)
 }

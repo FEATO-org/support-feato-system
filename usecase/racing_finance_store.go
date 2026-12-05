@@ -54,7 +54,7 @@ type RacingFinanceTx interface {
 	Audit() (FinanceAudit, error)
 }
 
-const FGBConsentVersion = "1"
+const FGBConsentVersion = "2"
 
 type FinanceAccount struct {
 	User                           string
@@ -102,6 +102,8 @@ type FinanceRace struct {
 	ID, Week                          string
 	Slot                              int
 	State                             FinanceRaceState
+	OpenedAt                          time.Time
+	PreActivationSkip                 bool
 	Scheduled, ActualStart, SettledAt time.Time
 	MasterVersion, ScheduleVersion    string
 	Input                             *racing.EngineInput

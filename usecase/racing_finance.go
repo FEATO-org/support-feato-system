@@ -138,9 +138,6 @@ func (s *RacingFinance) Account(ctx context.Context, user string) (FinanceAccoun
 // Join requires the currently published consent version. Rejoining preserves
 // the original opening time, balances, debt and all historical counters.
 func (s *RacingFinance) Join(ctx context.Context, user, request, consent string) error {
-	if !s.admissions {
-		return ErrFinanceState
-	}
 	if !snowflake(user) || !snowflake(request) || consent != FGBConsentVersion {
 		return ErrParticipation
 	}
@@ -160,8 +157,18 @@ func (s *RacingFinance) participation(ctx context.Context, user, request string,
 		if replay, err := financeReplay(tx, key, fingerprint, nil); replay || err != nil {
 			return err
 		}
-		if err := settlePendingFinanceWeek(tx); err != nil {
+		permission, err := racingPermission(tx)
+		if err != nil {
 			return err
+		}
+		if join && (!s.admissions || !permission.CanJoin()) ||
+			!join && permission.Mode != RacingReady && !permission.CanCollect() {
+			return ErrFinanceState
+		}
+		if permission.CanCollect() {
+			if err := settlePendingFinanceWeek(tx); err != nil {
+				return err
+			}
 		}
 		a, err := tx.Account(user)
 		changed := a.Joined != join
@@ -178,14 +185,29 @@ func (s *RacingFinance) participation(ctx context.Context, user, request string,
 			return err
 		case join && !a.Joined:
 			a.Joined, a.JoinedAt, a.ConsentVersion = true, tx.Now(), FGBConsentVersion
-			if err := financeLoan(tx, &a, tx.Now().In(financeJST).Format(financeDate)); err != nil {
+			day := tx.Now().In(financeJST).Format(financeDate)
+			midnight, err := time.ParseInLocation(financeDate, day, financeJST)
+			if err != nil {
 				return err
 			}
+			if permission.CanLend(midnight) {
+				if err := financeLoan(tx, &a, day); err != nil {
+					return err
+				}
+			}
+		case join:
+			a.ConsentVersion = FGBConsentVersion
 		case !join && a.Joined:
 			if err := tx.SaveRankingConsent(user, ""); err != nil {
 				return err
 			}
+			before := a.Role
 			a.Joined, a.Role = false, a.Role.Leave()
+			if before.Desired {
+				if err := recordWeeklyRole(tx, key, racing.WeekStart(tx.Now()).Format(financeDate), a, before, "leave"); err != nil {
+					return err
+				}
+			}
 		}
 		if changed {
 			kind := "leave"
@@ -235,11 +257,18 @@ func (s *RacingFinance) DailyLoans(ctx context.Context, day string) error {
 		if replay, err := financeReplay(tx, key, "daily loans", nil); replay || err != nil {
 			return err
 		}
-		if err := ensureFinanceWeekCurrent(tx); err != nil {
-			return err
-		}
 		if day != tx.Now().In(financeJST).Format(financeDate) {
 			return ErrFinanceState
+		}
+		permission, err := racingPermission(tx)
+		if err != nil {
+			return err
+		}
+		if !permission.CanLend(midnight) {
+			return ErrFinanceState
+		}
+		if err := ensureFinanceWeekCurrent(tx); err != nil {
+			return err
 		}
 		accounts, err := tx.Accounts()
 		if err != nil {
@@ -300,6 +329,9 @@ func (s *RacingFinance) Correct(ctx context.Context, c FinanceCorrection) error 
 		if replay, err := financeReplay(tx, key, fingerprint, nil); replay || err != nil {
 			return err
 		}
+		if err := requireRaceProcessing(tx); err != nil {
+			return err
+		}
 		if err := ensureFinanceWeekCurrent(tx); err != nil {
 			return err
 		}
@@ -308,6 +340,9 @@ func (s *RacingFinance) Correct(ctx context.Context, c FinanceCorrection) error 
 			return err
 		}
 		delta := fgb.Delta{Available: c.Available, Debt: c.Debt}
+		if _, err := fgb.Apply(a.Balance, delta); err != nil {
+			return ErrFinanceState
+		}
 		if err := writeFinanceLedger(tx, &a, "correction", key, c.Reason, c.Actor, delta); err != nil {
 			return err
 		}
@@ -322,7 +357,13 @@ func (s *RacingFinance) Audit(ctx context.Context) (FinanceAudit, error) {
 	var report FinanceAudit
 	err := s.store.Transact(ctx, func(tx RacingFinanceTx) (err error) {
 		report, err = tx.Audit()
-		return err
+		if err != nil {
+			return err
+		}
+		if report.BalanceMismatches != 0 || report.HeldMismatches != 0 || report.SettlementMismatches != 0 {
+			return ErrFinanceInvariant
+		}
+		return nil
 	})
 	return report, err
 }

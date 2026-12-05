@@ -47,6 +47,8 @@ type RacingNarrator struct {
 	// Checkpoint can persist a send intent before its outcome is known, then
 	// the message ID and stage after each successful Discord operation.
 	Checkpoint func(context.Context, RacingNarrationProgress) error
+	// BeforeSend revalidates the destination immediately before every API attempt.
+	BeforeSend func(context.Context) error
 	mu         sync.Mutex
 	active     map[string]bool
 	recent     map[string]RacingNarrationProgress
@@ -208,6 +210,11 @@ func (n *RacingNarrator) Narrate(ctx context.Context, id string, previous Racing
 				}
 			}
 			if err := racingDiscordRetry(ctx, wait, func() (e error) {
+				if n.BeforeSend != nil {
+					if e = n.BeforeSend(ctx); e != nil {
+						return e
+					}
+				}
 				p.MessageID, e = n.Client.SendRacingMessage(ctx, n.Channel, stage)
 				return e
 			}); err != nil {
@@ -221,7 +228,14 @@ func (n *RacingNarrator) Narrate(ctx context.Context, id string, previous Racing
 				p.SendUncertain = true
 				return p, ErrRacingNarrationUncertain
 			}
-		} else if err := racingDiscordRetry(ctx, wait, func() error { return n.Client.EditRacingMessage(ctx, n.Channel, p.MessageID, stage) }); err != nil {
+		} else if err := racingDiscordRetry(ctx, wait, func() error {
+			if n.BeforeSend != nil {
+				if err := n.BeforeSend(ctx); err != nil {
+					return err
+				}
+			}
+			return n.Client.EditRacingMessage(ctx, n.Channel, p.MessageID, stage)
+		}); err != nil {
 			return p, err
 		}
 		p.SendUncertain = false
@@ -266,16 +280,31 @@ func narrationAPIError(err error, sending bool) error {
 }
 
 func (s RacingDiscordSession) SendRacingMessage(ctx context.Context, channel, content string) (string, error) {
-	m, err := s.Session.ChannelMessageSendComplex(channel, &discordgo.MessageSend{Content: content, AllowedMentions: racingMentions()},
-		discordgo.WithContext(ctx), discordgo.WithRetryOnRatelimit(false), discordgo.WithRestRetries(0))
+	return s.SendRacingNotice(ctx, channel, content, nil)
+}
+
+func (s RacingDiscordSession) EditRacingMessage(ctx context.Context, channel, id, content string) error {
+	return s.EditRacingNotice(ctx, channel, id, content, []discordgo.MessageComponent{})
+}
+
+// SendRacingNotice sends a structured notice while preserving the same
+// uncertain-send classification used by narration.
+func (s RacingDiscordSession) SendRacingNotice(ctx context.Context, channel, content string, components []discordgo.MessageComponent) (string, error) {
+	m, err := s.Session.ChannelMessageSendComplex(channel, &discordgo.MessageSend{Embeds: []*discordgo.MessageEmbed{{Description: limitRacingText(content)}}, Components: components, AllowedMentions: racingMentions()}, discordgo.WithContext(ctx), discordgo.WithRetryOnRatelimit(false), discordgo.WithRestRetries(0))
 	if err != nil {
 		return "", narrationAPIError(err, true)
 	}
 	return m.ID, nil
 }
-func (s RacingDiscordSession) EditRacingMessage(ctx context.Context, channel, id, content string) error {
-	m := discordgo.NewMessageEdit(channel, id).SetContent(content)
-	m.AllowedMentions = racingMentions()
-	_, err := s.Session.ChannelMessageEditComplex(m, discordgo.WithContext(ctx), discordgo.WithRetryOnRatelimit(false), discordgo.WithRestRetries(0))
+
+func (s RacingDiscordSession) EditRacingNotice(ctx context.Context, channel, id, content string, components []discordgo.MessageComponent) error {
+	msg := discordgo.NewMessageEdit(channel, id)
+	empty := ""
+	msg.Content = &empty
+	embeds := []*discordgo.MessageEmbed{{Description: limitRacingText(content)}}
+	msg.Embeds = &embeds
+	msg.Components = &components
+	msg.AllowedMentions = racingMentions()
+	_, err := s.Session.ChannelMessageEditComplex(msg, discordgo.WithContext(ctx), discordgo.WithRetryOnRatelimit(false), discordgo.WithRestRetries(0))
 	return narrationAPIError(err, false)
 }

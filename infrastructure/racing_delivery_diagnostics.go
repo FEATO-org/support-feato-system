@@ -39,7 +39,7 @@ func (r *RacingDeliveryRepository) Diagnostics(ctx context.Context) (RacingDeliv
 	if err := rows.Err(); err != nil {
 		return out, err
 	}
-	rows, err = r.db.QueryContext(ctx, `SELECT job_key FROM racing_delivery_jobs WHERE status='failed' AND kind IN ('open','result','weekly') ORDER BY updated_us,job_key LIMIT 50`)
+	rows, err = r.db.QueryContext(ctx, `SELECT job_key FROM racing_delivery_jobs WHERE status='failed' AND kind IN ('open','result','weekly','weekly_page') ORDER BY updated_us,job_key LIMIT 50`)
 	if err != nil {
 		return out, err
 	}

@@ -25,6 +25,7 @@ func TestRacingP4MariaDB(t *testing.T) {
 	defer db.Close()
 	base := NewRacingRepository(db)
 	financeRepo, readRepo := NewRacingFinanceRepository(db), NewRacingReadRepository(db)
+	financeRepo.fixtureUnmanaged = true
 	week := racing.WeekStart(time.Date(2026, 1, 5, 3, 0, 0, 0, time.UTC))
 	now := week
 	clock := func(context.Context, *sql.Tx) (time.Time, error) { return now.UTC(), nil }

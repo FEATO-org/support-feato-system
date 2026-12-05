@@ -18,6 +18,7 @@ type RacingTrial struct {
 	Period                                                                         RacingPeriod
 	AsOf                                                                           time.Time
 	Completed, AwaitingSettlement, Refunded, ScheduledOrOpen, Starts, FavoriteWins int
+	PreActivationSkipped                                                           int
 	FavoriteWinRate, UniformRaceROI, EqualEntrantROI, FixedFavoriteROI             *float64
 	RaceGroups                                                                     map[string]int
 	Trading                                                                        map[string]*RacingTotals
@@ -116,7 +117,11 @@ func (s *RacingRead) TrialReport(ctx context.Context, p RacingPeriod, lastWeek b
 		if err := tx.WalkRaces(p, func(r FinanceRace) error {
 			switch r.State {
 			case Refunded:
-				out.Refunded++
+				if r.PreActivationSkip {
+					out.PreActivationSkipped++
+				} else {
+					out.Refunded++
+				}
 				return nil
 			case ResultConfirmed, Cancelled:
 				out.AwaitingSettlement++
