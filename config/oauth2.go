@@ -15,14 +15,20 @@ func init() {
 }
 
 func NewOauth2() *oauth2.Config {
-	credentials, err := os.ReadFile("/run/secrets/google_secret")
+	return loadOauth2("/run/secrets/google_secret")
+}
+
+func loadOauth2(path string) *oauth2.Config {
+	credentials, err := os.ReadFile(path)
 	if err != nil {
 		log.Printf("Unable to read client secret file: %v", err)
+		return nil
 	}
 
 	config, err := google.ConfigFromJSON(credentials, SCOOPS...)
 	if err != nil {
-		log.Printf("Unable to parse client secret file to config: %v", err)
+		log.Print("Unable to parse client secret file to config")
+		return nil
 	}
 
 	return config

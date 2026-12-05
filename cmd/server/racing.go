@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log"
 	"slices"
 	"strings"
@@ -47,6 +48,23 @@ func racingFailure(err error) string {
 	}
 }
 
+// racingFailureFields deliberately excludes driver messages and connection settings.
+func racingFailureFields(err error) string {
+	fields := "failure=" + racingFailure(err)
+	var dbErr *mysql.MySQLError
+	if !errors.As(err, &dbErr) || dbErr == nil {
+		return fields
+	}
+	state := string(dbErr.SQLState[:])
+	for _, c := range state {
+		if !(c >= '0' && c <= '9' || c >= 'A' && c <= 'Z') {
+			state = "unknown"
+			break
+		}
+	}
+	return fmt.Sprintf("%s errno=%d sqlstate=%s", fields, dbErr.Number, state)
+}
+
 func startRacingFinance(ctx context.Context, workers *sync.WaitGroup, ops *usecase.RacingOperations, cfg config.RacingOperationsConfig) {
 	timer := interfaces.RacingTimer{Poll: cfg.Poll, RetryMax: cfg.RetryMax, Timeout: cfg.FinanceTimeout}
 	workers.Go(func() {
@@ -54,7 +72,7 @@ func startRacingFinance(ctx context.Context, workers *sync.WaitGroup, ops *useca
 			started := time.Now()
 			status, err := ops.Reconcile(task, true)
 			if ctx.Err() == nil && err != nil {
-				log.Printf("racing job=reconcile race=%s failure=%s elapsed=%s", status.NextRaceID, racingFailure(err), time.Since(started).Round(time.Millisecond))
+				log.Printf("racing job=reconcile race=%s %s elapsed=%s", status.NextRaceID, racingFailureFields(err), time.Since(started).Round(time.Millisecond))
 			}
 			if !status.DatabaseTime.IsZero() && (status.DatabaseTime.Sub(started) > 30*time.Second || time.Since(status.DatabaseTime) > cfg.FinanceTimeout+30*time.Second) {
 				log.Print("racing job=reconcile failure=db_clock_skew")
@@ -92,7 +110,7 @@ func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB
 			handled, err = ordinary.Load().Handle(request, client, i)
 		}
 		if handled && err != nil && ctx.Err() == nil {
-			log.Print("racing Discord interaction response failed")
+			log.Printf("racing job=interaction_response %s", racingFailureFields(err))
 		}
 	})
 	workers.Go(func() { <-ctx.Done(); remove() })
@@ -111,6 +129,9 @@ func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB
 			}
 			settings, err := store.RacingSettings(task)
 			if err != nil {
+				if ctx.Err() == nil {
+					log.Printf("racing job=registration_settings %s", racingFailureFields(err))
+				}
 				return err
 			}
 			if settings.GuildID == "" || !slices.Contains(allowed, settings.GuildID) {
@@ -143,7 +164,7 @@ func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB
 		jobTimer.Run(ctx, func(task context.Context) error {
 			_, err := jobs.RunOne(task)
 			if err != nil && ctx.Err() == nil {
-				log.Printf("racing job=admin failure=%s", racingFailure(err))
+				log.Printf("racing job=admin %s", racingFailureFields(err))
 			}
 			return err
 		})
@@ -153,8 +174,14 @@ func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB
 	workers.Go(func() {
 		deliveryTimer.Run(ctx, func(task context.Context) error {
 			settings, err := store.RacingSettings(task)
-			if err != nil || !slices.Contains(allowed, settings.GuildID) || !settings.Notifications && !settings.RoleSync {
+			if err != nil {
+				if ctx.Err() == nil {
+					log.Printf("racing job=delivery_settings %s", racingFailureFields(err))
+				}
 				return err
+			}
+			if !slices.Contains(allowed, settings.GuildID) || !settings.Notifications && !settings.RoleSync {
+				return nil
 			}
 			var roles *interfaces.RacingRoleSync
 			if settings.RoleSync {
@@ -176,7 +203,7 @@ func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB
 				Messages:        settings.Notifications, RoleEnabled: settings.RoleSync, Timeout: cfg.DeliveryTimeout}
 			err = delivery.RunOnce(task)
 			if err != nil && ctx.Err() == nil {
-				log.Printf("racing job=delivery failure=%s", racingFailure(err))
+				log.Printf("racing job=delivery %s", racingFailureFields(err))
 			}
 			return err
 		})
