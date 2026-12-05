@@ -199,6 +199,73 @@ class PublicationTest(TestCase):
         self.publish("resume", archive=None)
         self.assertEqual([event for event, _ in self.events], ["notes", "release"])
 
+    def test_release_list_visibility_lag_retries_without_republishing(self):
+        remaining = 2
+
+        def delayed_api(endpoint, payload=None, paginate=False):
+            nonlocal remaining
+            if endpoint == "releases?per_page=100" and VERSION in self.releases and remaining:
+                remaining -= 1
+                return [[]]
+            return self.api(endpoint, payload, paginate)
+
+        with (mock.patch.object(release, "gh", side_effect=delayed_api),
+              mock.patch.object(release.time, "sleep") as sleep):
+            self.publish()
+        self.assertEqual(sleep.call_args_list, [mock.call(2), mock.call(4)])
+        self.assertEqual([event for event, _ in self.events], ["notes", "git", "transfer", "release"])
+        self.assertEqual(self.registry.writes, [VERSION, f"sha-{SHA}", "latest", "main"])
+
+    def test_release_list_visibility_timeout_never_promotes(self):
+        def missing_api(endpoint, payload=None, paginate=False):
+            if endpoint == "releases?per_page=100":
+                return [[]]
+            return self.api(endpoint, payload, paginate)
+
+        with (mock.patch.object(release, "gh", side_effect=missing_api),
+              mock.patch.object(release.time, "sleep") as sleep,
+              self.assertRaisesRegex(ReleaseError, "still missing")):
+            self.publish()
+        self.assertEqual(sleep.call_args_list, [mock.call(2), mock.call(4), mock.call(8), mock.call(16)])
+        self.assertIn(VERSION, self.releases)
+        self.assertEqual(self.registry.writes, [VERSION, f"sha-{SHA}"])
+        self.events.clear()
+        self.registry.writes.clear()
+        self.publish("resume", archive=None)
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.registry.writes, ["latest", "main"])
+
+    def test_promotion_does_not_retry_api_or_metadata_errors(self):
+        self.publish()
+        self.registry.writes.clear()
+        with (mock.patch.object(release.time, "sleep") as sleep,
+              mock.patch.object(release, "gh", side_effect=HttpError("HTTP 403", 403)),
+              self.assertRaisesRegex(ReleaseError, "403")):
+            release.update_aliases(self.registry, VERSION, MANIFEST, NEW_SHA)
+        sleep.assert_not_called()
+        self.releases[VERSION]["body"] = "invalid"
+        with (mock.patch.object(release.time, "sleep") as sleep,
+              self.assertRaisesRegex(ReleaseError, "metadata")):
+            release.update_aliases(self.registry, VERSION, MANIFEST, NEW_SHA)
+        sleep.assert_not_called()
+        self.releases[VERSION]["draft"] = True
+        with (mock.patch.object(release.time, "sleep") as sleep,
+              self.assertRaisesRegex(ReleaseError, "not a published")):
+            release.update_aliases(self.registry, VERSION, MANIFEST, NEW_SHA)
+        sleep.assert_not_called()
+        self.assertEqual(self.registry.writes, [])
+
+    def test_promotion_retries_when_only_older_release_is_visible(self):
+        self.publish()
+        older = release.State.load(self.registry)
+        newer = release.State(older.refs, older.releases | {
+            NEW_VERSION: {"draft": False, "prerelease": False},
+        }, older.image_tags)
+        with (mock.patch.object(release.State, "load", side_effect=[older, newer]),
+              mock.patch.object(release.time, "sleep") as sleep):
+            self.assertEqual(release.promotion_state(self.registry, NEW_VERSION), (newer, NEW_VERSION))
+        sleep.assert_called_once_with(2)
+
     def test_alias_failure_then_resume_updates_only_missing_alias(self):
         self.registry.fail_tag = "main"
         with self.assertRaisesRegex(ReleaseError, "write error"):
