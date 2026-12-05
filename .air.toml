@@ -4,7 +4,7 @@ tmp_dir = "tmp"
 
 [build]
 bin = "./tmp/server"
-cmd = "go build -o ./tmp/server cmd/server/main.go"
+cmd = "go build -o ./tmp/server ./cmd/server"
 delay = 1000
 exclude_dir = ["assets", "tmp", "vendor", "testdata"]
 exclude_file = []
