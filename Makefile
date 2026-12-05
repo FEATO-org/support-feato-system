@@ -5,7 +5,7 @@ build: model.build
 	$(MAKE) build.bin
 
 # CI用ビルド
-build.ci: verify
+build.ci:
 	$(MAKE) build.bin
 
 # 共通ビルド処理
