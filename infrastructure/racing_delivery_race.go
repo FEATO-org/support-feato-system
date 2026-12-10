@@ -100,6 +100,17 @@ func (r *RacingDeliveryRepository) raceNoticeGate(ctx context.Context, q racingD
 			return due, usecase.ErrDeliveryWaiting
 		}
 		due = max(due, published)
+		// The baseline uses immutable finance and final-publication timestamps.
+		// Checking report completion never moves the deadline forward.
+		if published > 0 && now < due+racingMicrosPerMinute {
+			pending, err := r.racePNLPending(ctx, q, predecessor, j.Destination, now)
+			if err != nil {
+				return 0, err
+			}
+			if pending {
+				return due, usecase.ErrDeliveryWaiting
+			}
+		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return 0, err
 	} else if week != firstWeek || slot != firstSlot {

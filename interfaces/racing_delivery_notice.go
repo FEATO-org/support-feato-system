@@ -10,7 +10,7 @@ import (
 )
 
 func racingCheckpointedNotice(kind string) bool {
-	return kind == "open" || kind == "close"
+	return kind == "open" || kind == "close" || kind == "race_pnl" || kind == "race_pnl_page"
 }
 
 func (w *RacingDeliveryWorker) beforeRacingNotice(ctx context.Context, j usecase.RacingDeliveryJob) error {
@@ -45,6 +45,22 @@ func (w *RacingDeliveryWorker) beforeRacingNotice(ctx context.Context, j usecase
 				return usecase.ErrDeliveryOutOfScope
 			}
 		}
+	}
+	if j.Kind == "race_pnl" || j.Kind == "race_pnl_page" {
+		gate, ok := w.Store.(interface {
+			RacePNLEligible(context.Context, usecase.RacingDeliveryJob, string) (bool, error)
+		})
+		if !ok {
+			return usecase.ErrFinanceState
+		}
+		eligible, err := gate.RacePNLEligible(ctx, j, w.Guild)
+		if err != nil {
+			return err
+		}
+		if !eligible {
+			return usecase.ErrDeliveryOutOfScope
+		}
+		return nil
 	}
 	if gate, ok := w.Store.(interface {
 		MessageEligible(context.Context, usecase.RacingDeliveryJob, string) (bool, error)

@@ -311,7 +311,7 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 		return s.renderPrivatePage(ctx, call.name, actor, 0)
 	case "fgb/join":
 		buttons, err := s.prompt(s.now(), racingPrompt{actor: actor, action: "join"}, "同意して参加")
-		return "**FGB試験運用・参加同意 v" + usecase.FGBConsentVersion + "**\nF$は購入・換金・譲渡できないゲーム内通貨です。初回のみ1000 F$。活動中は毎日00:00 JSTに保有100 F$まで自動融資され、日曜最終競走後に利用可能残高から返済します。債務は繰り越します。週次返済後も債務がある場合、権限のない負け犬ロールが付きます。離脱後も債務・記録が残り、既発券は精算されます。負け犬の名前・状態・連続週数は週間報告に公開されます。馬券・残高・債務は本人へ表示します。公開ランキングは別途の明示同意が必要です。", buttons, err
+		return "**FGB試験運用・参加同意 v" + usecase.FGBConsentVersion + "**\nF$は購入・換金・譲渡できないゲーム内通貨です。初回のみ1000 F$。活動中は毎日00:00 JSTに保有100 F$まで自動融資され、日曜最終競走後に利用可能残高から返済します。債務は繰り越します。週次返済後も債務がある場合、権限のない負け犬ロールが付きます。離脱後も債務・記録が残り、既発券は精算されます。負け犬の名前・状態・連続週数は週間報告に公開されます。馬券・残高・債務は本人へ表示します。公開ランキングは別途の明示同意が必要です。\n競走別収支の公開が有効な場合、適用後に発売した競走の購入者について、表示名・純収支・購入者数を結果と精算の後に掲載します。本人への精算DMは /race notifications で選択できます。", buttons, err
 	case "fgb/leave":
 		buttons, err := s.prompt(s.now(), racingPrompt{actor: actor, action: "leave"}, "離脱する")
 		return "離脱すると日次・週次の対象から外れます。既発券は精算され、残高・債務・過去の記録は残ります。負け犬ロールの希望状態は解除されます。", buttons, err

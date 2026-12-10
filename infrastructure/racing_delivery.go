@@ -59,6 +59,9 @@ func (r *RacingDeliveryRepository) Reconcile(ctx context.Context, channel, guild
 		if err != nil {
 			return err
 		}
+		if err := r.reconcileRacePNL(ctx, tx, channel, now.UnixMicro()); err != nil {
+			return err
+		}
 		_, err = tx.ExecContext(ctx, `INSERT IGNORE INTO racing_delivery_jobs (job_key,kind,subject,destination,status,due_us,created_us,updated_us)
 			SELECT CONCAT('weekly:',SUBSTRING(f.operation_key,8),':',?), 'weekly',SUBSTRING(f.operation_key,8),?,'pending',
 			  IF(n.week_start IS NULL,f.created_us+120000000,0),?,?
@@ -115,6 +118,11 @@ func (r *RacingDeliveryRepository) Claim(ctx context.Context, lease time.Duratio
 			WHERE ((status='pending' AND due_us<=?) OR (status='working' AND lease_until_us<=?))
 			AND ((kind='role' AND destination=? AND job_key=CONCAT('role:',subject,':',?,':',?))
 				OR (kind<>'role' AND destination=?))
+			AND (kind<>'race_pnl_page' OR send_uncertain=1 OR published_us>0 OR EXISTS (
+				SELECT 1 FROM racing_pnl_delivery_pages page
+				JOIN racing_pnl_delivery_pages previous ON previous.root_key=page.root_key AND previous.page_no=page.page_no-1
+				JOIN racing_delivery_jobs proof ON proof.job_key=previous.job_key AND proof.published_us>0
+				WHERE page.job_key=racing_delivery_jobs.job_key))
 			ORDER BY CASE WHEN kind='close' THEN 0 ELSE 1 END,
 				IF(last_error='dependency_wait',due_us,created_us),job_key LIMIT 1 FOR UPDATE`,
 			now.UnixMicro(), now.UnixMicro(), guild, guild, role, channel).
@@ -171,7 +179,7 @@ func (r *RacingDeliveryRepository) Checkpoint(ctx context.Context, j usecase.Rac
 	}
 	result, err := r.db.ExecContext(ctx, `UPDATE racing_delivery_jobs
 		SET message_id=?,stage=?,send_uncertain=?,
-			published_us=IF(published_us=0 AND ((kind='result' AND ?) OR (kind IN ('open','close') AND ?)),
+			published_us=IF(published_us=0 AND ((kind='result' AND ?) OR (kind IN ('open','close','race_pnl','race_pnl_page') AND ?)),
 				TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',UTC_TIMESTAMP(6)),published_us),
 			updated_us=TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',UTC_TIMESTAMP(6))
 		WHERE job_key=? AND status='working' AND lease_token=? AND lease_until_us>TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',UTC_TIMESTAMP(6))`,

@@ -2,6 +2,7 @@ package infrastructure
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -93,6 +94,23 @@ func TestRacingDeliveryLifecycleMariaDB(t *testing.T) {
 	exec(`UPDATE racing_finance_races SET settled_us=0 WHERE id=?`, previous)
 	expect(open, now+6*minute, usecase.ErrDeliveryWaiting)
 	exec(`UPDATE racing_finance_races SET settled_us=? WHERE id=?`, now, previous)
+	// Explicit PnL epoch covers the prior opening. Publication is the later
+	// baseline here, and a restart reuses the same bound.
+	exec(`INSERT INTO racing_pnl_settings(id,enabled,enabled_since_us) VALUES(1,1,?)`, now-60*minute)
+	exec(`UPDATE racing_delivery_jobs SET published_us=? WHERE job_key=?`, now+6*minute, resultKey)
+	expect(open, now+7*minute-1_000_000, usecase.ErrDeliveryWaiting)
+	repo = NewRacingDeliveryRepository(db)
+	expect(open, now+7*minute, nil)
+	expect(open, now+7*minute+1_000_000, nil)
+	reportKey := "race_pnl:" + previous
+	exec(`INSERT INTO racing_delivery_jobs(job_key,kind,subject,destination,status,message_id,published_us,created_us,updated_us)
+		VALUES (?,'race_pnl',?,'123','done','321',?,?,?)`, reportKey, previous, now+6*minute, now, now)
+	exec(`INSERT INTO racing_pnl_delivery_pages(job_key,root_key,page_no,page_count,content) VALUES (?,?,1,1,'report')`, reportKey, reportKey)
+	expect(open, now+6*minute+1, nil)
+	exec(`DELETE FROM racing_pnl_delivery_pages WHERE job_key=?`, reportKey)
+	exec(`DELETE FROM racing_delivery_jobs WHERE job_key=?`, reportKey)
+	exec(`UPDATE racing_pnl_settings SET enabled=0 WHERE id=1`)
+	expect(open, now+6*minute, nil)
 	expect(open, now+15*minute, usecase.ErrDeliveryDeadline)
 
 	exec(`UPDATE racing_finance_races SET state='BettingClosed',scheduled_us=? WHERE id=?`, now+2*minute, current)
@@ -118,5 +136,43 @@ func TestRacingDeliveryLifecycleMariaDB(t *testing.T) {
 		t.Fatalf("change of destination duplicated close job: %d", count)
 	}
 	expect(closeJob, now, usecase.ErrDeliveryOutOfScope)
+
+	// Many lexically earlier dependent pages must not starve page 2.
+	exec(`UPDATE racing_delivery_jobs SET status='done' WHERE destination='123'`)
+	root := usecase.RacingDeliveryJob{Key: "race_pnl:" + previous, Kind: "race_pnl", Subject: previous,
+		Destination: "123", Token: "pnl-root-test", Created: clock, MessageID: "654"}
+	exec(`INSERT INTO racing_delivery_jobs(job_key,kind,subject,destination,status,lease_token,lease_until_us,created_us,updated_us)
+		VALUES (?,'race_pnl',?,'123','working',?,?,?,?)`, root.Key, previous, root.Token, now+minute, now, now)
+	pages := make([]string, 40)
+	for n := range pages {
+		pages[n] = fmt.Sprintf("固定ページ %d", n+1)
+	}
+	if _, err := repo.PrepareRacePNLPages(ctx, root, pages); err != nil {
+		t.Fatal(err)
+	}
+	root.NoticePublished = true
+	if err := repo.Checkpoint(ctx, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Finish(ctx, root, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	for n := 2; n <= len(pages); n++ {
+		job, ok, err := repo.Claim(ctx, time.Minute, "123", "", "")
+		if want := fmt.Sprintf("%s:page:%d", root.Key, n); err != nil || !ok || job.Key != want {
+			t.Fatalf("ordered page claim: %s, %v, %v; want %s", job.Key, ok, err, want)
+		}
+		if _, ok, err := NewRacingDeliveryRepository(db).Claim(ctx, time.Minute, "123", "", ""); err != nil || ok {
+			t.Fatalf("a second worker bypassed in-flight page %d: %t, %v", n, ok, err)
+		}
+		job.MessageID = fmt.Sprint(1000 + n)
+		job.NoticePublished = true
+		if err := repo.Checkpoint(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.Finish(ctx, job, "", 0); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 }

@@ -119,7 +119,7 @@ func TestRacingDiscordScopeAndConfirmation(t *testing.T) {
 	initial := card.Cutoff.Add(-time.Hour)
 	a.now = func() time.Time { return initial }
 	c := new(racingFakeDiscord)
-	if err := a.Register(ctx, c); err != nil || len(c.registered) != 2 || len(c.registered["race"].Options) != 8 || len(c.registered["fgb"].Options) != 6 {
+	if err := a.Register(ctx, c); err != nil || len(c.registered) != 2 || len(c.registered["race"].Options) != 9 || len(c.registered["fgb"].Options) != 6 {
 		t.Fatalf("command registration: %v", err)
 	}
 	call := racingCommand("300", "race", "bet",

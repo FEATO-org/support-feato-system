@@ -16,11 +16,11 @@ import (
 
 func runOperations(ctx context.Context, args []string, getenv func(string) string, out, diagnostic io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: racing operations status|preview|activate|reconcile|retry-delivery [flags]")
+		return errors.New("usage: racing operations status|preview|activate|reconcile|retry-delivery|retry-dm [flags]")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(diagnostic)
-	var week, job, message, guild, actor, request *string
+	var week, job, message, guild, actor, request, raceID, userID *string
 	var slot *int
 	var apply, admissions, confirmedAbsent *bool
 	switch args[0] {
@@ -40,8 +40,17 @@ func runOperations(ctx context.Context, args []string, getenv func(string) strin
 		job = flags.String("job", "", "exact failed delivery key")
 		message = flags.String("message", "", "manually verified Discord message ID for an uncertain send")
 		confirmedAbsent = flags.Bool("confirmed-absent", false, "authorize resend after confirming the message is absent")
+	case "retry-dm":
+		apply = flags.Bool("apply", false, "authorize retry of one failed private delivery")
+		raceID = flags.String("race", "", "race ID")
+		userID = flags.String("user", "", "recipient Discord ID")
+		message = flags.String("message", "", "verified DM message ID")
+		confirmedAbsent = flags.Bool("confirmed-absent", false, "authorize resend after confirming the DM is absent")
+		guild = flags.String("guild", "", "installed guild ID")
+		actor = flags.String("actor", "", "administrator Discord ID")
+		request = flags.String("request", "", "unique maintenance interaction ID")
 	case "-h", "--help":
-		fmt.Fprintln(out, "usage: racing operations status|preview|activate|reconcile|retry-delivery [flags]")
+		fmt.Fprintln(out, "usage: racing operations status|preview|activate|reconcile|retry-delivery|retry-dm [flags]")
 		return nil
 	default:
 		return errors.New("unknown racing operations command")
@@ -49,7 +58,7 @@ func runOperations(ctx context.Context, args []string, getenv func(string) strin
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
-	if flags.NArg() != 0 || apply != nil && !*apply || week != nil && (*week == "" || *slot < 1 || *slot > 14 || *guild == "" || *actor == "" || *request == "") || job != nil && (*job == "" || *message != "" && *confirmedAbsent) {
+	if flags.NArg() != 0 || apply != nil && !*apply || week != nil && (*week == "" || *slot < 1 || *slot > 14 || *guild == "" || *actor == "" || *request == "") || job != nil && (*job == "" || *message != "" && *confirmedAbsent) || raceID != nil && (*raceID == "" || *userID == "" || *guild == "" || *actor == "" || *request == "" || *message != "" && *confirmedAbsent) {
 		return errors.New("supply required flags and explicit -apply for state changes")
 	}
 	db, err := openRacingDB(getenv)
@@ -71,6 +80,8 @@ func runOperations(ctx context.Context, args []string, getenv func(string) strin
 		return writeJSON(out, preview)
 	case "retry-delivery":
 		return delivery.Retry(ctx, *job, *message, *confirmedAbsent)
+	case "retry-dm":
+		return delivery.RetryDMAs(ctx, *raceID, *userID, *message, *confirmedAbsent, usecase.RacingAdminActor{GuildID: *guild, UserID: *actor, InteractionID: *request})
 	case "activate":
 		preview, err := store.PreviewRacingActivation(ctx)
 		if err != nil {

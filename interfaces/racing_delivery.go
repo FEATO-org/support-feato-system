@@ -265,6 +265,11 @@ func (w *RacingDeliveryWorker) deliver(ctx context.Context, j usecase.RacingDeli
 				content = "**締切30分前のご案内**\n" + content
 			}
 		}
+	case "race_pnl", "race_pnl_page":
+		content, err = w.racePNLContent(ctx, j)
+		if err != nil {
+			return err
+		}
 	case "weekly_page":
 		pages, ok := w.Store.(interface {
 			WeeklyPage(context.Context, string) (string, bool, error)

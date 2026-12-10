@@ -30,6 +30,22 @@ func (r *RacingDeliveryRepository) AdminDeliverySummary(ctx context.Context) (st
 	for _, key := range d.FailedMessageKeys {
 		message += "\n失敗: " + key
 	}
+	rows, err := r.db.QueryContext(ctx, `SELECT status,last_error,COUNT(*) FROM racing_dm_delivery_jobs GROUP BY status,last_error ORDER BY status,last_error`)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var status, failure string
+		var count int64
+		if err := rows.Scan(&status, &failure, &count); err != nil {
+			return "", err
+		}
+		message += fmt.Sprintf("\n本人DM / %s / %s: %d", status, failure, count)
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
 	return message, nil
 }
 
