@@ -36,6 +36,7 @@ func RacingPublicButtons(raceID string) []discordgo.MessageComponent {
 		discordgo.Button{Label: "出走表", Style: discordgo.SecondaryButton, CustomID: racingPublicPrefix + "card:" + raceID},
 		discordgo.Button{Label: "購入済み馬券", Style: discordgo.SecondaryButton, CustomID: racingPublicPrefix + "tickets:" + raceID},
 		discordgo.Button{Label: "馬券購入・変更・取消", Style: discordgo.PrimaryButton, CustomID: racingPublicPrefix + "bet:" + raceID},
+		racingCourseButton(raceID),
 	}}}
 }
 
@@ -61,6 +62,8 @@ func racingResultButtons(raceID string) []discordgo.MessageComponent {
 
 func (s *RacingDiscord) handlePublic(ctx context.Context, action, race string, actor racingActor) (string, []discordgo.MessageComponent, error) {
 	switch action {
+	case "course":
+		return s.raceCourse(ctx, actor, race)
 	case "card":
 		card, err := s.reader.Card(ctx, race)
 		return racingCard(card), nil, err
@@ -98,4 +101,8 @@ func (s *RacingDiscord) handlePublic(ctx context.Context, action, race string, a
 	default:
 		return "", nil, errRacingPrompt
 	}
+}
+
+func racingCourseButton(raceID string) discordgo.Button {
+	return discordgo.Button{Label: "競馬場詳細", Style: discordgo.SecondaryButton, CustomID: racingPublicPrefix + "course:" + raceID}
 }

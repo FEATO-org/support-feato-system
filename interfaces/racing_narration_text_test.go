@@ -109,7 +109,7 @@ func TestPublicButtonLayouts(t *testing.T) {
 	id := racingRaceCard().ID
 	open := racingCardButtons(id)[0].(discordgo.ActionsRow).Components
 	result := racingResultButtons(id)[0].(discordgo.ActionsRow).Components
-	if len(open) != 2 || len(result) != 1 || !strings.Contains(open[0].(discordgo.Button).CustomID, ":tickets:") || !strings.Contains(result[0].(discordgo.Button).CustomID, ":tickets:") {
+	if len(open) != 3 || len(result) != 1 || !strings.Contains(open[0].(discordgo.Button).CustomID, ":tickets:") || !strings.Contains(result[0].(discordgo.Button).CustomID, ":tickets:") {
 		t.Fatal(open, result)
 	}
 }

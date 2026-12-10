@@ -119,7 +119,7 @@ func TestRacingDiscordScopeAndConfirmation(t *testing.T) {
 	initial := card.Cutoff.Add(-time.Hour)
 	a.now = func() time.Time { return initial }
 	c := new(racingFakeDiscord)
-	if err := a.Register(ctx, c); err != nil || len(c.registered) != 2 || len(c.registered["race"].Options) != 9 || len(c.registered["fgb"].Options) != 6 {
+	if err := a.Register(ctx, c); err != nil || len(c.registered) != 2 || len(c.registered["race"].Options) != 10 || len(c.registered["fgb"].Options) != 6 {
 		t.Fatalf("command registration: %v", err)
 	}
 	call := racingCommand("300", "race", "bet",
@@ -311,7 +311,7 @@ func TestRacingPublicButtonsAreBoundToRaceAndPrivate(t *testing.T) {
 		t.Fatalf("missing buttons for %q", card.ID)
 	}
 	row := buttons[0].(discordgo.ActionsRow)
-	if len(row.Components) != 3 {
+	if len(row.Components) != 4 {
 		t.Fatal("missing entry points")
 	}
 	a := NewRacingDiscord(&racingFakeReader{card: card}, new(racingFakeFinance), "100")
