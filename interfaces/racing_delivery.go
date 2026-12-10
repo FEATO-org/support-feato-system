@@ -42,6 +42,9 @@ func (w *RacingDeliveryWorker) RunOnce(ctx context.Context) error {
 	if err := w.Store.Reconcile(ctx, w.Channel, w.Guild, role, w.Messages, w.RoleEnabled); err != nil {
 		return err
 	}
+	if !w.Messages && !w.RoleEnabled {
+		return nil
+	}
 	// A single worker loop bounds concurrent calls. Multiple replicas can claim
 	// different jobs, but the DB lease and send-intent protect each message.
 	for count := 0; count < 32; count++ {
@@ -96,7 +99,12 @@ func deliveryBackoff(attempt int) time.Duration {
 	return delay
 }
 func deliveryFailure(err error, attempt int) string {
-	if errors.Is(err, usecase.ErrDeliveryOutOfScope) {
+	switch {
+	case errors.Is(err, usecase.ErrDeliveryWaiting):
+		return "dependency_wait"
+	case errors.Is(err, usecase.ErrDeliveryDeadline):
+		return "deadline"
+	case errors.Is(err, usecase.ErrDeliveryOutOfScope):
 		return "out_of_scope"
 	}
 	if errors.Is(err, errRacingWeeklyTooLong) {
@@ -154,7 +162,8 @@ func (w *RacingDeliveryWorker) deliver(ctx context.Context, j usecase.RacingDeli
 		}
 		return nil
 	}
-	if j.Kind == "result" && !j.PublishedAt.IsZero() {
+	// A final checkpoint can survive a crash before Finish.
+	if !j.PublishedAt.IsZero() {
 		return nil
 	}
 	if !w.Messages || j.Destination != w.Channel {
@@ -188,18 +197,10 @@ func (w *RacingDeliveryWorker) deliver(ctx context.Context, j usecase.RacingDeli
 	if j.SendUncertain && j.MessageID == "" {
 		return ErrRacingNarrationUncertain
 	}
-	if gate, ok := w.Store.(interface {
-		MessageEligible(context.Context, usecase.RacingDeliveryJob, string) (bool, error)
-	}); ok {
-		eligible, err := gate.MessageEligible(ctx, j, w.Guild)
-		if err != nil {
-			return err
-		}
-		if !eligible {
-			return nil
-		}
+	if err := w.beforeRacingNotice(ctx, j); err != nil {
+		return err
 	}
-	if j.ManualRetry && j.MessageID != "" && j.Kind == "result" {
+	if j.ManualRetry && j.MessageID != "" && (j.Kind == "result" || racingCheckpointedNotice(j.Kind) || j.Kind == "reminder") {
 		validation, ok := w.Client.(interface {
 			VerifyRacingNoticeMessage(context.Context, string, string, string) error
 		})
@@ -244,37 +245,26 @@ func (w *RacingDeliveryWorker) deliver(ctx context.Context, j usecase.RacingDeli
 	}
 	var content string
 	switch j.Kind {
-	case "reminder":
-		gate, ok := w.Store.(interface {
-			ReminderEligible(context.Context, usecase.RacingDeliveryJob) (bool, error)
-		})
-		if !ok {
-			return usecase.ErrFinanceState
-		}
-		eligible, err := gate.ReminderEligible(ctx, j)
-		if err != nil {
-			return err
-		}
-		if !eligible {
-			return nil
-		}
+	case "reminder", "open", "close":
 		card, err := w.Reader.Card(ctx, j.Subject)
 		if err != nil {
 			return err
 		}
-		if card.State != usecase.BettingOpen {
-			return nil
+		if j.Kind == "close" {
+			if card.State != usecase.BettingClosed || card.Cancelled || card.PreActivationSkip {
+				return usecase.ErrDeliveryOutOfScope
+			}
+			content = fmt.Sprintf("**投票締切**\n%s | %s\n締切 %s　発走予定 %s\n馬券の購入・変更・取消の受付は終了しました。",
+				racingSafeDisplayName(card.Name), j.Subject, racingTime(card.Cutoff), racingTime(card.Scheduled))
+		} else {
+			if card.State != usecase.BettingOpen {
+				return usecase.ErrDeliveryDeadline
+			}
+			content = racingCard(card)
+			if j.Kind == "reminder" {
+				content = "**締切30分前のご案内**\n" + content
+			}
 		}
-		content = "**締切30分前のご案内**\n" + racingCard(card)
-	case "open":
-		card, err := w.Reader.Card(ctx, j.Subject)
-		if err != nil {
-			return err
-		}
-		if card.State != usecase.BettingOpen {
-			return nil
-		}
-		content = racingCard(card)
 	case "weekly_page":
 		pages, ok := w.Store.(interface {
 			WeeklyPage(context.Context, string) (string, bool, error)
@@ -401,7 +391,7 @@ func (w *RacingDeliveryWorker) deliver(ctx context.Context, j usecase.RacingDeli
 	if (j.Kind == "weekly" || j.Kind == "weekly_page") && len(utf16.Encode([]rune(content))) > 1990 {
 		return errRacingWeeklyTooLong
 	}
-	var components []discordgo.MessageComponent
+	components := []discordgo.MessageComponent{}
 	if j.Kind == "open" || j.Kind == "reminder" {
 		components = racingCardButtons(j.Subject)
 	}
@@ -410,38 +400,30 @@ func (w *RacingDeliveryWorker) deliver(ctx context.Context, j usecase.RacingDeli
 		EditRacingNotice(context.Context, string, string, string, []discordgo.MessageComponent) error
 	})
 	if j.MessageID != "" {
-		if structured {
-			return notice.EditRacingNotice(ctx, w.Channel, j.MessageID, limitRacingText(content), components)
+		if err := w.beforeRacingNotice(ctx, j); err != nil {
+			return err
 		}
-		return w.Client.EditRacingMessage(ctx, w.Channel, j.MessageID, limitRacingText(content))
+		if structured {
+			err = notice.EditRacingNotice(ctx, w.Channel, j.MessageID, limitRacingText(content), components)
+		} else {
+			err = w.Client.EditRacingMessage(ctx, w.Channel, j.MessageID, limitRacingText(content))
+		}
+		if err != nil || !racingCheckpointedNotice(j.Kind) {
+			return err
+		}
+		j.NoticePublished = true
+		return w.Store.Checkpoint(ctx, j)
 	}
 	j.SendUncertain = true
 	if err := w.Store.Checkpoint(ctx, j); err != nil {
 		return err
 	}
-	if gate, ok := w.Store.(interface {
-		MessageEligible(context.Context, usecase.RacingDeliveryJob, string) (bool, error)
-	}); ok {
-		eligible, err := gate.MessageEligible(ctx, j, w.Guild)
-		if err != nil || !eligible {
-			j.SendUncertain = false
-			if checkpointErr := w.Store.Checkpoint(ctx, j); checkpointErr != nil {
-				return checkpointErr
-			}
-			return err
+	if err := w.beforeRacingNotice(ctx, j); err != nil {
+		j.SendUncertain = false
+		if checkpointErr := w.Store.Checkpoint(ctx, j); checkpointErr != nil {
+			return checkpointErr
 		}
-	}
-	if j.Kind == "reminder" {
-		eligible, err := w.Store.(interface {
-			ReminderEligible(context.Context, usecase.RacingDeliveryJob) (bool, error)
-		}).ReminderEligible(ctx, j)
-		if err != nil || !eligible {
-			j.SendUncertain = false
-			if checkpointErr := w.Store.Checkpoint(ctx, j); checkpointErr != nil {
-				return checkpointErr
-			}
-			return err
-		}
+		return err
 	}
 	var id string
 	if structured {
@@ -463,6 +445,7 @@ func (w *RacingDeliveryWorker) deliver(ctx context.Context, j usecase.RacingDeli
 	}
 	j.MessageID = id
 	j.SendUncertain = false
+	j.NoticePublished = racingCheckpointedNotice(j.Kind)
 	return w.Store.Checkpoint(ctx, j)
 }
 

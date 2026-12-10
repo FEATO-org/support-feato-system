@@ -8,6 +8,8 @@ import (
 
 var (
 	ErrDeliveryLease      = errors.New("racing delivery lease expired")
+	ErrDeliveryWaiting    = errors.New("racing delivery dependency is pending")
+	ErrDeliveryDeadline   = errors.New("racing delivery deadline passed")
 	ErrDeliveryOutOfScope = errors.New("racing delivery no longer applies")
 )
 
@@ -17,6 +19,7 @@ type RacingDeliveryJob struct {
 	Attempts, Stage                 int
 	SendUncertain                   bool
 	ResultPublished                 bool
+	NoticePublished                 bool
 	ManualRetry                     bool
 	PublishedAt                     time.Time
 	Created                         time.Time

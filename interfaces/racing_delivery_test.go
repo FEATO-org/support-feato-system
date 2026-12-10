@@ -142,7 +142,7 @@ func TestRacingReminderRequiresCurrentEligibility(t *testing.T) {
 	store := &deliveryReminderStore{deliveryFakeStore: deliveryFakeStore{failCheckpoint: -1}}
 	client := &deliveryFakeClient{}
 	worker := RacingDeliveryWorker{Store: store, Reader: &deliveryFakeReader{}, Client: client, Channel: "123", Guild: "999", Messages: true}
-	if err := worker.deliver(context.Background(), usecase.RacingDeliveryJob{Kind: "reminder", Subject: "2026-12-07/01", Destination: "123"}); err != nil {
+	if err := worker.deliver(context.Background(), usecase.RacingDeliveryJob{Kind: "reminder", Subject: "2026-12-07/01", Destination: "123"}); !errors.Is(err, usecase.ErrDeliveryOutOfScope) {
 		t.Fatal(err)
 	}
 	if store.checks != 1 || client.sends != 0 {
@@ -213,5 +213,78 @@ func TestRacingWeeklyPagesFreezeConsentNames(t *testing.T) {
 	}
 	if client.lookups != lookups {
 		t.Fatal("retry re-resolved frozen names")
+	}
+}
+
+type deliveryCloseStore struct {
+	deliveryFakeStore
+	checks, deadlineAt int
+}
+
+func (s *deliveryCloseStore) RaceNoticeEligibility(context.Context, usecase.RacingDeliveryJob, string) error {
+	s.checks++
+	if s.checks == s.deadlineAt {
+		return usecase.ErrDeliveryDeadline
+	}
+	return nil
+}
+
+type deliveryCloseClient struct {
+	deliveryFakeClient
+	components []discordgo.MessageComponent
+}
+
+func (c *deliveryCloseClient) SendRacingNotice(ctx context.Context, channel, body string, components []discordgo.MessageComponent) (string, error) {
+	c.components = components
+	return c.SendRacingMessage(ctx, channel, body)
+}
+
+func (c *deliveryCloseClient) EditRacingNotice(ctx context.Context, channel, message, body string, components []discordgo.MessageComponent) error {
+	c.components = components
+	return c.EditRacingMessage(ctx, channel, message, body)
+}
+
+func TestRacingCloseSendEditAndExpiry(t *testing.T) {
+	scheduled := time.Date(2026, 12, 15, 21, 0, 0, 0, usecase.RacingJST())
+	reader := &deliveryFakeReader{card: usecase.PublicRacingCard{PublicFinanceRace: usecase.PublicFinanceRace{
+		Name: "試験特別", State: usecase.BettingClosed, Scheduled: scheduled, Cutoff: scheduled.Add(-5 * time.Minute),
+	}}}
+	for _, tc := range []struct {
+		name, existing string
+		deadlineAt     int
+		sends, edits   int
+	}{
+		{name: "send", sends: 1},
+		{name: "confirmed edit", existing: "345", edits: 1},
+		{name: "expires after intent", deadlineAt: 2},
+		{name: "expires before retry edit", existing: "345", deadlineAt: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &deliveryCloseStore{deliveryFakeStore: deliveryFakeStore{failCheckpoint: -1}, deadlineAt: tc.deadlineAt}
+			client := &deliveryCloseClient{}
+			worker := RacingDeliveryWorker{Store: store, Reader: reader, Client: client, Channel: "123", Guild: "999", Messages: true}
+			job := usecase.RacingDeliveryJob{Kind: "close", Subject: "2026-12-14/04", Destination: "123", MessageID: tc.existing}
+			err := worker.deliver(t.Context(), job)
+			if tc.deadlineAt > 0 && !errors.Is(err, usecase.ErrDeliveryDeadline) || tc.deadlineAt == 0 && err != nil {
+				t.Fatalf("unexpected delivery: %v", err)
+			}
+			if client.sends != tc.sends || client.edits != tc.edits {
+				t.Fatalf("sends/edits = %d/%d", client.sends, client.edits)
+			}
+			if tc.deadlineAt != 0 {
+				if store.job.SendUncertain {
+					t.Fatal("expiry should clear intent before making Discord requests")
+				}
+				return
+			}
+			if client.components == nil || len(client.components) != 0 || !store.job.NoticePublished {
+				t.Fatalf("close components or checkpoint: %#v / %+v", client.components, store.job)
+			}
+			for _, text := range []string{"試験特別", job.Subject, "20:55", "21:00", "購入・変更・取消の受付は終了"} {
+				if !strings.Contains(client.content, text) {
+					t.Fatalf("close message missing %q: %s", text, client.content)
+				}
+			}
+		})
 	}
 }

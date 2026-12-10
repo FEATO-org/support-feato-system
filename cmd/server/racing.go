@@ -180,7 +180,7 @@ func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB
 				}
 				return err
 			}
-			if !slices.Contains(allowed, settings.GuildID) || !settings.Notifications && !settings.RoleSync {
+			if !slices.Contains(allowed, settings.GuildID) {
 				return nil
 			}
 			var roles *interfaces.RacingRoleSync

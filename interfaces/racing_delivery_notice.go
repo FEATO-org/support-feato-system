@@ -9,12 +9,41 @@ import (
 	"github.com/FEATO-org/support-feato-system/usecase"
 )
 
+func racingCheckpointedNotice(kind string) bool {
+	return kind == "open" || kind == "close"
+}
+
 func (w *RacingDeliveryWorker) beforeRacingNotice(ctx context.Context, j usecase.RacingDeliveryJob) error {
 	if gate, ok := w.Store.(interface {
 		CheckDeliveryLease(context.Context, usecase.RacingDeliveryJob) error
 	}); ok {
 		if err := gate.CheckDeliveryLease(ctx, j); err != nil {
 			return err
+		}
+	}
+	if j.Kind == "open" || j.Kind == "reminder" || j.Kind == "close" {
+		if gate, ok := w.Store.(interface {
+			RaceNoticeEligibility(context.Context, usecase.RacingDeliveryJob, string) error
+		}); ok {
+			return gate.RaceNoticeEligibility(ctx, j, w.Guild)
+		}
+		if j.Kind == "close" {
+			return usecase.ErrFinanceState
+		}
+		if j.Kind == "reminder" {
+			gate, ok := w.Store.(interface {
+				ReminderEligible(context.Context, usecase.RacingDeliveryJob) (bool, error)
+			})
+			if !ok {
+				return usecase.ErrFinanceState
+			}
+			eligible, err := gate.ReminderEligible(ctx, j)
+			if err != nil {
+				return err
+			}
+			if !eligible {
+				return usecase.ErrDeliveryOutOfScope
+			}
 		}
 	}
 	if gate, ok := w.Store.(interface {
