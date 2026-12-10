@@ -12,6 +12,10 @@ Prepare は実行を開始した develop の SHA を使う。採番は JST の `
 
 CI は Go モジュール、テスト、vet、アプリケーションと本番用イメージのビルド、リリースロジックを検証する。同一リポジトリの deploy ブランチから main への PR では、予約、PR 作成者、head SHA とマージプレビューも照合する。Go バージョンは対象コミットの `.go-version` から取得する。既存 CodeQL の設定は維持する。
 
+通常 CI は main／develop 向けの PR（作成・更新・再オープン）または手動実行で起動し、マージ後の push では起動しない。同一 PR の古い CI は自動キャンセルする。develop 向け PR でマージプレビューの差分が README.md、ARCHITECTURE.md、EEW.md、docs/ 配下の Markdown のみに限定される場合、Go の検証とリリースロジックのテストは維持し、Docker Buildx と本番・マイグレーションイメージのビルドのみ省略する。差分を取得できない場合、main 向け PR、手動実行では全検証を実施する。Publish Release の検証と公開処理は従来どおり。
+
+通常 CI の push トリガー廃止に伴い、develop／main は PR 経由の変更を必須とし、CI の `verify` を必須チェックにする（main は `release-pr` も維持）。develop では最新ベースへの追従を必須とすることを推奨する。main ではリリース予約方式との整合性のため strict status check は無効のままとする。直接 push 等の例外時は手動 CI を実行する。
+
 ## 予約と正式公開の条件
 
 予約は `refs/tags/sfs-release/reservations/<version>` の注釈付き Git タグとして永続化する。予約は対象 SHA、準備時の main、Prepare run・attempt、App の数値 bot ID を記録する。正式 Prepare は予約 JSON に GitHub Artifact Attestation を発行し、CI、公開、再開で署名元 Workflow と develop の ref・SHA を照合する。予約と中止のタグは更新・削除を Ruleset で禁止する。同じバージョンや対象コミットは再予約できない。deploy ブランチの自動削除後も、予約タグ、attestation、マージ済み PR から復元できる。予約タグと GitHub の Attestations は保全する。ビルドの受け渡し用 Artifact が期限切れの場合は Resume で再ビルドする。
