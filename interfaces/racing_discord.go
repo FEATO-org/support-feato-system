@@ -183,6 +183,7 @@ func RacingDiscordCommands() []*discordgo.ApplicationCommand {
 		{Name: "race", Description: "FEATO競馬", Type: discordgo.ChatApplicationCommand,
 			Options: []*discordgo.ApplicationCommandOption{
 				racingSlash("next", "次競走と発売状況"),
+				racingSlash("course", "競馬場ガイド", racingCourseOption()),
 				racingSlash("schedule", "確定番組", page(), racingTextOption("week", "対象週の月曜日 YYYY-MM-DD（既定は今週）", false)),
 				racingSlash("bet", "単勝券を確認する", racingTextOption("action", "購入・変更・取消", true, "buy", "change", "cancel"),
 					racingIntOption("number", "馬番（購入・変更）", false, 1, 8), racingIntOption("stake", "金額 F$（10単位）", false, 10, 300)),
@@ -488,6 +489,9 @@ func (s *RacingDiscord) handlePrompt(ctx context.Context, custom string, actor r
 	p, err := s.tokens.claim(custom, actor, req, s.now())
 	if err != nil {
 		return "", nil, err
+	}
+	if strings.HasPrefix(p.action, "course:") {
+		return s.handleCoursePrompt(ctx, p, value)
 	}
 	if strings.HasPrefix(p.action, "page:") {
 		return s.handlePagePrompt(ctx, p)

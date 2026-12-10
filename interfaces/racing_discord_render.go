@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -240,7 +241,30 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 	switch call.root + "/" + call.name {
 	case "race/next":
 		c, err := s.reader.Next(ctx)
-		return racingCard(c), nil, err
+		if err != nil {
+			return "", nil, err
+		}
+		if !validRacingPublicRace(c.ID) {
+			return racingCard(c), nil, nil
+		}
+		return racingCard(c), []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{racingCourseButton(c.ID)}}}, nil
+	case "race/course":
+		option, supplied := call.options["name"]
+		if !supplied {
+			return s.courseList(ctx, actor, "")
+		}
+		if option == nil || option.Type != discordgo.ApplicationCommandOptionString {
+			return "", nil, usecase.ErrFinanceState
+		}
+		value, ok := option.Value.(string)
+		if !ok {
+			return "", nil, usecase.ErrFinanceState
+		}
+		id, err := strconv.Atoi(value)
+		if err != nil || strconv.Itoa(id) != value {
+			return "", nil, usecase.ErrFinanceState
+		}
+		return s.showCourse(ctx, actor, id, "")
 	case "race/schedule":
 		week := call.text("week")
 		var rows []usecase.PublicRacingCard

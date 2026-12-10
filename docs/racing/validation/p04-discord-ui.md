@@ -26,3 +26,9 @@ go test -race -mod=readonly -count=1 ./domain/fgb ./domain/racing ./usecase ./in
 隔離MariaDB 11.2.2、mysqldef 0.17.11。P3からの差分は公開同意テーブル1個と索引3個。適用後の `mysqldef --dry-run` は差分ゼロ。旧マスター・番組のSHA-256は移行前後で一致した。DB試験は専用の空スキーマを各 `SFS_RACING_P4_TEST_DSN`、`SFS_RACING_FINANCE_TEST_DSN`、`SFS_RACING_TEST_DSN`、`SFS_RACING_V9_TEST_DSN` に指定する。管理JSONの分母、期間境界、未精算・返還・改券の除外、ROIの各定義、版混在、訂正と融資・返済を手計算fixtureで確認した。隔離fixtureの `racing trial-report -week 2026-01-05` で成立1競走・成立購入1件・初回付与合計2000 F$と個人ID非出力を確認し、データ投入後のDDL再適用も差分ゼロだった。P3.1再現パッチは指定headからの隔離アーカイブに適用できることを確認した。
 
 実Discordのコマンド登録・投稿・ロール操作、運用規模のDB負荷、複数レプリカをまたぐ通知復旧は未検証。P5で定時実行と障害復旧の契約を接続する。[P4引き継ぎ](../handoff/p04.md)
+
+## 競馬場ガイド（#111）
+
+全6場の一覧、直接指定、セレクト、一覧への戻りをfake Discordで検証した。競走由来の操作は元競走を保持し、個別操作の本人・ギルド・チャンネル・期限を既存の確認トークンで照合する。発売案内と締切30分前の案内は同じコンポーネント生成を送信・編集に使う。
+
+隔離MariaDB 11.2.2では `TestRacingCourseGuideMariaDB` を実行し、全6場の諸元、次週・未凍結番組とそのマスターの参照、中止競走の凍結済み諸元の優先、未知の競走・コース、保存済みスナップショットの保持を確認した。実際のDiscordへのコマンド登録と投稿は検証環境に含めていない。
