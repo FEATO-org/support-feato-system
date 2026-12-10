@@ -51,12 +51,16 @@ type RacingCommandRegistrar interface {
 }
 
 type RacingDiscord struct {
-	reader   racingDiscordReader
-	finance  racingDiscordFinance
-	guild    string
-	mode     func(context.Context) (usecase.RacingMode, error)
-	now      func() time.Time
-	tokens   racingPromptRepository
+	reader     racingDiscordReader
+	finance    racingDiscordFinance
+	guild      string
+	mode       func(context.Context) (usecase.RacingMode, error)
+	now        func() time.Time
+	tokens     racingPromptRepository
+	dmSettings interface {
+		RacingDMSetting(context.Context, string) (bool, error)
+		SetRacingDMSetting(context.Context, string, string, bool) error
+	}
 	RoleSync func(context.Context, string, string) error
 }
 
@@ -84,6 +88,13 @@ func (s *RacingDiscord) ready(ctx context.Context) error {
 
 // SetPromptDB enables durable, cross-replica confirmation claims.
 func (s *RacingDiscord) SetPromptDB(db *sql.DB) { s.tokens = &racingDBPromptStore{db: db} }
+
+func (s *RacingDiscord) SetDMSettings(settings interface {
+	RacingDMSetting(context.Context, string) (bool, error)
+	SetRacingDMSetting(context.Context, string, string, bool) error
+}) {
+	s.dmSettings = settings
+}
 
 func (s *RacingDiscord) Register(ctx context.Context, client RacingCommandRegistrar) error {
 	if s.guild == "" {
@@ -183,10 +194,12 @@ func RacingDiscordCommands() []*discordgo.ApplicationCommand {
 		{Name: "race", Description: "FEATO競馬", Type: discordgo.ChatApplicationCommand,
 			Options: []*discordgo.ApplicationCommandOption{
 				racingSlash("next", "次競走と発売状況"),
+				racingSlash("course", "競馬場ガイド", racingCourseOption()),
 				racingSlash("schedule", "確定番組", page(), racingTextOption("week", "対象週の月曜日 YYYY-MM-DD（既定は今週）", false)),
 				racingSlash("bet", "単勝券を確認する", racingTextOption("action", "購入・変更・取消", true, "buy", "change", "cancel"),
 					racingIntOption("number", "馬番（購入・変更）", false, 1, 8), racingIntOption("stake", "金額 F$（10単位）", false, 10, 300)),
 				racingSlash("tickets", "自分の馬券"),
+				racingSlash("notifications", "馬券結果の本人DM設定", racingTextOption("action", "確認・有効・無効", true, "status", "on", "off")),
 				racingSlash("horse", "競走馬プロフィール", id()),
 				racingSlash("trainer", "調教師プロフィール", id()),
 				racingSlash("result", "確定結果", racingTextOption("race-id", "JST月曜と枠（YYYY-MM-DD/01）", true)),
@@ -420,6 +433,8 @@ func (s *RacingDiscord) Handle(ctx context.Context, client RacingInteractionClie
 			result, buttons, err = s.handlePublic(ctx, publicAction, publicRace, actor)
 		} else if custom != "" {
 			result, buttons, err = s.handlePrompt(ctx, custom, actor, i.ID, value)
+		} else if call.root == "race" && call.name == "notifications" {
+			result, err = s.racingDMSettingsCommand(ctx, call, actor, i.ID)
 		} else {
 			result, buttons, err = s.handleCommand(ctx, call, actor)
 		}
@@ -488,6 +503,9 @@ func (s *RacingDiscord) handlePrompt(ctx context.Context, custom string, actor r
 	p, err := s.tokens.claim(custom, actor, req, s.now())
 	if err != nil {
 		return "", nil, err
+	}
+	if strings.HasPrefix(p.action, "course:") {
+		return s.handleCoursePrompt(ctx, p, value)
 	}
 	if strings.HasPrefix(p.action, "page:") {
 		return s.handlePagePrompt(ctx, p)

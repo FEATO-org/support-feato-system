@@ -60,6 +60,10 @@ func (r *RacingDeliveryRepository) RetryAs(ctx context.Context, key, messageID s
 		} else if !settings.Notifications || destination != settings.ChannelID || created < financeMicros(settings.NotificationSince) {
 			return usecase.ErrFinanceState
 		}
+		j := usecase.RacingDeliveryJob{Key: key, Kind: kind, Subject: subject, Destination: destination, Created: financeTime(created)}
+		if err := r.guardTimedNoticeRetry(ctx, t.tx, j, settings.GuildID, financeMicros(t.now)); err != nil {
+			return err
+		}
 		if uncertain && existing == "" && messageID == "" && !confirmedAbsent {
 			return usecase.ErrFinanceState
 		}

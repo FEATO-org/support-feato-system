@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FEATO-org/support-feato-system/domain/racing"
 	"github.com/FEATO-org/support-feato-system/usecase"
 )
 
@@ -215,4 +216,11 @@ func (t *racingFinanceTx) WalkLedger(p usecase.RacingPeriod, user string, visit 
 		}
 	}
 	return rows.Err()
+}
+
+// MasterForWeek resolves the master associated with the saved schedule.
+func (t *racingFinanceTx) MasterForWeek(week string) (racing.Master, error) {
+	var raw string
+	err := t.tx.QueryRowContext(t.ctx, `SELECT m.snapshot FROM racing_schedules s JOIN racing_master m ON m.id=s.master_id WHERE s.week_start=?`, week).Scan(&raw)
+	return decodeRacingMaster(raw, err)
 }

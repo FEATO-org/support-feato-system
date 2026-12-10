@@ -2,6 +2,7 @@ package interfaces
 
 import (
 	"context"
+	"fmt"
 	"github.com/FEATO-org/support-feato-system/usecase"
 	"github.com/bwmarrin/discordgo"
 )
@@ -57,6 +58,15 @@ func (s *RacingDiscord) handlePagePrompt(ctx context.Context, p racingPrompt) (s
 		"page": {Type: discordgo.ApplicationCommandOptionInteger, Value: float64(p.cursor)},
 	}}
 	switch p.action {
+	case "page:result":
+		if !validRacingPublicRace(p.alias) {
+			return "", nil, errRacingPrompt
+		}
+		card, err := s.reader.Card(ctx, p.alias)
+		if err != nil {
+			return "", nil, err
+		}
+		return s.racingResultPage(card, p.actor, int(p.cursor))
 	case "page:schedule":
 		call.root, call.name = "race", "schedule"
 		if p.alias != "" {
@@ -78,4 +88,30 @@ func (s *RacingDiscord) handlePagePrompt(ctx context.Context, p racingPrompt) (s
 		return "", nil, errRacingPrompt
 	}
 	return s.handleCommand(ctx, call, p.actor)
+}
+
+func (s *RacingDiscord) racingResultPage(card usecase.PublicRacingCard, actor racingActor, page int) (string, []discordgo.MessageComponent, error) {
+	pages := racingNarrationPages(card)
+	if page < 1 || page > len(pages) {
+		return "", nil, errRacingPrompt
+	}
+	var buttons []discordgo.MessageComponent
+	for _, step := range []struct {
+		label string
+		page  int
+	}{{"前へ", page - 1}, {"次へ", page + 1}} {
+		if step.page < 1 || step.page > len(pages) || step.page > 100 {
+			continue
+		}
+		id, err := s.flowToken(racingPrompt{actor: actor, action: "page:result", alias: card.ID, cursor: int64(step.page)})
+		if err != nil {
+			return "", nil, err
+		}
+		buttons = append(buttons, discordgo.Button{Label: step.label, Style: discordgo.SecondaryButton, CustomID: id})
+	}
+	var components []discordgo.MessageComponent
+	if len(buttons) > 0 {
+		components = []discordgo.MessageComponent{discordgo.ActionsRow{Components: buttons}}
+	}
+	return fmt.Sprintf("**競走 %s | %d / %d ページ**\n%s", card.ID, page, len(pages), pages[page-1]), components, nil
 }

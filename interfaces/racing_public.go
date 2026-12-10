@@ -36,11 +36,34 @@ func RacingPublicButtons(raceID string) []discordgo.MessageComponent {
 		discordgo.Button{Label: "出走表", Style: discordgo.SecondaryButton, CustomID: racingPublicPrefix + "card:" + raceID},
 		discordgo.Button{Label: "購入済み馬券", Style: discordgo.SecondaryButton, CustomID: racingPublicPrefix + "tickets:" + raceID},
 		discordgo.Button{Label: "馬券購入・変更・取消", Style: discordgo.PrimaryButton, CustomID: racingPublicPrefix + "bet:" + raceID},
+		racingCourseButton(raceID),
 	}}}
+}
+
+func racingCardButtons(raceID string) []discordgo.MessageComponent {
+	buttons := RacingPublicButtons(raceID)
+	if len(buttons) == 0 {
+		return nil
+	}
+	row := buttons[0].(discordgo.ActionsRow)
+	row.Components = row.Components[1:]
+	return []discordgo.MessageComponent{row}
+}
+
+func racingResultButtons(raceID string) []discordgo.MessageComponent {
+	buttons := racingCardButtons(raceID)
+	if len(buttons) == 0 {
+		return nil
+	}
+	row := buttons[0].(discordgo.ActionsRow)
+	row.Components = row.Components[:1]
+	return []discordgo.MessageComponent{row}
 }
 
 func (s *RacingDiscord) handlePublic(ctx context.Context, action, race string, actor racingActor) (string, []discordgo.MessageComponent, error) {
 	switch action {
+	case "course":
+		return s.raceCourse(ctx, actor, race)
 	case "card":
 		card, err := s.reader.Card(ctx, race)
 		return racingCard(card), nil, err
@@ -58,11 +81,28 @@ func (s *RacingDiscord) handlePublic(ctx context.Context, action, race string, a
 		if err != nil {
 			return "", nil, err
 		}
-		return fmt.Sprintf("**本人の馬券** `%s`\n%s｜%d F$｜%s倍｜%s｜払戻 %d F$",
-			t.RaceID, t.Horse, t.Stake, racingOdds(t.OddsTenths), racingTicketStatuses[t.Status], t.Payout), nil, nil
+		status := racingTicketStatuses[t.Status]
+		if t.Status == usecase.TicketOpen {
+			card, cardErr := s.reader.Card(ctx, race)
+			if cardErr != nil {
+				return "", nil, cardErr
+			}
+			if card.Result != nil || card.Cancelled {
+				status = "払戻処理中"
+			}
+		}
+		text := fmt.Sprintf("**本人の馬券** `%s`\n%s｜購入額 %d F$｜%s倍｜%s", t.RaceID, t.Horse, t.Stake, racingOdds(t.OddsTenths), status)
+		if t.Status == usecase.TicketWon || t.Status == usecase.TicketLost || t.Status == usecase.TicketRefunded {
+			text += fmt.Sprintf("｜払戻 %d F$｜純収支 %+d F$", t.Payout, t.Payout-t.Stake)
+		}
+		return text, nil, nil
 	case "bet":
 		return s.startBetFlow(ctx, race, actor)
 	default:
 		return "", nil, errRacingPrompt
 	}
+}
+
+func racingCourseButton(raceID string) discordgo.Button {
+	return discordgo.Button{Label: "競馬場詳細", Style: discordgo.SecondaryButton, CustomID: racingPublicPrefix + "course:" + raceID}
 }

@@ -203,10 +203,58 @@ CREATE TABLE racing_delivery_jobs (
   message_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
   stage INT NOT NULL DEFAULT 0,
   send_uncertain BOOLEAN NOT NULL DEFAULT FALSE,
+  published_us BIGINT NOT NULL DEFAULT 0,
   last_error VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
   created_us BIGINT NOT NULL,
   updated_us BIGINT NOT NULL,
   KEY ix_racing_delivery_due (`status`, due_us, lease_until_us)
+) ENGINE=InnoDB;
+
+CREATE TABLE racing_pnl_settings (
+  id TINYINT PRIMARY KEY CHECK (id = 1),
+  enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  enabled_since_us BIGINT NOT NULL DEFAULT 0,
+  updated_us BIGINT NOT NULL DEFAULT 0
+) ENGINE=InnoDB;
+
+CREATE TABLE racing_dm_settings (
+  discord_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+  enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  enabled_since_us BIGINT NOT NULL DEFAULT 0,
+  updated_us BIGINT NOT NULL DEFAULT 0
+) ENGINE=InnoDB;
+
+CREATE TABLE racing_dm_control (
+  id TINYINT PRIMARY KEY CHECK (id = 1),
+  enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  updated_us BIGINT NOT NULL DEFAULT 0
+) ENGINE=InnoDB;
+
+CREATE TABLE racing_dm_delivery_jobs (
+  race_id CHAR(13) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  discord_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `status` VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  attempts INT NOT NULL DEFAULT 0,
+  due_us BIGINT NOT NULL DEFAULT 0,
+  lease_token CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+  lease_until_us BIGINT NOT NULL DEFAULT 0,
+  channel_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+  message_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+  send_uncertain BOOLEAN NOT NULL DEFAULT FALSE,
+  last_error VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+  created_us BIGINT NOT NULL,
+  updated_us BIGINT NOT NULL,
+  PRIMARY KEY (race_id, discord_id),
+  KEY ix_racing_dm_due (`status`, due_us, lease_until_us)
+) ENGINE=InnoDB;
+
+CREATE TABLE racing_pnl_delivery_pages (
+  job_key VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+  root_key VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  page_no INT NOT NULL,
+  page_count INT NOT NULL,
+  content TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+  UNIQUE KEY uq_racing_pnl_page (root_key, page_no)
 ) ENGINE=InnoDB;
 
 -- Short-lived, actor-bound Discord confirmations; interaction_id is claimed atomically.
