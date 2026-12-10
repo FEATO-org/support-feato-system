@@ -17,3 +17,7 @@ FEATO競馬の [設計 v0.2](docs/racing/design.md)、[技術設計](docs/racing
 `/race next` で出走表、`/race bet` で馬番・金額を指定して確認します。本人の馬券は `/race tickets`、FGBの参加・残高・履歴は `/fgb` にあります。ランキングはFGB参加とは別の公開同意制です。
 
 管理者は既存の `RACING_DB_DSN` で読み取り専用の `racing trial-report -week last`、`-week YYYY-MM-DD`（JST月曜）、`-from YYYY-MM-DD -until YYYY-MM-DD`（開始を含み終了を除く）を実行できます。期間省略は累計です。現行オッズ1は購入・換金・外部移転のできないF$での試験運用に限る条件付き採用です。無作為回収率の未達と、単純な人気・階級戦略の偏りを試験レビューで確認します。[P4操作・境界・引き継ぎ](docs/racing/handoff/p04.md)
+
+## DB接続設定
+
+Bot・競馬管理CLIの `DBPASSWORD` / `DBPASSWORD_FILE` の設定とDocker Swarm Secretへの移行は [DB接続パスワード設定](docs/database-connection.md) を参照してください。

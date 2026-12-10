@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/go-sql-driver/mysql"
@@ -39,4 +41,29 @@ func TestOpenRacingDBSettings(t *testing.T) {
 	if err != nil || parsed.Passwd != cfg.Passwd || parsed.DBName != "sfs" {
 		t.Fatalf("round trip failed: %v", err)
 	}
+}
+
+func TestOpenRacingDBPasswordFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "password")
+	if err := os.WriteFile(path, []byte("test-secret\n"), 0600); err != nil {
+		t.Fatal("cannot create password fixture")
+	}
+	env := map[string]string{"DBUSER": "app", "DBHOST": "127.0.0.1:3306", "DBPASSWORD_FILE": path}
+	getenv := func(k string) string { return env[k] }
+	db, err := openRacingDB(getenv)
+	if err != nil {
+		t.Fatal("file configuration failed")
+	}
+	db.Close()
+	env["DBPASSWORD"] = "conflict"
+	if db, err := openRacingDB(getenv); err == nil {
+		db.Close()
+		t.Fatal("conflicting configuration accepted")
+	}
+	env["RACING_DB_DSN"] = "u:p@tcp(127.0.0.1:3306)/isolated"
+	db, err = openRacingDB(getenv)
+	if err != nil {
+		t.Fatal("independent DSN override changed")
+	}
+	db.Close()
 }
