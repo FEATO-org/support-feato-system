@@ -96,6 +96,9 @@ func deliveryBackoff(attempt int) time.Duration {
 	return delay
 }
 func deliveryFailure(err error, attempt int) string {
+	if errors.Is(err, usecase.ErrDeliveryOutOfScope) {
+		return "out_of_scope"
+	}
 	if errors.Is(err, errRacingWeeklyTooLong) {
 		return "permanent"
 	}
@@ -151,6 +154,9 @@ func (w *RacingDeliveryWorker) deliver(ctx context.Context, j usecase.RacingDeli
 		}
 		return nil
 	}
+	if j.Kind == "result" && !j.PublishedAt.IsZero() {
+		return nil
+	}
 	if !w.Messages || j.Destination != w.Channel {
 		return usecase.ErrFinanceState
 	}
@@ -193,42 +199,44 @@ func (w *RacingDeliveryWorker) deliver(ctx context.Context, j usecase.RacingDeli
 			return nil
 		}
 	}
+	if j.ManualRetry && j.MessageID != "" && j.Kind == "result" {
+		validation, ok := w.Client.(interface {
+			VerifyRacingNoticeMessage(context.Context, string, string, string) error
+		})
+		if !ok {
+			return ErrRacingDeliveryPermission
+		}
+		if err := validation.VerifyRacingNoticeMessage(ctx, w.Channel, j.MessageID, j.Subject); err != nil {
+			return err
+		}
+	}
 	if j.Kind == "result" {
 		card, err := w.Reader.Card(ctx, j.Subject)
 		if err != nil {
 			return err
 		}
 		if card.PreActivationSkip {
-			return nil
+			return usecase.ErrDeliveryOutOfScope
 		}
-		if time.Since(card.Scheduled) > 2*time.Minute && j.MessageID != "" {
-			if err := w.Client.EditRacingMessage(ctx, w.Channel, j.MessageID, limitRacingText(racingResult(card))); err != nil {
-				return err
-			}
-			return nil
-		}
-		narrator := RacingNarrator{Reader: w.Reader, Client: w.Client, Channel: w.Channel, Summary: time.Since(card.Scheduled) > 2*time.Minute,
+
+		narrator := RacingNarrator{Reader: w.Reader, Client: w.Client, Channel: w.Channel, Summary: j.ManualRetry || time.Since(card.Scheduled) > 2*time.Minute,
 			BeforeSend: func(ctx context.Context) error {
-				if gate, ok := w.Store.(interface {
-					MessageEligible(context.Context, usecase.RacingDeliveryJob, string) (bool, error)
-				}); ok {
-					eligible, err := gate.MessageEligible(ctx, j, w.Guild)
-					if err != nil {
+				if w.ValidateMessage != nil {
+					if err := w.ValidateMessage(ctx, w.Guild, w.Channel); err != nil {
 						return err
 					}
-					if !eligible {
-						return ErrRacingDeliveryPermission
-					}
 				}
-				if w.ValidateMessage != nil {
-					return w.ValidateMessage(ctx, w.Guild, w.Channel)
-				}
-				return nil
+				return w.beforeRacingNotice(ctx, j)
 			},
 			Checkpoint: func(ctx context.Context, p RacingNarrationProgress) error {
 				j.MessageID = p.MessageID
 				j.Stage = p.NextStage
 				j.SendUncertain = p.SendUncertain
+				_, structured := w.Client.(interface {
+					SendRacingNarration(context.Context, string, string, []discordgo.MessageComponent) (string, error)
+					EditRacingNarration(context.Context, string, string, string, []discordgo.MessageComponent) error
+				})
+				j.ResultPublished = p.Complete && structured
 				return w.Store.Checkpoint(ctx, j)
 			}}
 		_, err = narrator.Narrate(ctx, j.Subject, RacingNarrationProgress{RaceID: j.Subject, Channel: w.Channel, MessageID: j.MessageID, NextStage: j.Stage, SendUncertain: j.SendUncertain})
@@ -395,7 +403,7 @@ func (w *RacingDeliveryWorker) deliver(ctx context.Context, j usecase.RacingDeli
 	}
 	var components []discordgo.MessageComponent
 	if j.Kind == "open" || j.Kind == "reminder" {
-		components = RacingPublicButtons(j.Subject)
+		components = racingCardButtons(j.Subject)
 	}
 	notice, structured := w.Client.(interface {
 		SendRacingNotice(context.Context, string, string, []discordgo.MessageComponent) (string, error)

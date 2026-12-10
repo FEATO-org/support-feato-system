@@ -270,7 +270,10 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 		return strings.Join(lines, "\n"), buttons, err
 	case "race/result":
 		c, err := s.reader.Card(ctx, call.text("race-id"))
-		return racingResult(c), nil, err
+		if err != nil {
+			return "", nil, err
+		}
+		return s.racingResultPage(c, actor, 1)
 	case "race/horse", "race/trainer":
 		trainer := call.name == "trainer"
 		p, err := s.reader.Profile(ctx, call.integer("id"), trainer)

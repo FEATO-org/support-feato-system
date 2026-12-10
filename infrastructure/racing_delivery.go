@@ -51,7 +51,7 @@ func (r *RacingDeliveryRepository) Reconcile(ctx context.Context, channel, guild
 		}
 		_, err = tx.ExecContext(ctx, `INSERT IGNORE INTO racing_delivery_jobs (job_key,kind,subject,destination,status,created_us,updated_us)
             SELECT CONCAT('result:',r.id,':',?), 'result',r.id,?,'pending',?,? FROM racing_finance_races r JOIN racing_operations o ON o.id=1 AND r.week_start>=o.first_week JOIN racing_settings s ON s.id=1 AND s.notifications=1 AND s.channel_id=?
-            WHERE r.state IN ('ResultConfirmed','Settled','Cancelled','Refunded') AND r.pre_activation_skip=0 AND r.result_ready_us>=COALESCE(NULLIF(s.notification_since_us,0),s.updated_us)`, channel, channel, now.UnixMicro(), now.UnixMicro(), channel)
+            WHERE r.state IN ('ResultConfirmed','Settled','Cancelled','Refunded') AND r.pre_activation_skip=0 AND r.result_ready_us>0 AND r.result_ready_us>=COALESCE(NULLIF(s.notification_since_us,0),s.updated_us)`, channel, channel, now.UnixMicro(), now.UnixMicro(), channel)
 		if err != nil {
 			return err
 		}
@@ -98,9 +98,9 @@ func (r *RacingDeliveryRepository) Claim(ctx context.Context, lease time.Duratio
 	if err != nil {
 		return job, false, err
 	}
-	var created int64
-	err = tx.QueryRowContext(ctx, `SELECT job_key,kind,subject,destination,attempts,message_id,stage,send_uncertain,created_us FROM racing_delivery_jobs
-		WHERE ((status='pending' AND due_us<=?) OR (status='working' AND lease_until_us<=?)) AND ((kind='role' AND destination=? AND job_key=CONCAT('role:',subject,':',?,':',?)) OR (kind<>'role' AND destination=?)) ORDER BY created_us,job_key LIMIT 1 FOR UPDATE`, now.UnixMicro(), now.UnixMicro(), guild, guild, role, channel).Scan(&job.Key, &job.Kind, &job.Subject, &job.Destination, &job.Attempts, &job.MessageID, &job.Stage, &job.SendUncertain, &created)
+	var created, published int64
+	err = tx.QueryRowContext(ctx, `SELECT job_key,kind,subject,destination,attempts,message_id,stage,send_uncertain,created_us,published_us,last_error='manual_retry' FROM racing_delivery_jobs
+		WHERE ((status='pending' AND due_us<=?) OR (status='working' AND lease_until_us<=?)) AND ((kind='role' AND destination=? AND job_key=CONCAT('role:',subject,':',?,':',?)) OR (kind<>'role' AND destination=?)) ORDER BY created_us,job_key LIMIT 1 FOR UPDATE`, now.UnixMicro(), now.UnixMicro(), guild, guild, role, channel).Scan(&job.Key, &job.Kind, &job.Subject, &job.Destination, &job.Attempts, &job.MessageID, &job.Stage, &job.SendUncertain, &created, &published, &job.ManualRetry)
 	if errors.Is(err, sql.ErrNoRows) {
 		return job, false, nil
 	}
@@ -108,7 +108,8 @@ func (r *RacingDeliveryRepository) Claim(ctx context.Context, lease time.Duratio
 		return job, false, err
 	}
 	job.Token = hex.EncodeToString(token)
-	job.Created = time.UnixMicro(created).UTC()
+	job.Created, job.PublishedAt = financeTime(created), financeTime(published)
+	job.ResultPublished = job.Kind == "result" && published > 0
 	job.Attempts++
 	_, err = tx.ExecContext(ctx, `UPDATE racing_delivery_jobs SET status='working',attempts=?,lease_token=?,lease_until_us=?,updated_us=? WHERE job_key=?`, job.Attempts, job.Token, now.Add(lease).UnixMicro(), now.UnixMicro(), job.Key)
 	if err != nil {
@@ -121,7 +122,13 @@ func (r *RacingDeliveryRepository) Claim(ctx context.Context, lease time.Duratio
 }
 
 func (r *RacingDeliveryRepository) Checkpoint(ctx context.Context, j usecase.RacingDeliveryJob) error {
-	result, err := r.db.ExecContext(ctx, `UPDATE racing_delivery_jobs SET message_id=?,stage=?,send_uncertain=?,updated_us=TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',UTC_TIMESTAMP(6)) WHERE job_key=? AND status='working' AND lease_token=? AND lease_until_us>TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',UTC_TIMESTAMP(6))`, j.MessageID, j.Stage, j.SendUncertain, j.Key, j.Token)
+	if j.ResultPublished && (j.Kind != "result" || j.SendUncertain || j.MessageID == "") {
+		return usecase.ErrFinanceState
+	}
+	result, err := r.db.ExecContext(ctx, `UPDATE racing_delivery_jobs SET message_id=?,stage=?,send_uncertain=?,
+		published_us=IF(published_us=0 AND kind='result' AND ?,TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',UTC_TIMESTAMP(6)),published_us),
+		updated_us=TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',UTC_TIMESTAMP(6)) WHERE job_key=? AND status='working' AND lease_token=? AND lease_until_us>TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',UTC_TIMESTAMP(6))`,
+		j.MessageID, j.Stage, j.SendUncertain, j.ResultPublished, j.Key, j.Token)
 	if err != nil {
 		return err
 	}
@@ -147,7 +154,7 @@ func (r *RacingDeliveryRepository) Finish(ctx context.Context, j usecase.RacingD
 		return err
 	}
 	next := "done"
-	if status != "" {
+	if status != "" && status != "out_of_scope" {
 		next = "pending"
 	}
 	if status == "permanent" || status == "uncertain" || status == "message_missing" || status == "permission" || status == "role_unsafe" || status == "member_missing" {
@@ -249,4 +256,19 @@ func (r *RacingDeliveryRepository) RoleEligible(ctx context.Context, guild, role
 	var eligible bool
 	err := r.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM racing_settings WHERE id=1 AND role_sync=1 AND guild_id=? AND role_id=?)`, guild, role).Scan(&eligible)
 	return eligible, err
+}
+
+func (r *RacingDeliveryRepository) CheckDeliveryLease(ctx context.Context, j usecase.RacingDeliveryJob) error {
+	var leased bool
+	err := r.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM racing_delivery_jobs
+		WHERE job_key=? AND status='working' AND lease_token=?
+		AND lease_until_us>TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',UTC_TIMESTAMP(6)))`,
+		j.Key, j.Token).Scan(&leased)
+	if err != nil {
+		return err
+	}
+	if !leased {
+		return usecase.ErrDeliveryLease
+	}
+	return nil
 }

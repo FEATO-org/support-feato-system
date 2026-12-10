@@ -203,6 +203,7 @@ CREATE TABLE racing_delivery_jobs (
   message_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
   stage INT NOT NULL DEFAULT 0,
   send_uncertain BOOLEAN NOT NULL DEFAULT FALSE,
+  published_us BIGINT NOT NULL DEFAULT 0,
   last_error VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
   created_us BIGINT NOT NULL,
   updated_us BIGINT NOT NULL,

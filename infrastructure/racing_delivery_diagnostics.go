@@ -19,10 +19,10 @@ type RacingDeliveryDiagnostic struct {
 
 func (r *RacingDeliveryRepository) Diagnostics(ctx context.Context) (RacingDeliveryDiagnostic, error) {
 	out := RacingDeliveryDiagnostic{Groups: []RacingDeliverySummary{}, FailedMessageKeys: []string{}}
-	rows, err := r.db.QueryContext(ctx, `SELECT kind,status,last_error,COUNT(*),
+	rows, err := r.db.QueryContext(ctx, `SELECT kind,status,CASE WHEN kind='result' AND status='done' AND published_us=0 AND last_error='' THEN 'unproven' ELSE last_error END AS failure,COUNT(*),
 		SUM(status='working' AND lease_until_us<=TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',UTC_TIMESTAMP(6))),
 		MIN(CASE WHEN status='working' THEN lease_until_us ELSE due_us END), MIN(updated_us), MAX(attempts)
-		FROM racing_delivery_jobs GROUP BY kind,status,last_error ORDER BY kind,status,last_error`)
+		FROM racing_delivery_jobs GROUP BY kind,status,failure ORDER BY kind,status,failure`)
 	if err != nil {
 		return out, err
 	}
