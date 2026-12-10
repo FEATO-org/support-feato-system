@@ -218,10 +218,10 @@ func TestRacingCourseButtonDeliveryAndRecovery(t *testing.T) {
 					t.Fatalf("components: %+v", client.components)
 				}
 				row := client.components[0].(discordgo.ActionsRow)
-				if len(row.Components) != 4 {
+				if len(row.Components) != 3 {
 					t.Fatalf("buttons: %+v", row.Components)
 				}
-				want := []string{"card", "tickets", "bet", "course"}
+				want := []string{"tickets", "bet", "course"}
 				for i, action := range want {
 					button := row.Components[i].(discordgo.Button)
 					if button.CustomID != racingPublicPrefix+action+":"+card.ID {
