@@ -23,6 +23,12 @@ func NewRacingFinanceRepository(db *sql.DB) *RacingFinanceRepository {
 }
 
 func financeDatabaseTime(ctx context.Context, tx *sql.Tx) (time.Time, error) {
+	return racingDatabaseTime(ctx, tx)
+}
+
+func racingDatabaseTime(ctx context.Context, tx interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) (time.Time, error) {
 	var micros int64
 	err := tx.QueryRowContext(ctx, "SELECT TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',UTC_TIMESTAMP(6))").Scan(&micros)
 	return financeTime(micros), err

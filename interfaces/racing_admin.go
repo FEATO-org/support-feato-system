@@ -38,8 +38,10 @@ type racingAdminPrompt struct {
 	Activation                   usecase.RacingActivation
 	Correction                   usecase.FinanceCorrection
 	RaceID, Reason               string
+	DMUser                       string
 	DeliveryKey, DeliveryMessage string
 	DeliveryAbsent               bool
+	PNLEnabled                   bool
 }
 type racingAdminConfirmations interface {
 	SaveAdminConfirmation(context.Context, usecase.RacingAdminConfirmation) error
@@ -91,6 +93,9 @@ func RacingAdminCommand() *discordgo.ApplicationCommand {
 		racingSlash("activate", "開催開始を確認"), racingSlash("suspend", "受付停止"), racingSlash("resume", "受付再開"), racingSlash("audit", "金融整合性を確認"),
 		racingSlash("reconcile", "安全な再照合を実行"), racingSlash("delivery", "配送状況を確認"),
 		racingSlash("delivery-retry", "失敗した配送を照合し再試行", racingTextOption("job", "配送ジョブキー", true), racingTextOption("message-id", "送信済みと確認したメッセージID", false), &discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionBoolean, Name: "confirmed-absent", Description: "送信がないと確認済み", Required: false}),
+		racingSlash("pnl", "競走別収支の公開設定", boolean("enabled", "事前告知後に有効化")),
+		racingSlash("result-dm", "馬券結果DMの全体設定", boolean("enabled", "本人DMを有効にする")),
+		racingSlash("dm-retry", "照合済みの本人DMを再試行", racingTextOption("race-id", "競走ID", true), &discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionUser, Name: "user", Description: "通知先の本人", Required: true}, racingTextOption("message-id", "送信済みと確認したメッセージID", false), &discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionBoolean, Name: "confirmed-absent", Description: "送信がないと確認済み", Required: false}),
 		racingSlash("report", "指定週の試験集計", racingTextOption("week", "月曜日 YYYY-MM-DD", true)),
 		racingSlash("cancel-race", "競走の中止を確認", racingTextOption("race-id", "競走ID YYYY-MM-DD/01", true), racingTextOption("reason", "中止理由", true)),
 		racingSlash("correct", "監査付き金融訂正を確認", &discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionUser, Name: "user", Description: "対象利用者", Required: true},
@@ -208,6 +213,33 @@ func (a *RacingAdminDiscord) Handle(ctx context.Context, c RacingInteractionClie
 			} else {
 				err = a.delivery.RetryAs(ctx, p.DeliveryKey, p.DeliveryMessage, p.DeliveryAbsent, admin)
 			}
+		case "pnl":
+			settings, ok := a.store.(interface {
+				SetRacingPNLEnabled(context.Context, bool, usecase.RacingAdminActor) error
+			})
+			if !ok {
+				err = errors.New("pnl settings unavailable")
+			} else {
+				err = settings.SetRacingPNLEnabled(ctx, p.PNLEnabled, admin)
+			}
+		case "result-dm":
+			settings, ok := a.store.(interface {
+				SetRacingDMEnabled(context.Context, bool, usecase.RacingAdminActor) error
+			})
+			if !ok {
+				err = errors.New("dm settings unavailable")
+			} else {
+				err = settings.SetRacingDMEnabled(ctx, p.PNLEnabled, admin)
+			}
+		case "dm-retry":
+			delivery, ok := a.delivery.(interface {
+				RetryDMAs(context.Context, string, string, string, bool, usecase.RacingAdminActor) error
+			})
+			if !ok {
+				err = errors.New("dm retry unavailable")
+			} else {
+				err = delivery.RetryDMAs(ctx, p.RaceID, p.DMUser, p.DeliveryMessage, p.DeliveryAbsent, admin)
+			}
 		default:
 			err = errors.New("unknown confirmation")
 		}
@@ -234,6 +266,50 @@ func (a *RacingAdminDiscord) Handle(ctx context.Context, c RacingInteractionClie
 		return true, c.Edit(ctx, i, "先に /race-admin setup を実行してください。", nil)
 	}
 	switch sub.Name {
+	case "dm-retry":
+		race, user := opts["race-id"], opts["user"]
+		if race == nil || user == nil {
+			break
+		}
+		raceID, raceOK := race.Value.(string)
+		userID, userOK := user.Value.(string)
+		if !raceOK || !userOK || !validRacingPublicRace(raceID) || !validRacingDiscordID(userID) {
+			break
+		}
+		message, absent := "", false
+		if opt := opts["message-id"]; opt != nil {
+			message, _ = opt.Value.(string)
+		}
+		if opt := opts["confirmed-absent"]; opt != nil {
+			absent, _ = opt.Value.(bool)
+		}
+		if message != "" && !validRacingDiscordID(message) || message != "" && absent {
+			break
+		}
+		msg = "本人DMの送信状態を照合済みとして再試行します。"
+		buttons, err = a.prompt(ctx, actor, racingAdminPrompt{Action: "dm-retry", RaceID: raceID, DMUser: userID, DeliveryMessage: message, DeliveryAbsent: absent})
+	case "result-dm":
+		option := opts["enabled"]
+		if option == nil {
+			break
+		}
+		enabled, ok := option.Value.(bool)
+		if !ok {
+			break
+		}
+		msg = fmt.Sprintf("本人DMの全体設定を %t に変更します。", enabled)
+		buttons, err = a.prompt(ctx, actor, racingAdminPrompt{Action: "result-dm", PNLEnabled: enabled})
+	case "pnl":
+		option := opts["enabled"]
+		if option == nil {
+			break
+		}
+		enabled, ok := option.Value.(bool)
+		if !ok {
+			break
+		}
+		msg = fmt.Sprintf("競走別収支の公開を %t に設定します。有効化する場合、事前にサーバーへ告知してください。有効化後に発売した競走から適用します。", enabled)
+		buttons, err = a.prompt(ctx, actor, racingAdminPrompt{Action: "pnl", PNLEnabled: enabled})
 	case "setup":
 		ch, role, n, s := opts["channel"], opts["role"], opts["notifications"], opts["role-sync"]
 		if ch == nil || role == nil || n == nil || s == nil {

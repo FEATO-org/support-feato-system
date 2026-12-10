@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 
 	"github.com/FEATO-org/support-feato-system/usecase"
 	"github.com/bwmarrin/discordgo"
@@ -73,30 +73,29 @@ func racingNarrationStages(r usecase.PublicRacingCard) []string {
 	if r.Result == nil {
 		return nil
 	}
-	names := map[int]string{}
-	for _, e := range r.Entries {
-		names[e.HorseID] = e.Name
+	blocks := racingNarrationBlocks(r)
+	out := make([]string, 0, 6)
+	text := fmt.Sprintf("**%s** | %s", r.Name, r.ID)
+	for _, block := range blocks {
+		text += "\n\n" + block
+		out = append(out, text)
 	}
-	titles := map[string]string{"start": "発走", "early": "序盤", "middle": "中盤", "straight": "最後の直線", "finish": "ゴール前"}
-	labels := map[string]string{"start_delay": "出遅れ", "recovery_success": "立て直し", "recovery_failure": "立て直せず",
-		"flow": "流れに任せる", "drop": "位置を下げる", "fall_back": "後方へ", "pulling": "掛かる",
-		"runaway": "大きくリード", "move_up": "進出", "early": "早仕掛け", "standard": "仕掛け", "late": "遅仕掛け",
-		"blocked": "進路が塞がる", "fade": "失速", "duel": "競り合い"}
-	var out []string
-	title := fmt.Sprintf("**%s** | %s", r.Name, r.ID)
-	for _, key := range []string{"start", "early", "middle", "straight", "finish"} {
-		var lines []string
-		for _, e := range r.Result.Events {
-			if e.Phase == key && labels[e.Type] != "" && names[e.HorseID] != "" {
-				lines = append(lines, names[e.HorseID]+"　"+labels[e.Type])
+	winner := ""
+	var first []int
+	for _, finish := range r.Result.Finish {
+		if finish.Rank == 1 {
+			first = append(first, finish.HorseID)
+		}
+	}
+	if len(first) == 1 {
+		for _, entry := range r.Entries {
+			if entry.HorseID == first[0] {
+				winner = fmt.Sprintf("%d番%sが1着でゴールイン！\n", entry.Number, entry.Name)
+				break
 			}
 		}
-		if len(lines) == 0 {
-			lines = append(lines, "この区間の公開イベント記録はありません。")
-		}
-		out = append(out, limitRacingText(title+"\n**"+titles[key]+"**\n"+strings.Join(lines, "\n")))
 	}
-	return append(out, racingResult(r))
+	return append(out, text+"\n\n**確定着順**\n"+winner+racingResult(r))
 }
 
 type racingRateLimit struct{ delay time.Duration }
@@ -170,8 +169,17 @@ func (n *RacingNarrator) Narrate(ctx context.Context, id string, previous Racing
 		return p, err
 	}
 	stages := racingNarrationStages(race)
-	if n.Summary && len(stages) > 0 && p.MessageID == "" {
-		stages = stages[len(stages)-1:]
+	if len(stages) > 0 && len(utf16.Encode([]rune(racingPublicNarration(stages[len(stages)-1], race, true)))) > 5900 {
+		return p, errors.New("racing result exceeds Discord embed limits")
+	}
+	if n.Summary && len(stages) > 0 {
+		// Existing stage numbers came from older versions; a recovery edit is
+		// always the full final message and gets a new final checkpoint.
+		if p.MessageID != "" {
+			p.NextStage = len(stages) - 1
+		} else {
+			stages = stages[len(stages)-1:]
+		}
 	}
 	if len(stages) == 0 || p.NextStage >= len(stages) || p.NextStage != 0 && p.MessageID == "" {
 		return p, usecase.ErrFinanceState
@@ -195,12 +203,23 @@ func (n *RacingNarrator) Narrate(ctx context.Context, id string, previous Racing
 		if err := ctx.Err(); err != nil {
 			return p, err
 		}
-		if p.NextStage > 0 {
+		if p.NextStage > 0 && !n.Summary {
 			if err := wait(ctx, duration/time.Duration(len(stages)-1)); err != nil {
 				return p, err
 			}
 		}
-		stage := limitRacingText(stages[p.NextStage])
+		stage := racingPublicNarration(stages[p.NextStage], race, p.NextStage == len(stages)-1)
+		if len(utf16.Encode([]rune(stage))) > 5900 {
+			return p, errors.New("racing result exceeds Discord embed limits")
+		}
+		components := []discordgo.MessageComponent{}
+		if p.NextStage == len(stages)-1 {
+			components = racingResultButtons(id)
+		}
+		notice, structured := n.Client.(interface {
+			SendRacingNarration(context.Context, string, string, []discordgo.MessageComponent) (string, error)
+			EditRacingNarration(context.Context, string, string, string, []discordgo.MessageComponent) error
+		})
 		if p.MessageID == "" {
 			if n.Checkpoint != nil {
 				p.SendUncertain = true
@@ -215,7 +234,11 @@ func (n *RacingNarrator) Narrate(ctx context.Context, id string, previous Racing
 						return e
 					}
 				}
-				p.MessageID, e = n.Client.SendRacingMessage(ctx, n.Channel, stage)
+				if structured {
+					p.MessageID, e = notice.SendRacingNarration(ctx, n.Channel, stage, components)
+				} else {
+					p.MessageID, e = n.Client.SendRacingMessage(ctx, n.Channel, stage)
+				}
 				return e
 			}); err != nil {
 				p.SendUncertain = errors.Is(err, ErrRacingNarrationUncertain)
@@ -233,6 +256,9 @@ func (n *RacingNarrator) Narrate(ctx context.Context, id string, previous Racing
 				if err := n.BeforeSend(ctx); err != nil {
 					return err
 				}
+			}
+			if structured {
+				return notice.EditRacingNarration(ctx, n.Channel, p.MessageID, stage, components)
 			}
 			return n.Client.EditRacingMessage(ctx, n.Channel, p.MessageID, stage)
 		}); err != nil {
@@ -307,4 +333,59 @@ func (s RacingDiscordSession) EditRacingNotice(ctx context.Context, channel, id,
 	msg.AllowedMentions = racingMentions()
 	_, err := s.Session.ChannelMessageEditComplex(msg, discordgo.WithContext(ctx), discordgo.WithRetryOnRatelimit(false), discordgo.WithRestRetries(0))
 	return narrationAPIError(err, false)
+}
+
+// SendRacingNarration and EditRacingNarration keep the final component and
+// the full rendered text in the same Discord operation.
+func (s RacingDiscordSession) SendRacingNarration(ctx context.Context, channel, content string, components []discordgo.MessageComponent) (string, error) {
+	m, err := s.Session.ChannelMessageSendComplex(channel, &discordgo.MessageSend{Embeds: racingNarrationEmbeds(content), Components: components, AllowedMentions: racingMentions()}, discordgo.WithContext(ctx), discordgo.WithRetryOnRatelimit(false), discordgo.WithRestRetries(0))
+	if err != nil {
+		return "", narrationAPIError(err, true)
+	}
+	return m.ID, nil
+}
+
+func (s RacingDiscordSession) EditRacingNarration(ctx context.Context, channel, id, content string, components []discordgo.MessageComponent) error {
+	msg := discordgo.NewMessageEdit(channel, id)
+	empty := ""
+	msg.Content = &empty
+	embeds := racingNarrationEmbeds(content)
+	msg.Embeds = &embeds
+	msg.Components = &components
+	msg.AllowedMentions = racingMentions()
+	_, err := s.Session.ChannelMessageEditComplex(msg, discordgo.WithContext(ctx), discordgo.WithRetryOnRatelimit(false), discordgo.WithRestRetries(0))
+	return narrationAPIError(err, false)
+}
+
+// Phase boundaries make long commentary easier to read across embeds.
+func racingNarrationEmbeds(content string) []*discordgo.MessageEmbed {
+	units := utf16.Encode([]rune(content))
+	var embeds []*discordgo.MessageEmbed
+	for len(units) > 4000 {
+		end := 4000
+		if units[end-1] >= 0xd800 && units[end-1] <= 0xdbff {
+			end--
+		}
+		phaseEnd := 0
+		lineEnd := 0
+		for i := 1; i < end; i++ {
+			if units[i-1] == '\n' && units[i] == '\n' {
+				phaseEnd = i + 1
+			}
+			if units[i] == '\n' {
+				lineEnd = i + 1
+			}
+		}
+		if phaseEnd > 0 {
+			end = phaseEnd
+		} else if lineEnd > 0 {
+			end = lineEnd
+		}
+		embeds = append(embeds, &discordgo.MessageEmbed{Description: string(utf16.Decode(units[:end]))})
+		units = units[end:]
+	}
+	if len(units) > 0 {
+		embeds = append(embeds, &discordgo.MessageEmbed{Description: string(utf16.Decode(units))})
+	}
+	return embeds
 }

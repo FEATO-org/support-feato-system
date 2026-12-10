@@ -144,6 +144,7 @@ func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB
 			}
 			adapter := interfaces.NewRacingDiscord(reader, finance, settings.GuildID)
 			adapter.SetPromptDB(db)
+			adapter.SetDMSettings(store)
 			adapter.SetModeReader(store.RacingMode)
 			if err := adapter.Register(task, client); err != nil {
 				log.Print("racing job=discord_registration failure=discord")
@@ -180,7 +181,7 @@ func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB
 				}
 				return err
 			}
-			if !slices.Contains(allowed, settings.GuildID) || !settings.Notifications && !settings.RoleSync {
+			if !slices.Contains(allowed, settings.GuildID) {
 				return nil
 			}
 			var roles *interfaces.RacingRoleSync
@@ -206,6 +207,20 @@ func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB
 				log.Printf("racing job=delivery %s", racingFailureFields(err))
 			}
 			return err
+		})
+	})
+	dmTimer := interfaces.RacingTimer{Poll: cfg.Poll, RetryMax: cfg.RetryMax, Timeout: cfg.DeliveryTimeout + 10*time.Second}
+	workers.Go(func() {
+		dmTimer.Run(ctx, func(task context.Context) error {
+			settings, err := store.RacingSettings(task)
+			if err != nil {
+				return err
+			}
+			if !slices.Contains(allowed, settings.GuildID) {
+				return nil
+			}
+			worker := interfaces.RacingDMWorker{Store: deliveryStore, Reader: reader, Client: client, Guild: settings.GuildID, BotID: client.ApplicationID}
+			return worker.RunOnce(task)
 		})
 	})
 }

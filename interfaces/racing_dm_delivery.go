@@ -1,0 +1,209 @@
+package interfaces
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf16"
+
+	"github.com/FEATO-org/support-feato-system/usecase"
+	"github.com/bwmarrin/discordgo"
+)
+
+type RacingDMStore interface {
+	ReconcileDM(context.Context, string) error
+	ClaimDM(context.Context, time.Duration) (usecase.RacingDMJob, bool, error)
+	DMEligible(context.Context, usecase.RacingDMJob, string) (bool, error)
+	CheckpointDM(context.Context, usecase.RacingDMJob) error
+	FinishDM(context.Context, usecase.RacingDMJob, string, time.Duration) error
+}
+
+type RacingDMClient interface {
+	OpenRacingDM(context.Context, string) (*discordgo.Channel, error)
+	RacingDMChannel(context.Context, string) (*discordgo.Channel, error)
+	RacingDMMessage(context.Context, string, string) (*discordgo.Message, error)
+	SendRacingDM(context.Context, string, string) (string, error)
+}
+
+type RacingDMWorker struct {
+	Store  RacingDMStore
+	Reader interface {
+		SettlementForRace(context.Context, string) (usecase.RacingSettlement, error)
+	}
+	Client       RacingDMClient
+	Guild, BotID string
+}
+
+func (w *RacingDMWorker) RunOnce(ctx context.Context) error {
+	if err := w.Store.ReconcileDM(ctx, w.Guild); err != nil {
+		return err
+	}
+	for i := 0; i < 8; i++ {
+		j, ok, err := w.Store.ClaimDM(ctx, 2*time.Minute)
+		if err != nil || !ok {
+			return err
+		}
+		workCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		err = w.deliver(workCtx, j)
+		cancel()
+		failure := ""
+		if err != nil {
+			failure = deliveryFailure(err, j.Attempts)
+			if racingRESTCode(err) == 50007 {
+				failure = "permanent"
+			}
+		}
+		if err := w.Store.FinishDM(ctx, j, failure, deliveryBackoff(j.Attempts)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validRacingDMChannel(channel *discordgo.Channel, user string) bool {
+	return channel != nil && channel.Type == discordgo.ChannelTypeDM && validRacingDiscordID(channel.ID) &&
+		len(channel.Recipients) == 1 && channel.Recipients[0] != nil && channel.Recipients[0].ID == user
+}
+
+func (w *RacingDMWorker) deliver(ctx context.Context, j usecase.RacingDMJob) error {
+	if !validRacingDiscordID(w.Guild) || !validRacingDiscordID(w.BotID) || !validRacingDiscordID(j.User) {
+		return ErrRacingDeliveryPermission
+	}
+	eligible, err := w.Store.DMEligible(ctx, j, w.Guild)
+	if err != nil || !eligible {
+		return err
+	}
+	if j.Uncertain && j.MessageID == "" {
+		return ErrRacingNarrationUncertain
+	}
+	var channel *discordgo.Channel
+	if j.Channel == "" {
+		channel, err = w.Client.OpenRacingDM(ctx, j.User)
+	} else {
+		channel, err = w.Client.RacingDMChannel(ctx, j.Channel)
+	}
+	if err != nil {
+		return err
+	}
+	if !validRacingDMChannel(channel, j.User) || j.Channel != "" && channel.ID != j.Channel {
+		return ErrRacingDeliveryPermission
+	}
+	if j.Channel == "" {
+		j.Channel = channel.ID
+		if err := w.Store.CheckpointDM(ctx, j); err != nil {
+			return err
+		}
+	}
+	settlement, err := w.Reader.SettlementForRace(ctx, j.RaceID)
+	if err != nil {
+		return err
+	}
+	content, err := racingDMContent(settlement, j.User)
+	if err != nil {
+		return err
+	}
+	if j.MessageID != "" {
+		message, err := w.Client.RacingDMMessage(ctx, j.Channel, j.MessageID)
+		if err != nil {
+			return err
+		}
+		if message == nil || message.ID != j.MessageID || message.ChannelID != j.Channel || message.Author == nil || message.Author.ID != w.BotID || message.Content != content {
+			return ErrRacingDeliveryPermission
+		}
+		return nil
+	}
+	eligible, err = w.Store.DMEligible(ctx, j, w.Guild)
+	if err != nil || !eligible {
+		return err
+	}
+	j.Uncertain = true
+	if err := w.Store.CheckpointDM(ctx, j); err != nil {
+		return err
+	}
+	// Recheck after recording send intent and immediately before the request.
+	eligible, err = w.Store.DMEligible(ctx, j, w.Guild)
+	if err != nil || !eligible {
+		j.Uncertain = false
+		if checkpointErr := w.Store.CheckpointDM(ctx, j); checkpointErr != nil {
+			return checkpointErr
+		}
+		return err
+	}
+	id, err := w.Client.SendRacingDM(ctx, j.Channel, content)
+	if err != nil {
+		if !errors.Is(err, ErrRacingNarrationUncertain) {
+			j.Uncertain = false
+			if checkpointErr := w.Store.CheckpointDM(ctx, j); checkpointErr != nil {
+				return checkpointErr
+			}
+		}
+		return err
+	}
+	if !validRacingDiscordID(id) {
+		return ErrRacingNarrationUncertain
+	}
+	j.MessageID, j.Uncertain = id, false
+	return w.Store.CheckpointDM(ctx, j)
+}
+
+func racingDMContent(s usecase.RacingSettlement, user string) (string, error) {
+	var owner *usecase.RacingSettlementOwner
+	for i := range s.Owners {
+		if s.Owners[i].User == user {
+			owner = &s.Owners[i]
+			break
+		}
+	}
+	if owner == nil {
+		return "", usecase.ErrFinanceInvariant
+	}
+	entries := make(map[int]usecase.PublicFinanceEntry, len(s.Race.Entries))
+	for _, entry := range s.Race.Entries {
+		entries[entry.HorseID] = entry
+	}
+	header := fmt.Sprintf("**馬券の精算結果**\n%s｜%s\n%s JST\n", s.Race.Name, s.Race.ID, s.Race.Scheduled.In(usecase.RacingJST()).Format("2006/01/02 15:04"))
+	var lines []string
+	for _, ticket := range owner.Tickets {
+		entry, ok := entries[ticket.HorseID]
+		if !ok {
+			return "", usecase.ErrFinanceInvariant
+		}
+		status := map[string]string{usecase.TicketWon: "的中", usecase.TicketLost: "不的中", usecase.TicketRefunded: "返還"}[ticket.Status]
+		lines = append(lines, fmt.Sprintf("単勝 %d番 %s｜%d.%d倍｜購入 %d F$｜%s｜払戻 %d F$", entry.Number, entry.Name, ticket.OddsTenths/10, ticket.OddsTenths%10, ticket.Stake, status, ticket.Payout))
+	}
+	finish := ""
+	if s.Race.Result != nil {
+		for _, result := range s.Race.Result.Finish {
+			entry := entries[result.HorseID]
+			finish += fmt.Sprintf("%d着 %d番 %s　", result.Rank, result.Number, entry.Name)
+		}
+	}
+	footer := fmt.Sprintf("\n購入合計 %d F$｜払戻合計 %d F$｜純収支 %+d F$", owner.Stake, owner.Payout, owner.Net)
+	full := header + strings.Join(lines, "\n") + "\n" + finish + footer
+	if len(utf16.Encode([]rune(full))) <= 1990 {
+		return full, nil
+	}
+	return header + "券明細は /race tickets でご確認ください。" + footer, nil
+}
+
+func (s RacingDiscordSession) OpenRacingDM(ctx context.Context, user string) (*discordgo.Channel, error) {
+	return s.Session.UserChannelCreate(user, discordgo.WithContext(ctx), discordgo.WithRetryOnRatelimit(false), discordgo.WithRestRetries(0))
+}
+func (s RacingDiscordSession) RacingDMChannel(ctx context.Context, id string) (*discordgo.Channel, error) {
+	return s.Session.Channel(id, discordgo.WithContext(ctx), discordgo.WithRetryOnRatelimit(false), discordgo.WithRestRetries(0))
+}
+func (s RacingDiscordSession) RacingDMMessage(ctx context.Context, channel, id string) (*discordgo.Message, error) {
+	return s.Session.ChannelMessage(channel, id, discordgo.WithContext(ctx), discordgo.WithRetryOnRatelimit(false), discordgo.WithRestRetries(0))
+}
+func (s RacingDiscordSession) SendRacingDM(ctx context.Context, channel, content string) (string, error) {
+	message, err := s.Session.ChannelMessageSendComplex(channel, &discordgo.MessageSend{Content: content, AllowedMentions: racingMentions()}, discordgo.WithContext(ctx), discordgo.WithRetryOnRatelimit(false), discordgo.WithRestRetries(0))
+	if err != nil {
+		return "", narrationAPIError(err, true)
+	}
+	if message == nil {
+		return "", ErrRacingNarrationUncertain
+	}
+	return message.ID, nil
+}

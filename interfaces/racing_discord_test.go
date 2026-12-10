@@ -119,7 +119,7 @@ func TestRacingDiscordScopeAndConfirmation(t *testing.T) {
 	initial := card.Cutoff.Add(-time.Hour)
 	a.now = func() time.Time { return initial }
 	c := new(racingFakeDiscord)
-	if err := a.Register(ctx, c); err != nil || len(c.registered) != 2 || len(c.registered["race"].Options) != 8 || len(c.registered["fgb"].Options) != 6 {
+	if err := a.Register(ctx, c); err != nil || len(c.registered) != 2 || len(c.registered["race"].Options) != 9 || len(c.registered["fgb"].Options) != 6 {
 		t.Fatalf("command registration: %v", err)
 	}
 	call := racingCommand("300", "race", "bet",
@@ -255,8 +255,8 @@ func TestRacingNarrationSingleMessage(t *testing.T) {
 			if err != nil || !progress.Complete || fake.sends != 1 || fake.edits != 6 || waited != tc.wait+time.Second || checks != 7 {
 				t.Fatalf("progress %+v, edits %d wait %s err %v", progress, fake.edits, waited, err)
 			}
-			if !strings.Contains(fake.output[0], "一号馬　出遅れ") || !strings.Contains(fake.output[3], "二号馬　失速") ||
-				!strings.Contains(fake.output[5], "2着　2番 二号馬　クビ") {
+			if !strings.Contains(fake.output[0], "一号馬") || !strings.Contains(fake.output[3], "二号馬") ||
+				!strings.Contains(fake.output[5], "2着　2番 二号馬　クビ") || !strings.Contains(fake.output[5], fake.output[0]) {
 				t.Fatal(fake.output)
 			}
 			again, err := n.Narrate(ctx, copy.ID, RacingNarrationProgress{})
