@@ -32,6 +32,8 @@ const (
 
 type StandardSales struct {
 	MultiWin, Place, Quinella, Exacta bool
+	Profile                           StandardProfile
+	ProfileDigest                     string
 }
 
 type StandardRule struct {
@@ -49,16 +51,22 @@ type StandardPrice struct {
 }
 
 type PublicStandardOdds struct {
-	Multi  bool
-	Rules  []StandardRule
-	Prices []StandardPrice
+	Multi       bool
+	Rules       []StandardRule
+	Prices      []StandardPrice
+	Limit       int64                 `json:",omitempty"`
+	Unavailable []StandardUnavailable `json:",omitempty"`
 }
 
 type StandardOdds struct {
 	PublicStandardOdds
-	Temperature float64
-	Coefficient float64
-	Integrity   string `json:",omitempty"`
+	Temperature   float64
+	Coefficient   float64
+	Integrity     string               `json:",omitempty"`
+	Profile       StandardProfile      `json:",omitempty"`
+	ProfileDigest string               `json:",omitempty"`
+	Certificate   *StandardCertificate `json:",omitempty"`
+	OriginalWin   []OriginalWinPrice   `json:",omitempty"`
 }
 
 func LegacyWinRule() StandardRule {
@@ -143,7 +151,7 @@ func (r StandardRule) Accepts(tenths int) bool {
 // sales contract changes. The new markets use the first evaluation profile,
 // with explicit opt-in and independent release flags.
 func FreezeStandardOdds(snapshot *OddsSnapshot, sales StandardSales) error {
-	if sales == (StandardSales{}) {
+	if !sales.MultiWin && !sales.Place && !sales.Quinella && !sales.Exacta {
 		return nil
 	}
 	standard := &StandardOdds{Temperature: standardTemperature, Coefficient: standardCoefficient}
@@ -228,6 +236,9 @@ func (s OddsSnapshot) ValidateStandardOdds(horseIDs []int) error {
 	if len(ids) < 4 || len(ids) > 8 || len(ids) != len(horseIDs) || len(ids) != len(winPrices) {
 		return ErrStandardTicket
 	}
+	if s.Version == CertifiedSnapshotVersion {
+		return s.validateCertifiedOdds(horseIDs)
+	}
 	for _, e := range s.Entries {
 		if e.HorseID <= 0 || !LegacyWinRule().Accepts(e.Tenths) || !finite(e.Rating) ||
 			!finite(e.Probability) || e.Probability <= 0 || e.Probability > 1 {
@@ -250,7 +261,9 @@ func (s OddsSnapshot) ValidateStandardOdds(horseIDs []int) error {
 	snapshot := s.Standard
 	if len(snapshot.Rules) == 0 || snapshot.Rules[0] != LegacyWinRule() ||
 		!snapshot.Multi && len(snapshot.Rules) == 1 ||
-		snapshot.Temperature != standardTemperature || snapshot.Coefficient != standardCoefficient {
+		snapshot.Temperature != standardTemperature || snapshot.Coefficient != standardCoefficient ||
+		snapshot.Limit != 0 || snapshot.Profile != "" || snapshot.ProfileDigest != "" ||
+		snapshot.Certificate != nil || len(snapshot.OriginalWin) != 0 || len(snapshot.Unavailable) != 0 {
 		return ErrStandardTicket
 	}
 	rules := make(map[StandardKind]StandardRule, len(snapshot.Rules))
@@ -363,6 +376,7 @@ func (s OddsSnapshot) StandardPublic() *PublicStandardOdds {
 	}
 	out := s.Standard.PublicStandardOdds
 	out.Rules, out.Prices = slices.Clone(out.Rules), slices.Clone(out.Prices)
+	out.Unavailable = slices.Clone(out.Unavailable)
 	for i := range out.Prices {
 		out.Prices[i].Selection = slices.Clone(out.Prices[i].Selection)
 	}

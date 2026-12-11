@@ -22,8 +22,19 @@ type RankDistribution struct {
 // avoids subtracting a dominant weight and preserves the relative weights of
 // the remaining horses even when the leader has probability close to one.
 func NewRankDistribution(entries []OddsEntry, temperature float64) (RankDistribution, error) {
-	if len(entries) < 4 || len(entries) > 8 || !finite(temperature) || temperature <= 0 {
+	return NewDepthRankDistribution(entries, [3]float64{temperature, temperature, temperature})
+}
+
+// NewDepthRankDistribution calculates successive conditional choices with
+// independent, explicitly ordered temperatures.
+func NewDepthRankDistribution(entries []OddsEntry, temperatures [3]float64) (RankDistribution, error) {
+	if len(entries) < 4 || len(entries) > 8 {
 		return RankDistribution{}, ErrStandardTicket
+	}
+	for _, temperature := range temperatures {
+		if !finite(temperature) || temperature <= 0 {
+			return RankDistribution{}, ErrStandardTicket
+		}
 	}
 	entries = append([]OddsEntry(nil), entries...)
 	sort.Slice(entries, func(i, j int) bool { return entries[i].HorseID < entries[j].HorseID })
@@ -39,7 +50,7 @@ func NewRankDistribution(entries []OddsEntry, temperature float64) (RankDistribu
 	}
 	// Precompute for the masks used by the top-three tree. Every denominator
 	// contains a weight of one, independent of the relative rating spread.
-	var conditional [256][8]float64
+	var conditional [3][256][8]float64
 	for mask := range 1 << n {
 		if bits.OnesCount(uint(mask)) > 2 {
 			continue
@@ -51,37 +62,38 @@ func NewRankDistribution(entries []OddsEntry, temperature float64) (RankDistribu
 			}
 		}
 		var sum float64
+		depth := bits.OnesCount(uint(mask))
 		for i, e := range entries {
 			if mask&(1<<i) != 0 {
 				continue
 			}
-			weight := math.Exp((e.Rating - highest) / temperature)
+			weight := math.Exp((e.Rating - highest) / temperatures[depth])
 			// An unrepresentable positive probability is outside this model's
 			// usable numeric range. Do not admit a zero weight or an infinite price.
 			if weight == 0 {
 				return RankDistribution{}, ErrStandardTicket
 			}
-			conditional[mask][i] = weight
+			conditional[depth][mask][i] = weight
 			sum += weight
 		}
 		for i := range entries {
-			conditional[mask][i] /= sum
+			conditional[depth][mask][i] /= sum
 		}
 	}
 	for a, first := range entries {
-		p1 := conditional[0][a]
+		p1 := conditional[0][0][a]
 		out.First = append(out.First, RankOutcome{[3]int{first.HorseID}, p1})
 		for b, second := range entries {
 			if b == a {
 				continue
 			}
-			p2 := p1 * conditional[1<<a][b]
+			p2 := p1 * conditional[1][1<<a][b]
 			out.Second = append(out.Second, RankOutcome{[3]int{first.HorseID, second.HorseID}, p2})
 			for c, third := range entries {
 				if c == a || c == b {
 					continue
 				}
-				p3 := p2 * conditional[1<<a|1<<b][c]
+				p3 := p2 * conditional[2][1<<a|1<<b][c]
 				if p3 == 0 {
 					return RankDistribution{}, ErrStandardTicket
 				}

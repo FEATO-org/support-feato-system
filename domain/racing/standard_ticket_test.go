@@ -214,7 +214,7 @@ func BenchmarkStandardFreeze(b *testing.B) {
 	for _, tc := range []struct {
 		name  string
 		sales StandardSales
-	}{{"multi-win", StandardSales{MultiWin: true}}, {"all-markets", StandardSales{true, true, true, true}}} {
+	}{{"multi-win", StandardSales{MultiWin: true}}, {"all-markets", StandardSales{MultiWin: true, Place: true, Quinella: true, Exacta: true}}} {
 		b.Run(tc.name, func(b *testing.B) {
 			base := standardOddsFixture(8)
 			b.ReportAllocs()
@@ -232,7 +232,7 @@ func BenchmarkStandardOddsValidation(b *testing.B) {
 	for _, tc := range []struct {
 		name  string
 		sales StandardSales
-	}{{"legacy", StandardSales{}}, {"all-markets", StandardSales{true, true, true, true}}} {
+	}{{"legacy", StandardSales{}}, {"all-markets", StandardSales{MultiWin: true, Place: true, Quinella: true, Exacta: true}}} {
 		b.Run(tc.name, func(b *testing.B) {
 			base := standardOddsFixture(8)
 			if err := FreezeStandardOdds(&base, tc.sales); err != nil {
