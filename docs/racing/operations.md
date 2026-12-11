@@ -59,9 +59,33 @@ SFS共通の `DISCORD_TOKEN`、`GUILD_IDS`、`DBUSER`、`DBPASSWORD`、`DBHOST` 
 
 ## 配送の移行
 
-旧公開ワーカーを停止してから `db/schema.sql` の加算差分を適用し、全レプリカを新版にそろえます。既存の番組、券、台帳、同意、配送状態は引き継ぎます。旧完了結果の最終公開は証明されないため、依存する出走表が締切まで待つ場合があります。旧完了投稿は一括再送しません。切り戻しでは新版が追加した配送種別を旧ワーカーに渡さない状態を確保してください。
+旧公開ワーカーを停止してから `db/schema.sql` の加算差分を適用し、全レプリカを新版にそろえます。既存の番組、券、台帳、同意、配送状態は引き継ぎます。切り戻しでは新版が追加した配送種別を旧ワーカーに渡さない状態を確保してください。
 
-`dependency_wait` は依存待ち、`deadline` は期限超過、`out_of_scope` は対象外、`unproven` は公開証明がない旧結果です。確定結果の再試行で既存メッセージを確認できた場合は、同じ投稿に完全版を表示します。
+`dependency_wait` は依存待ち、`deadline` は期限超過、`out_of_scope` は対象外です。集計の `unproven` は最終公開時刻の証明が保存されていない完了結果です。現在の出走表や予告が依存する旧結果について、Botは元のギルド・チャンネルに保存済みメッセージを読みに行き、Bot著者と競走ID、確定着順または中止・返還の表示を保存結果と照合します。Botには元のチャンネルの「チャンネルを見る」と「メッセージ履歴を読む」権限が必要です。
+
+照合を通過すると、`published_us` にDBの照合時刻が記録されます。旧投稿の最終編集時刻は保存行から特定できないため、この時刻を精算後5分との比較と、競走別収支の最大60秒待ちの基準に使います。現行版で最終投稿時に記録された `published_us` は引き続き優先されます。照合は読み取り専用のDiscord APIで行い、配送は既存のジョブから再開します。予告の有効期間は発走35分前から投票締切までです。通常枠ではJST 11:55から12:25、20:25から20:55です。
+
+### 締切30分前予告の未投稿を調べる
+
+1. `/race-admin delivery` の待機詳細で、予告の競走ID、前競走ID、理由、最短時刻と締切を確認します。集計の件数だけで原因を特定せず、前競走の精算、結果公開、収支報告、今回の出走表公開を個別に確認します。
+2. 2026-12-11昼の事象を調べる場合は、読み取り専用接続で前夜21:00と当日12:30（JST）の配送行を突き合わせます。
+
+   ```sql
+   SELECT r.id, r.state AS race_state, r.settled_us, r.result_ready_us,
+          j.kind, j.status, j.last_error, j.attempts, j.stage,
+          j.published_us, (j.message_id <> '') AS has_message,
+          j.send_uncertain, j.updated_us
+   FROM racing_finance_races r
+   LEFT JOIN racing_delivery_jobs j ON j.subject = r.id
+     AND j.kind IN ('open','reminder','result')
+   WHERE r.scheduled_us BETWEEN
+     TIMESTAMPDIFF(MICROSECOND,'1970-01-01','2026-12-10 12:00:00')
+     AND TIMESTAMPDIFF(MICROSECOND,'1970-01-01','2026-12-11 03:30:00')
+   ORDER BY r.scheduled_us, j.kind;
+   ```
+
+3. 照合が保留される場合は、サーバーログの `job=legacy_result_proof` を依存先の競走IDで確認します。 `permission` は権限、`message_missing` は元の投稿、`message_mismatch` は著者・宛先・最終結果の内容を確認します。形式が不明、着順が切り詰められている、または投稿を確認できない場合は公開未証明のままです。 `rate_limit`、`timeout`、一時障害は間隔を空けて照合されます。対象外や古い履歴は照合候補に含まれません。
+4. 配備後は、対象結果の `published_us` とログの `confirmed_at_database_time`、既存結果メッセージ、締切内の新規予告が1件であること、金融整合性を確認します。古い `unproven` の件数が残る場合があります。締切済みの出走表・予告は失効します。旧 `done` 行は通常の `delivery-retry` の対象外です。既存メッセージの削除・再作成、DB初期化、`published_us` の手動更新は行わず、照合できない証拠と待機理由を作業記録に残してください。
 
 ## 障害復旧とCLI
 

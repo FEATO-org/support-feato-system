@@ -2,7 +2,10 @@ package infrastructure
 
 import (
 	"context"
+	"errors"
 	"time"
+
+	"github.com/FEATO-org/support-feato-system/usecase"
 )
 
 type RacingDeliverySummary struct {
@@ -15,6 +18,12 @@ type RacingDeliverySummary struct {
 type RacingDeliveryDiagnostic struct {
 	Groups            []RacingDeliverySummary
 	FailedMessageKeys []string
+	NoticeDetails     []RacingNoticeDiagnostic
+}
+
+type RacingNoticeDiagnostic struct {
+	Kind, RaceID, PreviousRaceID, Reason, Recovery string
+	Earliest, Deadline                             time.Time
 }
 
 func (r *RacingDeliveryRepository) Diagnostics(ctx context.Context) (RacingDeliveryDiagnostic, error) {
@@ -51,5 +60,83 @@ func (r *RacingDeliveryRepository) Diagnostics(ctx context.Context) (RacingDeliv
 		}
 		out.FailedMessageKeys = append(out.FailedMessageKeys, key)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	if err := rows.Close(); err != nil {
+		return out, err
+	}
+	out.NoticeDetails, err = r.noticeDiagnostics(ctx)
+	return out, err
+}
+
+func (r *RacingDeliveryRepository) noticeDiagnostics(ctx context.Context) ([]RacingNoticeDiagnostic, error) {
+	now, err := racingDatabaseTime(ctx, r.db)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT j.job_key,j.kind,j.subject,j.destination,j.created_us,j.due_us,r.scheduled_us,COALESCE(s.guild_id,'')
+		FROM racing_delivery_jobs j JOIN racing_finance_races r ON r.id=j.subject
+		LEFT JOIN racing_settings s ON s.id=1
+		WHERE j.kind IN ('open','reminder') AND j.status='pending'
+		ORDER BY (r.scheduled_us-300000000>?) DESC,r.scheduled_us,j.kind LIMIT 4`, now.UnixMicro())
+	if err != nil {
+		return nil, err
+	}
+	type pendingNotice struct {
+		job            usecase.RacingDeliveryJob
+		due, scheduled int64
+		guild          string
+	}
+	var pending []pendingNotice
+	for rows.Next() {
+		var item pendingNotice
+		var created int64
+		if err := rows.Scan(&item.job.Key, &item.job.Kind, &item.job.Subject, &item.job.Destination, &created, &item.due, &item.scheduled, &item.guild); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		item.job.Created = financeTime(created)
+		pending = append(pending, item)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	var details []RacingNoticeDiagnostic
+	for _, item := range pending {
+		detail := racingNoticeDetail{deadline: item.scheduled - 5*racingMicrosPerMinute, recovery: "not_applicable"}
+		_, err := r.raceNoticeGateDetail(ctx, r.db, item.job, item.guild, now.UnixMicro(), &detail)
+		switch {
+		case errors.Is(err, usecase.ErrDeliveryDeadline):
+			detail.reason = "deadline"
+		case errors.Is(err, usecase.ErrDeliveryOutOfScope):
+			detail.reason = "out_of_scope"
+		case errors.Is(err, usecase.ErrDeliveryWaiting):
+		case err != nil:
+			return nil, err
+		case now.UnixMicro() < item.due:
+			detail.reason, detail.earliest = "before_due", item.due
+		default:
+			detail.reason, detail.earliest = "ready", now.UnixMicro()
+		}
+		if detail.recovery == "message_verification_needed" {
+			resultKey := "result:" + detail.previous + ":" + item.job.Destination
+			_, candidate, err := readLegacyResultCandidate(ctx, r.db, item.guild, item.job.Destination, resultKey, item.job.Key, false)
+			if err != nil {
+				return nil, err
+			}
+			if !candidate {
+				detail.recovery = "not_eligible_for_verification"
+			}
+		}
+		if detail.earliest > 0 && item.due > detail.earliest {
+			detail.earliest = item.due
+		}
+		details = append(details, RacingNoticeDiagnostic{Kind: item.job.Kind, RaceID: item.job.Subject,
+			PreviousRaceID: detail.previous, Reason: detail.reason, Recovery: detail.recovery,
+			Earliest: financeTime(detail.earliest), Deadline: financeTime(detail.deadline)})
+	}
+	return details, nil
 }

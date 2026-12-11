@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/FEATO-org/support-feato-system/usecase"
 )
@@ -17,13 +18,25 @@ func NewRacingAdminJobRepository(db *sql.DB) *RacingAdminJobRepository {
 	return &RacingAdminJobRepository{db: db}
 }
 
-// AdminDeliverySummary contains only operational queue counts and failed keys.
+// AdminDeliverySummary contains operational queue counts and bounded notice details.
 func (r *RacingDeliveryRepository) AdminDeliverySummary(ctx context.Context) (string, error) {
 	d, err := r.Diagnostics(ctx)
 	if err != nil {
 		return "", err
 	}
 	message := "配送状況:"
+	if len(d.NoticeDetails) > 0 {
+		message += "\n通知詳細（最大4件）"
+	}
+	for _, detail := range d.NoticeDetails {
+		previous := detail.PreviousRaceID
+		if previous == "" {
+			previous = "不明"
+		}
+		message += fmt.Sprintf("\n待機詳細 %s %s / 前競走 %s / 理由 %s / 照合 %s / 最短 %s / 締切 %s",
+			detail.Kind, detail.RaceID, previous, detail.Reason, detail.Recovery,
+			racingDiagnosticTime(detail.Earliest), racingDiagnosticTime(detail.Deadline))
+	}
 	for _, group := range d.Groups {
 		message += fmt.Sprintf("\n%s / %s / %s: %d (期限切れ lease %d)", group.Kind, group.Status, group.Failure, group.Count, group.ExpiredLeases)
 	}
@@ -47,6 +60,13 @@ func (r *RacingDeliveryRepository) AdminDeliverySummary(ctx context.Context) (st
 		return "", err
 	}
 	return message, nil
+}
+
+func racingDiagnosticTime(t time.Time) string {
+	if t.IsZero() {
+		return "不明"
+	}
+	return t.UTC().Format(time.RFC3339)
 }
 
 func (r *RacingAdminJobRepository) EnqueueAdminJob(ctx context.Context, j usecase.RacingAdminJob) error {
