@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -23,6 +24,13 @@ type PublicFinanceRace struct {
 	Entries                                   []PublicFinanceEntry
 	Result                                    *racing.PublicEngineResult
 	Standard                                  *racing.PublicStandardOdds `json:",omitempty"`
+}
+
+func (r PublicFinanceRace) PurchaseLimit() int64 {
+	if r.Standard != nil && r.Standard.Limit == fgb.StandardStakeLimit {
+		return r.Standard.Limit
+	}
+	return fgb.LegacyStakeLimit
 }
 
 func (r FinanceRace) public() PublicFinanceRace {
@@ -250,8 +258,15 @@ func (s *RacingFinance) freezeRace(tx RacingFinanceTx, r *FinanceRace, planned r
 		if err != nil {
 			return err
 		}
-		if err := racing.FreezeStandardOdds(&odds, sales); err != nil {
-			return err
+		if sales.Profile != "" {
+			if digest := racing.StandardProfileDigest(sales.Profile); digest == "" || digest != sales.ProfileDigest {
+				return ErrFinanceInvariant
+			}
+			if err := racing.FreezeCertifiedOdds(&odds, sales, sales.Profile); err != nil {
+				return fmt.Errorf("%w: standard prices cannot be certified", ErrFinanceInvariant)
+			}
+		} else if sales.MultiWin || sales.Place || sales.Quinella || sales.Exacta {
+			return ErrFinanceState
 		}
 	}
 	r.Input, r.Odds = &in, &odds
@@ -646,7 +661,7 @@ func (s *RacingFinance) SettleRace(ctx context.Context, id string) (PublicFinanc
 			if err != nil {
 				return r, err
 			}
-			if err := settleFinanceTicket(tx, ticket, r.ResultID, rule, finish); err != nil {
+			if err := settleFinanceTicket(tx, ticket, r.ResultID, rule, finish, FinancePurchaseLimit(r)); err != nil {
 				return r, err
 			}
 		}

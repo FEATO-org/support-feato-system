@@ -288,12 +288,21 @@ func (s *RacingRead) BetPreview(ctx context.Context, user, action string, horse 
 		if action == "cancel" {
 			stake = ticket.Stake
 		}
-		if !fgb.ValidStake(stake) {
+		if !fgb.ValidStakeForLimit(stake, card.PurchaseLimit()) {
 			return ErrInvalidBet
 		}
 		for _, entry := range card.Entries {
 			if action == "cancel" && entry.HorseID == ticket.HorseID || action != "cancel" && entry.Number == horse {
-				payout, err := fgb.Payout(stake, entry.OddsTenths)
+				rule := racing.LegacyWinRule()
+				if card.Standard != nil {
+					for _, candidate := range card.Standard.Rules {
+						if candidate.Kind == racing.TicketWin {
+							rule = candidate
+							break
+						}
+					}
+				}
+				payout, err := fgb.PayoutForStandardContract(stake, entry.OddsTenths, rule.MinTenths, rule.MaxTenths, card.PurchaseLimit())
 				out = RacingBetPreview{Card: card, Entry: entry, TicketID: ticket.ID, Stake: stake, Payout: payout}
 				return err
 			}
@@ -309,7 +318,7 @@ type RacingOwnTicket struct {
 	OddsTenths            int
 	Stake, Payout         int64
 	Created               time.Time
-	Kind                  string
+	Kind, RuleVersion     string
 }
 
 type RacingOwnLedger struct {
@@ -372,7 +381,7 @@ func (s *RacingRead) Tickets(ctx context.Context, user string, before int64) (ou
 				separator = "→"
 			}
 			out.Rows = append(out.Rows, RacingOwnTicket{
-				ID: t.ID, RaceID: t.RaceID, Horse: strings.Join(horses, separator), Kind: string(t.Kind), Status: t.Status,
+				ID: t.ID, RaceID: t.RaceID, Horse: strings.Join(horses, separator), Kind: string(t.Kind), RuleVersion: t.RuleVersion, Status: t.Status,
 				OddsTenths: t.OddsTenths, Stake: t.Stake, Payout: t.Payout, Created: t.Created,
 			})
 		}
@@ -436,7 +445,7 @@ func (s *RacingRead) TicketForRace(ctx context.Context, user, race string) (out 
 		if t.Kind == racing.TicketExacta {
 			separator = "→"
 		}
-		out = RacingOwnTicket{ID: t.ID, RaceID: t.RaceID, Kind: string(t.Kind), Status: t.Status, OddsTenths: t.OddsTenths,
+		out = RacingOwnTicket{ID: t.ID, RaceID: t.RaceID, Kind: string(t.Kind), RuleVersion: t.RuleVersion, Status: t.Status, OddsTenths: t.OddsTenths,
 			Stake: t.Stake, Payout: t.Payout, Created: t.Created, Horse: strings.Join(names, separator)}
 
 		return nil

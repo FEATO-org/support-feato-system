@@ -64,6 +64,11 @@ func (t *racingFinanceTx) Audit() (usecase.FinanceAudit, error) {
 	var validRace bool
 	var finish []int
 	var singleWins map[string]bool
+	type ownerTotal struct {
+		stake int64
+		count int
+	}
+	var totalsByOwner map[string]ownerTotal
 	for rows.Next() {
 		var frozen, result []byte
 		var resultID sql.NullString
@@ -90,6 +95,7 @@ func (t *racingFinanceTx) Audit() (usecase.FinanceAudit, error) {
 			}
 			validRace = usecase.ValidateFinanceOdds(race) == nil
 			finish, singleWins = nil, nil
+			totalsByOwner = make(map[string]ownerTotal)
 			if validRace && (race.Odds.Standard == nil || !race.Odds.Standard.Multi) {
 				singleWins = make(map[string]bool)
 			}
@@ -105,6 +111,18 @@ func (t *racingFinanceTx) Audit() (usecase.FinanceAudit, error) {
 		if !validRace || ruleErr != nil {
 			report.SettlementMismatches++
 			continue
+		}
+		if ticket.Status == usecase.TicketOpen || ticket.Status == usecase.TicketWon ||
+			ticket.Status == usecase.TicketLost || ticket.Status == usecase.TicketRefunded {
+			limit := usecase.FinancePurchaseLimit(race)
+			total := totalsByOwner[ticket.User]
+			if limit < 10 || ticket.Stake > limit || total.stake > limit-ticket.Stake || total.count >= int(limit/10) {
+				report.SettlementMismatches++
+			} else {
+				total.stake += ticket.Stake
+				total.count++
+				totalsByOwner[ticket.User] = total
+			}
 		}
 		if singleWins != nil && ticket.Kind == racing.TicketWin &&
 			ticket.Status != usecase.TicketCancelled && ticket.Status != usecase.TicketReplaced {
@@ -126,13 +144,6 @@ func (t *racingFinanceTx) Audit() (usecase.FinanceAudit, error) {
 	if err := rows.Close(); err != nil {
 		return report, err
 	}
-	var overLimit int64
-	err = t.tx.QueryRowContext(t.ctx, `SELECT COUNT(*) FROM (SELECT race_id,discord_id
-		FROM racing_tickets WHERE ticket_state IN ('open','won','lost','refunded') GROUP BY race_id,discord_id HAVING SUM(stake)>300 OR COUNT(*)>30) excess`).Scan(&overLimit)
-	if err != nil {
-		return report, err
-	}
-	report.SettlementMismatches += overLimit
 	var reservationMismatches int64
 	err = t.tx.QueryRowContext(t.ctx, `SELECT COUNT(*) FROM racing_tickets t
 		LEFT JOIN fgb_ledger reserve_entry ON reserve_entry.kind='reserve' AND reserve_entry.reference_id=CAST(t.id AS CHAR)

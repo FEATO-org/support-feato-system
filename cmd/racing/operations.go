@@ -16,15 +16,15 @@ import (
 
 func runOperations(ctx context.Context, args []string, getenv func(string) string, out, diagnostic io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: racing operations status|preview|activate|reconcile|retry-delivery|retry-dm|standard-sales [flags]")
+		return errors.New("usage: racing operations status|preview|activate|reconcile|retry-delivery|retry-dm|standard-sales|standard-profile-approve|standard-profile-digest [flags]")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(diagnostic)
 	var week, job, message, guild, actor, request, raceID, userID *string
 	var slot *int
 	var apply, admissions, confirmedAbsent *bool
-	var market, target *string
-	var candidateApproved, predictionReady *bool
+	var market, target, profile, profileDigest *string
+	var predictionReady *bool
 	switch args[0] {
 	case "status", "preview":
 	case "activate":
@@ -44,13 +44,23 @@ func runOperations(ctx context.Context, args []string, getenv func(string) strin
 		confirmedAbsent = flags.Bool("confirmed-absent", false, "authorize resend after confirming the message is absent")
 	case "standard-sales":
 		apply = flags.Bool("apply", false, "authorize changes to future race offerings")
-		market = flags.String("market", "", "win (multi-win), place, quinella, or exacta")
+		market = flags.String("market", "", "contract (certified single-win), win (multi-win), place, quinella, or exacta")
 		target = flags.String("state", "", "on or off")
-		candidateApproved = flags.Bool("candidate-approved", false, "record approval of the implemented pricing and rules profile")
+		profile = flags.String("profile", "", "previously approved versioned price profile")
+		profileDigest = flags.String("digest", "", "exact approved price profile digest")
 		predictionReady = flags.Bool("prediction-ready", false, "record completion of prediction information issues #94–#97")
 		guild = flags.String("guild", "", "installed guild ID")
 		actor = flags.String("actor", "", "administrator Discord ID")
 		request = flags.String("request", "", "unique maintenance interaction ID")
+	case "standard-profile-digest":
+		profile = flags.String("profile", "", "versioned standard price profile")
+	case "standard-profile-approve":
+		apply = flags.Bool("apply", false, "record approval of the exact price profile")
+		profile = flags.String("profile", "", "versioned price profile")
+		profileDigest = flags.String("digest", "", "exact price profile digest")
+		guild = flags.String("guild", "", "installed guild ID")
+		actor = flags.String("actor", "", "administrator Discord ID")
+		request = flags.String("request", "", "unique approval interaction ID")
 	case "retry-dm":
 		apply = flags.Bool("apply", false, "authorize retry of one failed private delivery")
 		raceID = flags.String("race", "", "race ID")
@@ -61,7 +71,7 @@ func runOperations(ctx context.Context, args []string, getenv func(string) strin
 		actor = flags.String("actor", "", "administrator Discord ID")
 		request = flags.String("request", "", "unique maintenance interaction ID")
 	case "-h", "--help":
-		fmt.Fprintln(out, "usage: racing operations status|preview|activate|reconcile|retry-delivery|retry-dm|standard-sales [flags]")
+		fmt.Fprintln(out, "usage: racing operations status|preview|activate|reconcile|retry-delivery|retry-dm|standard-sales|standard-profile-approve|standard-profile-digest [flags]")
 		return nil
 	default:
 		return errors.New("unknown racing operations command")
@@ -74,6 +84,17 @@ func runOperations(ctx context.Context, args []string, getenv func(string) strin
 	}
 	if market != nil && (*market == "" || *target != "on" && *target != "off" || *guild == "" || *actor == "" || *request == "") {
 		return errors.New("standard-sales requires market, state, guild, actor and request")
+	}
+	if args[0] == "standard-profile-approve" && (*profile == "" || *profileDigest == "" || *guild == "" || *actor == "" || *request == "") {
+		return errors.New("standard-profile-approve requires profile, digest, guild, actor and request")
+	}
+	if args[0] == "standard-profile-digest" {
+		id := racing.StandardProfile(*profile)
+		digest := racing.StandardProfileDigest(id)
+		if digest == "" {
+			return errors.New("unknown standard price profile")
+		}
+		return writeJSON(out, infrastructure.StandardProfileApproval{Profile: id, Digest: digest})
 	}
 	db, err := openRacingDB(getenv)
 	if err != nil {
@@ -94,11 +115,17 @@ func runOperations(ctx context.Context, args []string, getenv func(string) strin
 		return writeJSON(out, preview)
 	case "standard-sales":
 		change := infrastructure.StandardSaleChange{Market: racing.StandardKind(*market), Enabled: *target == "on",
-			CandidateApproved: *candidateApproved, PredictionReady: *predictionReady}
+			Profile: racing.StandardProfile(*profile), ProfileDigest: *profileDigest, PredictionReady: *predictionReady}
 		if err := store.ChangeStandardSale(ctx, change, usecase.RacingAdminActor{GuildID: *guild, UserID: *actor, InteractionID: *request}); err != nil {
 			return err
 		}
 		return writeJSON(out, change)
+	case "standard-profile-approve":
+		approval := infrastructure.StandardProfileApproval{Profile: racing.StandardProfile(*profile), Digest: *profileDigest}
+		if err := store.ApproveStandardProfile(ctx, approval, usecase.RacingAdminActor{GuildID: *guild, UserID: *actor, InteractionID: *request}); err != nil {
+			return err
+		}
+		return writeJSON(out, approval)
 	case "retry-delivery":
 		return delivery.Retry(ctx, *job, *message, *confirmedAbsent)
 	case "retry-dm":

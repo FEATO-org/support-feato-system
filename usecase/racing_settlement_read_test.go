@@ -69,3 +69,38 @@ func TestRacingAggregateSettlementRejectsInconsistentState(t *testing.T) {
 		})
 	}
 }
+
+func TestCertifiedReturnOfStakeCountsAsWinningTicket(t *testing.T) {
+	r, _ := settlementFixture()
+	r.Input.Entries = append(r.Input.Entries, racing.EngineEntry{Horse: racing.Horse{ID: 5}, Number: 5})
+	r.Result.Finish = append(r.Result.Finish, racing.EngineFinish{HorseID: 5, Rank: 5, Number: 5})
+	r.Odds.Entries = append(r.Odds.Entries, racing.OddsEntry{HorseID: 5, Probability: 0.0025, Tenths: 1000})
+	for i := range r.Odds.Entries {
+		r.Odds.Entries[i].Probability = 0.0025
+		r.Odds.Entries[i].Tenths = 1000
+	}
+	r.Odds.Entries[0].Rating, r.Odds.Entries[0].Probability, r.Odds.Entries[0].Tenths = 120, 0.99, 11
+	if err := racing.FreezeCertifiedOdds(r.Odds, racing.StandardSales{Place: true}, racing.StandardProfileR2C); err != nil {
+		t.Fatal(err)
+	}
+	rule, odds, ok := r.Odds.StandardQuote(racing.TicketPlace, "1")
+	if !ok || odds != 10 {
+		t.Fatalf("expected certified return of stake, got %d", odds)
+	}
+	ticket := FinanceTicket{ID: 42, RaceID: r.ID, User: "10", HorseID: 1, Kind: racing.TicketPlace, Selection: []int{1},
+		SelectionKey: "1", OddsVersion: rule.ModelVersion, RuleVersion: rule.Version, OddsTenths: odds, Stake: 1000, Payout: 1000,
+		Status: TicketWon, ResultID: r.ResultID}
+	projection, err := racingAggregateSettlement(r, []RacingSettlementTicket{{Ticket: ticket, Ledger: RacingSettlementLedger{
+		Count: 1, User: "10", Kind: "payout", ResultID: r.ResultID, Delta: fgb.Delta{Available: 1000, Held: -1000}}}})
+	if err != nil || len(projection.Owners) != 1 || projection.Owners[0].Tickets[0].Status != TicketWon {
+		t.Fatalf("return of stake changed settlement status: %+v, %v", projection, err)
+	}
+	var totals RacingTotals
+	if err := totals.add(ticket); err != nil {
+		t.Fatal(err)
+	}
+	totals.rate()
+	if totals.Bets != 1 || totals.ROI == nil || *totals.ROI != 1 {
+		t.Fatalf("return of stake affects ROI incorrectly: %+v", totals)
+	}
+}

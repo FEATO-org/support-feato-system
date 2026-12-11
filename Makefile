@@ -28,7 +28,13 @@ model.build: $(schema) db/query.sql db/racing.sql
 	sqlc generate
 
 migrate: $(schema)
-	mysqldef -h $(DBHOST) sfs -u ${DBUSER} -p ${DBPASSWORD} < $<
+	@set -e; plan=$$(mktemp); trap 'rm -f "$$plan"' EXIT; \
+	  mysqldef -h $(DBHOST) sfs -u ${DBUSER} -p ${DBPASSWORD} --dry-run < $< > "$$plan"; \
+	  if grep -Eiq '^([[:space:]]*ALTER[[:space:]]+TABLE)[[:space:]]+`?racing_tickets(`|[[:space:]])' "$$plan"; then \
+	    printf '%s\n' 'Existing racing_tickets requires the staged migration in docs/racing/operations.md.' >&2; \
+	    exit 1; \
+	  fi; \
+	  mysqldef -h $(DBHOST) sfs -u ${DBUSER} -p ${DBPASSWORD} < $<
 
 migrate.dry:
 	mysqldef -h $(DBHOST) sfs -u ${DBUSER} -p ${DBPASSWORD} --dry-run < $(schema)

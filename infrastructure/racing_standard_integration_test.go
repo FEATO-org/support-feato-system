@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -59,20 +60,37 @@ func TestStandardRacingSettlementMariaDB(t *testing.T) {
 	master, err := racing.GenerateMasterVersion(7301, racing.V9MasterVersion)
 	mustFinance(t, err)
 	mustFinance(t, base.Initialize(ctx, master))
-	schedule, err := racing.GenerateScheduleVersion(ctx, master, now, 100, nil, racing.OptimizedScheduleVersion, nil)
+	schedule, err := racing.GenerateScheduleVersion(ctx, master, now, 105, nil, racing.OptimizedScheduleVersion, nil)
 	mustFinance(t, err)
 	mustFinance(t, base.Confirm(ctx, schedule, time.Time{}))
-	_, err = db.ExecContext(ctx, `INSERT INTO racing_standard_sales (id,multi_win,place_enabled,quinella_enabled,exacta_enabled) VALUES (1,1,1,1,1)`)
+	_, err = db.ExecContext(ctx, `INSERT INTO racing_settings
+		(id,guild_id,channel_id,role_id,notifications,role_sync,revision,updated_us) VALUES (1,'999','','',0,0,1,1)`)
+	mustFinance(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO racing_operations(id,first_week,activated_us) VALUES (1,?,?)`,
+		now.Format("2006-01-02"), now.UnixMicro())
 	mustFinance(t, err)
 	const user, other = "911", "912"
 	mustFinance(t, service.Join(ctx, user, "801", usecase.FGBConsentVersion))
 	mustFinance(t, service.Join(ctx, other, "802", usecase.FGBConsentVersion))
 	raceID := usecase.FinanceRaceID(now.Format("2006-01-02"), 1)
+	_, err = db.ExecContext(ctx, `INSERT INTO racing_standard_sales (id,multi_win,place_enabled,quinella_enabled,exacta_enabled)
+		VALUES (1,1,1,1,1)`)
+	mustFinance(t, err)
+	_, err = service.Open(ctx, raceID)
+	expectFinance(t, err, usecase.ErrFinanceState)
+	profile := racing.StandardProfileR2C
+	digest := racing.StandardProfileDigest(profile)
+	_, err = db.ExecContext(ctx, `INSERT INTO racing_standard_profile_approvals
+		(profile_id,profile_digest,guild_id,actor_id,interaction_id,approved_us) VALUES (?,?,'999','911','807',?)`,
+		profile, digest, now.UnixMicro())
+	mustFinance(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE racing_standard_sales SET profile_id=?,profile_digest=? WHERE id=1`, profile, digest)
+	mustFinance(t, err)
 	openStarted := time.Now()
 	card, err := service.Open(ctx, raceID)
 	mustFinance(t, err)
 	t.Logf("freeze and save: %s", time.Since(openStarted))
-	if card.Standard == nil || len(card.Standard.Rules) != 4 || !card.Standard.Multi {
+	if card.Standard == nil || len(card.Standard.Rules) != 4 || !card.Standard.Multi || card.PurchaseLimit() != 1000 {
 		t.Fatalf("unexpected frozen sale contract: %+v", card)
 	}
 	var frozen usecase.FinanceRace
@@ -148,11 +166,11 @@ func TestStandardRacingSettlementMariaDB(t *testing.T) {
 	expectFinance(t, err, usecase.ErrFinanceConflict)
 	_, err = service.CancelStandard(ctx, raceID, user, "881", reverseTicket.Ticket.ID)
 	mustFinance(t, err)
-	add := bet(user, racing.TicketQuinella, 30, first, second)
+	add := bet(user, racing.TicketQuinella, 730, first, second)
 	add.ExpectedTicketID = activeIDs[3]
 	added, err := service.PurchaseStandard(ctx, add)
 	mustFinance(t, err)
-	if added.Ticket.Stake != 130 || added.Ticket.ID == activeIDs[3] || added.Ticket.HorseID != 0 {
+	if added.Ticket.Stake != 830 || added.Ticket.ID == activeIDs[3] || added.Ticket.HorseID != 0 {
 		t.Fatalf("bad replacement: %+v", added)
 	}
 	_, err = service.PurchaseStandard(ctx, bet(user, racing.TicketExacta, 10, second, first))
@@ -161,7 +179,7 @@ func TestStandardRacingSettlementMariaDB(t *testing.T) {
 	expectFinance(t, err, usecase.ErrFinanceConflict)
 	view, err := read.TicketManagement(ctx, user, raceID)
 	mustFinance(t, err)
-	if len(view.Tickets) != 5 || view.Total != 300 || view.Additional != 0 {
+	if len(view.Tickets) != 5 || view.Total != 1000 || view.Additional != 0 {
 		t.Fatalf("bad management view: %+v", view)
 	}
 	_, err = read.TicketForRace(ctx, user, raceID)
@@ -186,28 +204,43 @@ func TestStandardRacingSettlementMariaDB(t *testing.T) {
 		t.Fatalf("unexpected account after whole-race cancellation: %+v", otherAccount)
 	}
 
-	if len(card.Standard.Prices) < 30 {
-		t.Fatalf("30-ticket fixture needs at least 30 combinations, got %d", len(card.Standard.Prices))
+	one, err := service.PurchaseStandard(ctx, bet(other, racing.TicketWin, 1000, first))
+	mustFinance(t, err)
+	if one.Ticket.Stake != 1000 {
+		t.Fatalf("single 1000 F$ ticket: %+v", one)
 	}
-	var thirtyIDs []int64
+	_, err = service.PurchaseStandard(ctx, bet(other, racing.TicketWin, 10, second))
+	expectFinance(t, err, usecase.ErrInvalidBet)
+	_, err = service.CancelStandard(ctx, raceID, other, "886", one.Ticket.ID)
+	mustFinance(t, err)
+
+	if len(card.Standard.Prices) != 100 {
+		t.Fatalf("8 starters should expose 100 combinations, got %d", len(card.Standard.Prices))
+	}
+	var allIDs []int64
 	fillStarted := time.Now()
-	for _, price := range card.Standard.Prices[:30] {
+	purchaseDurations := make([]time.Duration, 0, 100)
+	for _, price := range card.Standard.Prices {
+		purchaseStarted := time.Now()
 		placed, err := service.PurchaseStandard(ctx, bet(other, price.Kind, 10, price.Selection...))
 		mustFinance(t, err)
-		thirtyIDs = append(thirtyIDs, placed.Ticket.ID)
+		allIDs = append(allIDs, placed.Ticket.ID)
+		purchaseDurations = append(purchaseDurations, time.Since(purchaseStarted))
 	}
-	t.Logf("30 serial purchases: %s", time.Since(fillStarted))
+	t.Logf("100 serial purchases: %s", time.Since(fillStarted))
+	slices.Sort(purchaseDurations)
+	t.Logf("100 purchases p50/p95/p99: %s / %s / %s", purchaseDurations[49], purchaseDurations[94], purchaseDurations[98])
 	listStarted := time.Now()
-	thirty, err := read.TicketManagement(ctx, other, raceID)
+	full, err := read.TicketManagement(ctx, other, raceID)
 	mustFinance(t, err)
-	if len(thirty.Tickets) != 30 || thirty.Total != 300 {
-		t.Fatalf("30-ticket view: count=%d total=%d", len(thirty.Tickets), thirty.Total)
+	if len(full.Tickets) != 100 || full.Total != 1000 {
+		t.Fatalf("100-ticket view: count=%d total=%d", len(full.Tickets), full.Total)
 	}
-	t.Logf("list 30 tickets: %s", time.Since(listStarted))
-	cancelStarted := time.Now()
-	_, err = service.CancelAll(ctx, raceID, other, "885", thirtyIDs)
+	t.Logf("list 100 tickets: %s", time.Since(listStarted))
+	startCancel := time.Now()
+	_, err = service.CancelAll(ctx, raceID, other, "885", allIDs)
 	mustFinance(t, err)
-	t.Logf("cancel 30 tickets: %s", time.Since(cancelStarted))
+	t.Logf("cancel 100 tickets: %s", time.Since(startCancel))
 
 	now = card.Cutoff
 	_, err = service.CancelStandard(ctx, raceID, user, "884", win.Ticket.ID)
@@ -224,7 +257,7 @@ func TestStandardRacingSettlementMariaDB(t *testing.T) {
 	mustFinance(t, err)
 	_, err = service.ConfirmResult(ctx, raceID)
 	mustFinance(t, err)
-	_, err = db.ExecContext(ctx, "UPDATE fgb_accounts SET held=310 WHERE discord_id=?", user)
+	_, err = db.ExecContext(ctx, "UPDATE fgb_accounts SET held=1010 WHERE discord_id=?", user)
 	mustFinance(t, err)
 	_, err = service.SettleRace(ctx, raceID)
 	expectFinance(t, err, usecase.ErrFinanceInvariant)
@@ -233,7 +266,7 @@ func TestStandardRacingSettlementMariaDB(t *testing.T) {
 	if unchanged.State != usecase.ResultConfirmed {
 		t.Fatalf("inconsistent account was marked settled: %s", unchanged.State)
 	}
-	_, err = db.ExecContext(ctx, "UPDATE fgb_accounts SET held=300 WHERE discord_id=?", user)
+	_, err = db.ExecContext(ctx, "UPDATE fgb_accounts SET held=1000 WHERE discord_id=?", user)
 	mustFinance(t, err)
 	_, err = db.ExecContext(ctx, "UPDATE fgb_ledger SET available_delta=0 WHERE kind='release' AND reference_id=?", reverseTicket.Ticket.ID)
 	mustFinance(t, err)
@@ -246,7 +279,7 @@ func TestStandardRacingSettlementMariaDB(t *testing.T) {
 	expectFinance(t, err, errFinanceFault)
 	pre, err := service.Account(ctx, user)
 	mustFinance(t, err)
-	if pre.Balance != (fgb.Balances{Available: 700, Held: 300}) {
+	if pre.Balance != (fgb.Balances{Held: 1000}) {
 		t.Fatalf("partial settlement committed: %+v", pre)
 	}
 	settleStarted := time.Now()
@@ -257,7 +290,7 @@ func TestStandardRacingSettlementMariaDB(t *testing.T) {
 	t.Logf("settle five tickets and retry: %s", time.Since(settleStarted))
 	settlement, err := read.SettlementForRace(ctx, raceID)
 	mustFinance(t, err)
-	if len(settlement.Owners) != 1 || len(settlement.Owners[0].Tickets) != 5 || settlement.Owners[0].Stake != 300 {
+	if len(settlement.Owners) != 1 || len(settlement.Owners[0].Tickets) != 5 || settlement.Owners[0].Stake != 1000 {
 		t.Fatalf("bad settlement projection: %+v", settlement)
 	}
 	var payout int64
@@ -269,7 +302,7 @@ func TestStandardRacingSettlementMariaDB(t *testing.T) {
 	}
 	after, err := service.Account(ctx, user)
 	mustFinance(t, err)
-	if settlement.Owners[0].Payout != payout || after.Balance != (fgb.Balances{Available: 700 + payout}) {
+	if settlement.Owners[0].Payout != payout || after.Balance != (fgb.Balances{Available: payout}) {
 		t.Fatalf("gave wrong payout: settlement %+v, account %+v", settlement.Owners[0], after)
 	}
 	auditStarted := time.Now()

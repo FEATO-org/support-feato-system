@@ -239,12 +239,23 @@ type RacingSetting struct {
 	UpdatedUs           int64
 }
 
+type RacingStandardProfileApproval struct {
+	ProfileID     string
+	ProfileDigest string
+	GuildID       string
+	ActorID       string
+	InteractionID string
+	ApprovedUs    int64
+}
+
 type RacingStandardSale struct {
 	ID              int8
 	MultiWin        bool
 	PlaceEnabled    bool
 	QuinellaEnabled bool
 	ExactaEnabled   bool
+	ProfileID       string
+	ProfileDigest   string
 }
 
 type RacingTicket struct {

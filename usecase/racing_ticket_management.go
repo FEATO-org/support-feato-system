@@ -57,13 +57,14 @@ func (s *RacingRead) TicketManagement(ctx context.Context, user, race string) (o
 				return e
 			}
 		}
+		limit := out.Card.PurchaseLimit()
 		for _, ticket := range out.Tickets {
-			if !fgb.ValidStake(ticket.Stake) || out.Total > 300-ticket.Stake {
+			if !fgb.ValidStakeForLimit(ticket.Stake, limit) || out.Total > limit-ticket.Stake {
 				return ErrFinanceInvariant
 			}
 			out.Total += ticket.Stake
 		}
-		out.Additional = max(int64(0), min(int64(300)-out.Total, out.Account.Balance.Available)) / 10 * 10
+		out.Additional = max(int64(0), min(limit-out.Total, out.Account.Balance.Available)) / fgb.StakeUnit * fgb.StakeUnit
 		return nil
 	})
 	return

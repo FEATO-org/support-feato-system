@@ -36,7 +36,7 @@ ALTER TABLE racing_tickets
   MODIFY COLUMN selection_key VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   MODIFY COLUMN odds_version VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   MODIFY COLUMN rule_version VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-  MODIFY COLUMN odds_tenths SMALLINT NOT NULL CHECK (odds_tenths BETWEEN 11 AND 10000);
+  MODIFY COLUMN odds_tenths SMALLINT NOT NULL CHECK (odds_tenths BETWEEN 10 AND 10000);
 
 -- Last: preserve the previous uniqueness until the replacement is established.
 ALTER TABLE racing_tickets DROP INDEX IF EXISTS uq_racing_ticket_active;

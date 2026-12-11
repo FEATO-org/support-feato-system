@@ -8,6 +8,14 @@ import (
 	"github.com/FEATO-org/support-feato-system/domain/racing"
 )
 
+// FinancePurchaseLimit reads only the already frozen race contract.
+func FinancePurchaseLimit(r FinanceRace) int64 {
+	if r.Odds == nil {
+		return fgb.LegacyStakeLimit
+	}
+	return r.Odds.PurchaseLimit()
+}
+
 func ValidateFinanceOdds(r FinanceRace) error {
 	if r.Input == nil || r.Odds == nil || r.Input.RaceID != r.ID || r.Odds.RaceID != r.ID {
 		return ErrFinanceInvariant
@@ -25,7 +33,7 @@ func ValidateFinanceOdds(r FinanceRace) error {
 // ValidateFinanceTicket checks a persisted ticket against already validated
 // frozen odds. Audit and settlement use the same lookup and validation.
 func ValidateFinanceTicket(t FinanceTicket, r FinanceRace) (racing.StandardRule, error) {
-	if r.Odds == nil || t.RaceID != r.ID || t.ID <= 0 || !fgb.ValidStake(t.Stake) {
+	if r.Odds == nil || t.RaceID != r.ID || t.ID <= 0 || !fgb.ValidStakeForLimit(t.Stake, FinancePurchaseLimit(r)) {
 		return racing.StandardRule{}, ErrFinanceInvariant
 	}
 	ids, key, err := racing.NormalizeStandardSelection(t.Kind, t.Selection)

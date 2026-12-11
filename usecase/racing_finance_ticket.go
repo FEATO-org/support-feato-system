@@ -70,7 +70,7 @@ type FinanceCancelReceipt struct {
 }
 
 func (s *RacingFinance) CancelAll(ctx context.Context, id, user, interaction string, expected []int64) (FinanceCancelReceipt, error) {
-	if len(expected) == 0 || len(expected) > 30 {
+	if len(expected) == 0 || int64(len(expected)) > fgb.StandardStakeLimit/fgb.StakeUnit {
 		return FinanceCancelReceipt{}, ErrInvalidBet
 	}
 	expected = slices.Clone(expected)
@@ -230,7 +230,7 @@ func activeTicketTotals(active []FinanceTicket, r FinanceRace, user string) (tot
 			return 0, 0, err
 		}
 		key := [2]string{string(t.Kind), t.SelectionKey}
-		if t.User != user || t.Status != TicketOpen || keys[key] || t.Payout != 0 || t.ResultID != "" || total > 300-t.Stake {
+		if t.User != user || t.Status != TicketOpen || keys[key] || t.Payout != 0 || t.ResultID != "" || total > FinancePurchaseLimit(r)-t.Stake {
 			return 0, 0, ErrFinanceInvariant
 		}
 		keys[key] = true
@@ -295,7 +295,8 @@ func applyTicketOperation(tx RacingFinanceTx, a *FinanceAccount, r FinanceRace, 
 	if action == "cancel" {
 		return releaseFinanceTicket(tx, a, old, TicketCancelled, "ticket cancellation")
 	}
-	if !fgb.ValidStake(bet.Stake) {
+	limit := FinancePurchaseLimit(r)
+	if !fgb.ValidStakeForLimit(bet.Stake, limit) {
 		return FinanceTicket{}, ErrInvalidBet
 	}
 	if legacy {
@@ -321,7 +322,7 @@ func applyTicketOperation(tx RacingFinanceTx, a *FinanceAccount, r FinanceRace, 
 	if !legacy && action == "purchase" && old.ID != 0 {
 		stake += old.Stake
 	}
-	if !fgb.ValidStake(stake) || total-old.Stake > 300-stake {
+	if !fgb.ValidStakeForLimit(stake, limit) || total-old.Stake > limit-stake {
 		return FinanceTicket{}, ErrInvalidBet
 	}
 	ticket := FinanceTicket{RaceID: r.ID, User: bet.User, Kind: bet.Kind, Selection: bet.Selection, SelectionKey: key,
@@ -375,7 +376,7 @@ func releaseFinanceTicket(tx RacingFinanceTx, a *FinanceAccount, ticket FinanceT
 	return ticket, tx.FinishTicket(ticket.ID, status, 0, "")
 }
 
-func settleFinanceTicket(tx RacingFinanceTx, ticket FinanceTicket, resultID string, rule racing.StandardRule, finish []int) error {
+func settleFinanceTicket(tx RacingFinanceTx, ticket FinanceTicket, resultID string, rule racing.StandardRule, finish []int, limit int64) error {
 	if resultID == "" {
 		return ErrFinanceInvariant
 	}
@@ -390,7 +391,7 @@ func settleFinanceTicket(tx RacingFinanceTx, ticket FinanceTicket, resultID stri
 		status, kind, delta = TicketRefunded, "refund", fgb.Release(ticket.Stake)
 	case rule.Hit(ticket.Selection, finish):
 		status, kind = TicketWon, "payout"
-		payout, err := fgb.StandardPayout(ticket.Stake, ticket.OddsTenths, rule.MaxTenths)
+		payout, err := fgb.PayoutForStandardContract(ticket.Stake, ticket.OddsTenths, rule.MinTenths, rule.MaxTenths, limit)
 		if err != nil {
 			return err
 		}

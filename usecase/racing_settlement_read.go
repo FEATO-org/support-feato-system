@@ -103,7 +103,7 @@ func racingAggregateSettlement(r FinanceRace, rows []RacingSettlementTicket) (Ra
 		if err != nil {
 			return RacingSettlement{}, err
 		}
-		payout, err := fgb.StandardPayout(t.Stake, t.OddsTenths, rule.MaxTenths)
+		payout, err := fgb.PayoutForStandardContract(t.Stake, t.OddsTenths, rule.MinTenths, rule.MaxTenths, FinancePurchaseLimit(r))
 		if err != nil || t.ResultID != r.ResultID {
 			return RacingSettlement{}, ErrFinanceInvariant
 		}

@@ -51,8 +51,18 @@ func (b Balances) NetWorth() int64 {
 	return b.Available + b.Held - b.Debt
 }
 
+const (
+	LegacyStakeLimit   int64 = 300
+	StandardStakeLimit int64 = 1000
+	StakeUnit          int64 = 10
+)
+
 func ValidStake(stake int64) bool {
-	return stake >= 10 && stake <= 300 && stake%10 == 0
+	return ValidStakeForLimit(stake, LegacyStakeLimit)
+}
+
+func ValidStakeForLimit(stake, limit int64) bool {
+	return (limit == LegacyStakeLimit || limit == StandardStakeLimit) && stake >= StakeUnit && stake <= limit && stake%StakeUnit == 0
 }
 
 // Payout returns the gross payout, including the original stake.
@@ -62,7 +72,14 @@ func Payout(stake int64, oddsTenths int) (int64, error) {
 
 // StandardPayout takes the validated frozen ceiling of a normal racing ticket.
 func StandardPayout(stake int64, oddsTenths, ceiling int) (int64, error) {
-	if !ValidStake(stake) || oddsTenths < 11 || ceiling > 10000 || oddsTenths > ceiling || stake > math.MaxInt64/int64(oddsTenths) {
+	return PayoutForStandardContract(stake, oddsTenths, 11, ceiling, LegacyStakeLimit)
+}
+
+// PayoutForStandardContract applies the frozen limits before computing the
+// gross payout. A winning multiplier of 1.0 returns the stake.
+func PayoutForStandardContract(stake int64, oddsTenths, floor, ceiling int, limit int64) (int64, error) {
+	if !ValidStakeForLimit(stake, limit) || floor < 10 || (limit == LegacyStakeLimit && floor < 11) ||
+		oddsTenths < floor || ceiling > 10000 || oddsTenths > ceiling || stake > math.MaxInt64/int64(oddsTenths) {
 		return 0, errors.New("invalid stake or odds")
 	}
 	return stake * int64(oddsTenths) / 10, nil

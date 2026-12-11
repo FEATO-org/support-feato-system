@@ -288,9 +288,24 @@ func TestRacingFinanceMariaDB(t *testing.T) {
 	}
 
 	// Middle-of-week cancellation returns face value and requires settlement.
-	_, err = db.ExecContext(ctx, `INSERT INTO racing_standard_sales(id,multi_win,place_enabled,quinella_enabled,exacta_enabled) VALUES(1,1,1,1,1)`)
+	// Construct a previously frozen v2 market to preserve the legacy 300 F$
+	// contract even though production opening cannot create pl-1 markets.
+	_, err = service.Open(ctx, secondRace)
 	mustFinance(t, err)
-	second, err := service.Open(ctx, secondRace)
+	var stored usecase.FinanceRace
+	mustFinance(t, store.Transact(ctx, func(tx usecase.RacingFinanceTx) error {
+		var err error
+		stored, err = tx.Race(secondRace)
+		return err
+	}))
+	mustFinance(t, racing.FreezeStandardOdds(stored.Odds, racing.StandardSales{
+		MultiWin: true, Place: true, Quinella: true, Exacta: true,
+	}))
+	frozen, err := json.Marshal(financeFrozen{stored.MasterVersion, stored.Input, stored.Conditions, stored.Odds})
+	mustFinance(t, err)
+	_, err = db.ExecContext(ctx, "UPDATE racing_finance_races SET frozen=? WHERE id=?", frozen, secondRace)
+	mustFinance(t, err)
+	second, err := service.Race(ctx, secondRace)
 	mustFinance(t, err)
 	_, err = service.Purchase(ctx, usecase.FinanceBet{User: "111", RaceID: secondRace, Interaction: "1200", HorseID: second.Entries[0].HorseID, Stake: 60})
 	mustFinance(t, err)

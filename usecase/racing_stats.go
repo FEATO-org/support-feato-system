@@ -197,7 +197,7 @@ func (t *RacingTotals) add(ticket FinanceTicket) error {
 	if ticket.Status != TicketWon && ticket.Status != TicketLost {
 		return nil
 	}
-	if !fgb.ValidStake(ticket.Stake) || ticket.Payout < 0 ||
+	if !fgb.ValidStakeForLimit(ticket.Stake, fgb.StandardStakeLimit) || ticket.Payout < 0 ||
 		t.Stake > math.MaxInt64-ticket.Stake || t.Payout > math.MaxInt64-ticket.Payout || t.Bets == math.MaxInt64 {
 		return ErrFinanceInvariant
 	}
