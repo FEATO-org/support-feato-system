@@ -57,7 +57,12 @@ func ValidStake(stake int64) bool {
 
 // Payout returns the gross payout, including the original stake.
 func Payout(stake int64, oddsTenths int) (int64, error) {
-	if !ValidStake(stake) || oddsTenths < 11 || oddsTenths > 1000 || stake > math.MaxInt64/int64(oddsTenths) {
+	return StandardPayout(stake, oddsTenths, 1000)
+}
+
+// StandardPayout takes the validated frozen ceiling of a normal racing ticket.
+func StandardPayout(stake int64, oddsTenths, ceiling int) (int64, error) {
+	if !ValidStake(stake) || oddsTenths < 11 || ceiling > 10000 || oddsTenths > ceiling || stake > math.MaxInt64/int64(oddsTenths) {
 		return 0, errors.New("invalid stake or odds")
 	}
 	return stake * int64(oddsTenths) / 10, nil
