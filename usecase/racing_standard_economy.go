@@ -17,8 +17,7 @@ type StandardEconomicAgent struct {
 	MaxPayout                                                                    int64
 	Role                                                                         fgb.Role
 	LastPurchase                                                                 time.Time
-	WeeklyReward, RewardTier1Weeks, RewardTier2Weeks                             int64
-	weekStartStake, weekStartPayout, weekStartBets                               int64
+	weekStartBets                                                                int64
 }
 
 type StandardEconomicScenario struct {
@@ -40,6 +39,31 @@ type StandardEconomicReport struct {
 // states. It models 20 uniform-random participants per scenario, each seeking
 // 100 F$ on 90% of races, and applies P3 daily loans and weekly repayment.
 func AnalyzeStandardEconomy(in io.Reader, temperature float64) (StandardEconomicReport, error) {
+	return AnalyzeLegacyStandardEconomy(in, temperature, 100)
+}
+
+// AnalyzeLegacyStandardEconomy replays the existing v1 single-win option at a
+// legacy-sized budget. V0 is its single-win baseline.
+func AnalyzeLegacyStandardEconomy(in io.Reader, temperature float64, budget int64) (StandardEconomicReport, error) {
+	if !fgb.ValidStake(budget) {
+		return StandardEconomicReport{}, fmt.Errorf("invalid legacy economic budget")
+	}
+	return analyzeStandardEconomy(in, temperature, "", "", budget)
+}
+
+// AnalyzeCertifiedEconomy runs separate account state for each V0–V4 plan
+// using the same participation and selection randomness, and frozen prices.
+func AnalyzeCertifiedEconomy(in io.Reader, model, caps string, budget int64) (StandardEconomicReport, error) {
+	if budget != 0 && (budget < 10 || budget > 1000 || budget%10 != 0) {
+		return StandardEconomicReport{}, fmt.Errorf("invalid economic budget")
+	}
+	if _, err := racing.NewStandardProfile(model, caps); err != nil {
+		return StandardEconomicReport{}, err
+	}
+	return analyzeStandardEconomy(in, 0, model, caps, budget)
+}
+
+func analyzeStandardEconomy(in io.Reader, temperature float64, model, caps string, requestedBudget int64) (StandardEconomicReport, error) {
 	var report StandardEconomicReport
 	plans := [][]racing.StandardKind{
 		{racing.TicketWin},
@@ -91,46 +115,64 @@ func AnalyzeStandardEconomy(in io.Reader, temperature float64) (StandardEconomic
 			}
 			nextDay = nextDay.AddDate(0, 0, 1)
 		}
-		d, err := racing.NewRankDistribution(race.Entries, temperature)
-		if err != nil {
-			return err
-		}
-		ids := make([]int, len(race.Entries))
-		win := make(map[int]int, len(ids))
-		for i, e := range race.Entries {
-			ids[i] = e.HorseID
-			win[e.HorseID] = e.Tenths
-		}
-		places := 2
-		if len(ids) == 8 {
-			places = 3
-		}
 		markets := make(map[racing.StandardKind][]standardStructureTicket)
-		for _, kind := range []racing.StandardKind{racing.TicketWin, racing.TicketPlace, racing.TicketQuinella, racing.TicketExacta} {
-			selections, err := racing.StandardSelections(kind, ids)
+		if model == "" {
+			d, err := racing.NewRankDistribution(race.Entries, temperature)
 			if err != nil {
 				return err
 			}
-			for _, selection := range selections {
-				price := win[selection[0]]
-				if kind != racing.TicketWin {
-					p, err := d.Probability(kind, selection, places)
-					if err != nil {
-						return err
-					}
-					ceiling := 1000
-					if kind == racing.TicketQuinella {
-						ceiling = 2500
-					}
-					if kind == racing.TicketExacta {
-						ceiling = 5000
-					}
-					price, err = racing.PriceTenths(p, .90, 11, ceiling)
-					if err != nil {
-						return err
-					}
+			ids := make([]int, len(race.Entries))
+			win := make(map[int]int, len(ids))
+			for i, e := range race.Entries {
+				ids[i] = e.HorseID
+				win[e.HorseID] = e.Tenths
+			}
+			places := 2
+			if len(ids) == 8 {
+				places = 3
+			}
+			for _, kind := range []racing.StandardKind{racing.TicketWin, racing.TicketPlace, racing.TicketQuinella, racing.TicketExacta} {
+				selections, err := racing.StandardSelections(kind, ids)
+				if err != nil {
+					return err
 				}
-				markets[kind] = append(markets[kind], standardStructureTicket{racing.StandardRule{Kind: kind, Places: places}, selection, price})
+				for _, selection := range selections {
+					price := win[selection[0]]
+					if kind != racing.TicketWin {
+						p, err := d.Probability(kind, selection, places)
+						if err != nil {
+							return err
+						}
+						ceiling := 1000
+						if kind == racing.TicketQuinella {
+							ceiling = 2500
+						}
+						if kind == racing.TicketExacta {
+							ceiling = 5000
+						}
+						price, err = racing.PriceTenths(p, .90, 11, ceiling)
+						if err != nil {
+							return err
+						}
+					}
+					markets[kind] = append(markets[kind], standardStructureTicket{racing.StandardRule{Kind: kind, Places: places}, selection, price})
+				}
+			}
+		} else {
+			profile, err := racing.NewStandardProfile(model, caps)
+			if err != nil {
+				return err
+			}
+			snapshot := racing.OddsSnapshot{RaceID: "validation", Version: racing.OddsVersion, Entries: race.Entries}
+			if err := racing.FreezeCertifiedOdds(&snapshot, racing.StandardSales{MultiWin: true, Place: true, Quinella: true, Exacta: true}, profile); err != nil {
+				return err
+			}
+			rules := map[racing.StandardKind]racing.StandardRule{}
+			for _, rule := range snapshot.Standard.Rules {
+				rules[rule.Kind] = rule
+			}
+			for _, price := range snapshot.Standard.Prices {
+				markets[price.Kind] = append(markets[price.Kind], standardStructureTicket{rules[price.Kind], price.Selection, price.Tenths})
 			}
 		}
 		for agentIndex := 0; agentIndex < 20; agentIndex++ {
@@ -151,7 +193,11 @@ func AnalyzeStandardEconomy(in io.Reader, temperature float64) (StandardEconomic
 						return err
 					}
 				}
-				budget := min(int64(100), a.Balance.Available/10*10)
+				agentBudget := requestedBudget
+				if agentBudget == 0 {
+					agentBudget = []int64{100, 300, 500, 1000}[agentIndex%4]
+				}
+				budget := min(agentBudget, a.Balance.Available/10*10)
 				if budget < 10 {
 					a.Insufficient++
 					continue
@@ -168,6 +214,9 @@ func AnalyzeStandardEconomy(in io.Reader, temperature float64) (StandardEconomic
 					counts[kind]++
 					selected = append(selected, choice)
 				}
+				if len(selected) == 0 {
+					continue
+				}
 				per := budget / int64(len(selected)) / 10 * 10
 				for _, choice := range selected {
 					if err := apply(a, fgb.Reserve(per)); err != nil {
@@ -177,7 +226,13 @@ func AnalyzeStandardEconomy(in io.Reader, temperature float64) (StandardEconomic
 					a.Stake += per
 					a.Bets++
 					if choice.rule.Hit(choice.selection, race.Finish) {
-						payout, err := fgb.StandardPayout(per, choice.price, 5000)
+						var payout int64
+						var err error
+						if model == "" {
+							payout, err = fgb.StandardPayout(per, choice.price, 5000)
+						} else {
+							payout, err = fgb.PayoutForStandardContract(per, choice.price, 10, choice.rule.MaxTenths, 1000)
+						}
 						if err != nil {
 							return err
 						}
@@ -199,23 +254,14 @@ func AnalyzeStandardEconomy(in io.Reader, temperature float64) (StandardEconomic
 				scenario := &report.Scenarios[i]
 				for j := range scenario.Agents {
 					a := &scenario.Agents[j]
-					weeklyProfit := (a.Payout - a.weekStartPayout) - (a.Stake - a.weekStartStake)
 					weeklyBets := a.Bets - a.weekStartBets
-					switch {
-					case weeklyProfit >= 5000:
-						a.RewardTier2Weeks++
-						a.WeeklyReward += 1500
-					case weeklyProfit >= 1000:
-						a.RewardTier1Weeks++
-						a.WeeklyReward += 500
-					}
 					if weeklyBets >= 5 {
 						scenario.EligibleAccountWeeks5++
 					}
 					if weeklyBets >= 10 {
 						scenario.EligibleAccountWeeks10++
 					}
-					a.weekStartPayout, a.weekStartStake, a.weekStartBets = a.Payout, a.Stake, a.Bets
+					a.weekStartBets = a.Bets
 					if !fgb.Active(true, opened, a.LastPurchase, at) {
 						continue
 					}

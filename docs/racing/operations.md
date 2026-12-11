@@ -53,7 +53,7 @@ SFS共通の `DISCORD_TOKEN`、`GUILD_IDS`、`DBUSER`、`DBPASSWORD`、`DBHOST` 
 ## P5からの移行
 
 1. 全旧レプリカの新規受付を止め、既発券・拘束・週次処理の状態を照合します。Discord受付と旧CLI書き込みを止めてバックアップを取り、隔離先で復元を確認します。
-2. 旧レプリカを停止し、`mysqldef` の差分を確認して `db/schema.sql` を適用します。再度の差分が空であること、マスター、番組、券、口座、台帳、結果、receipt、配送状態が保持されることを確認します。
+2. 旧レプリカを停止し、既存の馬券テーブルには先に[通常馬券の段階移行](#通常馬券の複数券対応への移行)を実施します。その後 `mysqldef` の差分を確認し、`db/schema.sql` の残る差分を適用します。再度の差分が空であること、マスター、番組、券、口座、台帳、結果、receipt、配送状態が保持されることを確認します。
 3. 新版へ全レプリカを切り替えます。RacingはDBに導入先が設定されるまで未設定です。対象ギルドのAdministratorが `/race-admin setup` で明示採用します。既存の管理境界は第01枠として引き継がれ、採用後は受付停止状態です。auditを確認し、再開を別途実行します。境界のない金融履歴は自動採用されないため、想定する履歴と運用記録を隔離環境で照合します。
 4. 切り戻し前に未精算券、版およびDB互換性を確認します。取引開始後に旧時点のDBへ巻き戻すと最新の口座・券・台帳が失われるため、互換性が確認できるまで保守停止します。
 
@@ -68,17 +68,20 @@ SFS共通の `DISCORD_TOKEN`、`GUILD_IDS`、`DBUSER`、`DBPASSWORD`、`DBHOST` 
 移行作業では MariaDB の DDL が暗黙コミットされるため、旧版と新版のプロセスを混在させません。以下は隔離環境で同じバージョンの MariaDB と mysqldef を用いて事前に検証してください。新券種は初期状態で無効です。スキーマの適用と発売設定の採用は別作業です。
 
 1. Discord 受付、全旧レプリカ、全 worker、CLI 書き込みを停止します。バックアップと隔離復元を確認し、馬券の状態・券ID・価格・金額・結果、口座、台帳、receipt、管理・配送状態の件数と集計、および金融 audit の結果を保存します。
-2. 停止を維持し `db/migrations/standard_tickets_prepare.sql` を対象スキーマに適用します。旧券を単勝として選択、キー、価格版、ルール版に変換し、買い目単位の新一意索引を先に作成します。整合しない途中状態や重複はエラーで停止します。旧一意索引はこの段階で残ります。
+2. 停止を維持し `db/migrations/standard_tickets_prepare.sql` を対象スキーマに適用します。旧券を単勝として選択、キー、価格版、ルール版に変換し、買い目単位の新一意索引を先に作成します。整合しない途中状態や重複はエラーで停止します。旧一意索引はこの段階で残ります。中間版のスキーマにはこの旧券専用スクリプトを再適用しません。
 3. backfill の件数、ID、金額、状態、結果、価格、receipt、台帳、口座を手順1の記録と照合します。いずれかが一致しなければ停止し、原因を調査します。途中で中断した場合は同じ SQL を再実行できます。新規取引を再開した後にこの旧券専用スクリプトを再実行しないでください。
-4. `db/migrations/standard_tickets_finalize.sql` を適用します。新索引と backfill を再確認し、最終制約と `racing_standard_sales` を適用してから旧 `uq_racing_ticket_active` を除去します。最後に `make migrate.dry` 相当の mysqldef dry-run で `db/schema.sql` との差分を確認し、必要な調整を適用して再度差分が空であることを確認します。旧書き込みプロセスはこの間も停止します。途中中断時は取引再開前に同じ最終化 SQL を再実行できます。
-5. 新版だけを全レプリカに配布し、スキーマ準備判定、金融 audit と拘束・台帳照合を確認します。`racing_standard_sales` の行がない場合、複数単勝と新券種はいずれも無効です。新規発売時に設定が凍結され、発売中の競走には反映されません。
+4. 旧develop schemaは `db/migrations/standard_tickets_finalize.sql` を適用してから `db/migrations/standard_tickets_contract_v3.sql` を適用します。既にPR #118中間schemaの場合はv3スクリプトだけを適用します。v3は購入額の物理上限1,000、倍率の物理下限1.0、profile承認表を追加します。旧契約の300・1.1は金融処理と監査で引き続き強制されます。
+5. `mysqldef --dry-run` で最終 `db/schema.sql` の差分を確認します。通常の配布用 `migration apply` は既存馬券テーブルに段階移行の前提が欠けていると拒否します。新規の空DBは最終schemaを直接適用できます。`make migrate` も既存馬券表へのALTERがdry-runに残る場合は適用を拒否します。既存DBで直接 `mysqldef` を適用する際は、段階移行の完了とdry-runの結果を先に確認します。
+6. 再実行はwriter停止中に限り、中断箇所から確認します。全レプリカを新版に揃え、finance auditと拘束・台帳を照合します。PR中間環境に残る承認なしの旧発売フラグは、既存券を保持したままOFFにします。有効なprofile設定がない新規競走は形式1を使用します。
 
 旧版へ戻す前には、スキーマ、全保存版、発売・取引状態の互換性を確認してください。複数券や新版データが発生した後は、旧版が扱えないため保守停止し、前方修正を行います。新券の削除や統合、取引開始後の DB 巻き戻しは行いません。複勝は検証結果の採用承認後に有効化します。馬連・馬単は同じ承認に加えて予想情報の #94〜#97 の完了を有効化の条件とします。
 
 
 ### 発売設定
 
-同じギルドの管理権限を持つ運用者が、対象券種ごとに `racing operations standard-sales -market … -state on|off -guild … -actor … -request … -apply` を実行します。`win` は複数単勝の切替です。複勝の有効化には `-candidate-approved`、馬連・馬単にはさらに `-prediction-ready` を付けます。承認と予想情報の完了を運用記録で確認し、設定更新には一意な操作IDを使います。設定の変更と再送は管理監査に記録されます。
+運用者は対象profileの正式採用後にだけ `racing operations standard-profile-approve -profile … -digest … -guild … -actor … -request … -apply` で承認を記録します。候補のIDとパラメータdigestが一致する必要があり、承認はGuild、操作者、操作IDに結び付きます。既定では承認行はありません。`racing operations standard-profile-digest -profile …` でバイナリ内候補のdigestを確認できます。
+
+発売の切替には別の操作IDで `racing operations standard-sales -market … -state on -profile … -digest … -guild … -actor … -request … -apply` を使います。`contract` は承認済みの新契約を単勝1券でも選択する切替です。`win` は複数単勝の切替です。新契約をOFFにする場合は個別の複数単勝・新3券種の設定を先にOFFにします。馬連・馬単は #94〜#97 の完了を確認して `-prediction-ready` を付けます。OFFにはprofile承認が不要です。価格・購入上限は新規発売時に凍結し、発売中の競走の倍率は変更しません。
 
 発売中の競走は発売時の設定と固定価格を使い続けます。緊急停止では通常の `SUSPENDED` を使用します。停止中も締切前の個別・全取消と既発券の精算・中止返還が可能です。`/race bet` と対象競走を指定した `/race tickets` で、本人の購入管理画面を開けます。公開カードのボタンも該当競走の同じ画面につながります。
 

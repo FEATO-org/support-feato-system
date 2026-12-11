@@ -17,6 +17,7 @@ type StandardStructureReport struct {
 	Races       int
 	Temperature float64
 	Mixed       StandardMixedStructure
+	Mixed100    StandardMixedStructure
 	Groups      map[string]*StandardStructureCount
 }
 
@@ -41,7 +42,8 @@ type standardStructureTicket struct {
 // not an integer-programming proof that other allocations cannot profit.
 func AnalyzeStandardStructure(in io.Reader, temperature float64) (StandardStructureReport, error) {
 	report := StandardStructureReport{Temperature: temperature, Groups: make(map[string]*StandardStructureCount),
-		Mixed: StandardMixedStructure{WitnessMarketSets: map[string]int64{}, WitnessFieldSizes: map[int]int64{}}}
+		Mixed:    StandardMixedStructure{WitnessMarketSets: map[string]int64{}, WitnessFieldSizes: map[int]int64{}},
+		Mixed100: StandardMixedStructure{WitnessMarketSets: map[string]int64{}, WitnessFieldSizes: map[int]int64{}}}
 	header, count, err := ReadStandardDataset(in, func(race StandardDatasetRace) error {
 		d, err := racing.NewRankDistribution(race.Entries, temperature)
 		if err != nil {
@@ -95,23 +97,28 @@ func AnalyzeStandardStructure(in io.Reader, temperature float64) (StandardStruct
 		for _, kind := range kinds {
 			all = append(all, markets[kind]...)
 		}
-		certified, profit, participating := checkMixedStandardStructure(d, race.Entries, all)
-		switch {
-		case certified:
-			report.Mixed.Certified++
-		case profit > 0:
-			report.Mixed.Witnesses++
-			report.Mixed.MaxWitnessMinProfit = max(report.Mixed.MaxWitnessMinProfit, profit)
-			report.Mixed.WitnessFieldSizes[len(race.Entries)]++
-			var labels []string
-			for _, kind := range kinds {
-				if participating[kind] {
-					labels = append(labels, string(kind))
+		for _, run := range []struct {
+			maxUnits int
+			result   *StandardMixedStructure
+		}{{30, &report.Mixed}, {100, &report.Mixed100}} {
+			certified, profit, participating := checkMixedStandardStructureLimit(d, race.Entries, all, run.maxUnits)
+			switch {
+			case certified:
+				run.result.Certified++
+			case profit > 0:
+				run.result.Witnesses++
+				run.result.MaxWitnessMinProfit = max(run.result.MaxWitnessMinProfit, profit)
+				run.result.WitnessFieldSizes[len(race.Entries)]++
+				var labels []string
+				for _, kind := range kinds {
+					if participating[kind] {
+						labels = append(labels, string(kind))
+					}
 				}
+				run.result.WitnessMarketSets[strings.Join(labels, "+")]++
+			default:
+				run.result.Unresolved++
 			}
-			report.Mixed.WitnessMarketSets[strings.Join(labels, "+")]++
-		default:
-			report.Mixed.Unresolved++
 		}
 
 		for i, first := range kinds {
@@ -161,6 +168,10 @@ func AnalyzeStandardStructure(in io.Reader, temperature float64) (StandardStruct
 // payout using a convex family of two outcome distributions. The search may
 // only report a witness after verifying the minimum across all outcomes.
 func checkMixedStandardStructure(d racing.RankDistribution, odds []racing.OddsEntry, tickets []standardStructureTicket) (bool, int, map[racing.StandardKind]bool) {
+	return checkMixedStandardStructureLimit(d, odds, tickets, 30)
+}
+
+func checkMixedStandardStructureLimit(d racing.RankDistribution, odds []racing.OddsEntry, tickets []standardStructureTicket, maxUnits int) (bool, int, map[racing.StandardKind]bool) {
 	base, legacy := map[int]float64{}, map[int]float64{}
 	for _, row := range d.First {
 		base[row.Horses[0]] = row.Probability
@@ -186,9 +197,9 @@ func checkMixedStandardStructure(d racing.RankDistribution, odds []racing.OddsEn
 			}
 		}
 		start, end := float64(ticket.price)*p1, float64(ticket.price)*p2
-		// With <=30 integer units, any strictly profitable minimum is at
-		// least one F$ above stake. Reserve slack for floating-point error.
-		const bound = 10 + 1.0/30 - 1e-9
+		// The bounded exploratory check uses floating-point margins; unlike the
+		// certified price validation it is not an exact safety proof.
+		bound := 10 + 1.0/float64(maxUnits) - 1e-9
 		switch {
 		case start > bound && end > bound:
 			lower, upper = 1, 0
@@ -201,7 +212,11 @@ func checkMixedStandardStructure(d racing.RankDistribution, odds []racing.OddsEn
 	if lower <= upper {
 		return true, 0, nil
 	}
-	for _, horizon := range []int{15, 30} {
+	horizons := []int{15, 30}
+	if maxUnits == 100 {
+		horizons = append(horizons, 100)
+	}
+	for _, horizon := range horizons {
 		participating := make(map[racing.StandardKind]bool, 4)
 		paid := make([]int, len(d.Third))
 		deficit := make([]int, len(d.Third))

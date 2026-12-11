@@ -25,6 +25,9 @@ func run() error {
 	path := flag.String("dataset", "", "dataset path")
 	seed := flag.Int64("seed", 25001, "master seed")
 	weeks := flag.Int("weeks", 52, "weeks")
+	budget := flag.Int64("budget", 100, "per-race budget for economy replay")
+	model := flag.String("model", "R2", "certified candidate R1, R2 or R3")
+	caps := flag.String("caps", "C", "candidate caps A, B, C or D")
 	source := flag.String("source", "", "source commit SHA and dirty state")
 	temperature := flag.Float64("temperature", 15, "candidate model temperature")
 	flag.Parse()
@@ -60,6 +63,17 @@ func run() error {
 			return err
 		}
 		return json.NewEncoder(os.Stdout).Encode(report)
+	case "candidate":
+		file, err := os.Open(*path)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		report, err := usecase.AnalyzeCertifiedCandidates(file, *model, *caps)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(report)
 	case "structure":
 		file, err := os.Open(*path)
 		if err != nil {
@@ -71,13 +85,24 @@ func run() error {
 			return err
 		}
 		return json.NewEncoder(os.Stdout).Encode(report)
+	case "candidate-economy":
+		file, err := os.Open(*path)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		report, err := usecase.AnalyzeCertifiedEconomy(file, *model, *caps, *budget)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(report)
 	case "economy":
 		file, err := os.Open(*path)
 		if err != nil {
 			return err
 		}
 		defer file.Close()
-		report, err := usecase.AnalyzeStandardEconomy(file, *temperature)
+		report, err := usecase.AnalyzeLegacyStandardEconomy(file, *temperature, *budget)
 		if err != nil {
 			return err
 		}

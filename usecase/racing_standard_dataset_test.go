@@ -114,3 +114,38 @@ func TestStandardEconomyBalancesAndSharedParticipation(t *testing.T) {
 		}
 	}
 }
+
+func TestCertifiedCandidateAndEconomyUseSameSnapshot(t *testing.T) {
+	var dataset bytes.Buffer
+	if _, err := GenerateStandardDataset(context.Background(), &dataset, 25001, 1, "test-source"); err != nil {
+		t.Fatal(err)
+	}
+	report, err := AnalyzeCertifiedCandidates(bytes.NewReader(dataset.Bytes()), "R2", "C")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Races == 0 || report.Certified != report.Races {
+		t.Fatalf("incomplete certificates: %+v", report)
+	}
+	for _, key := range []string{"win/all", "place/all", "quinella/all", "exacta/all"} {
+		if report.Bins[key] == nil || report.Bins[key].Events == 0 {
+			t.Fatalf("missing market %s", key)
+		}
+	}
+	for _, budget := range []int64{100, 300, 500, 1000} {
+		economy, err := AnalyzeCertifiedEconomy(bytes.NewReader(dataset.Bytes()), "R2", "C", budget)
+		if err != nil || economy.Races != int(report.Races) || len(economy.Scenarios) != 6 {
+			t.Fatalf("budget %d: races %d, err %v", budget, economy.Races, err)
+		}
+		for _, scenario := range economy.Scenarios {
+			for _, agent := range scenario.Agents {
+				if agent.Balance.Available < 0 || agent.Balance.Held != 0 || agent.Balance.Debt < 0 {
+					t.Fatalf("invalid terminal balance: %+v", agent.Balance)
+				}
+			}
+		}
+	}
+	if _, err := AnalyzeCertifiedEconomy(bytes.NewReader(dataset.Bytes()), "R2", "C", 1010); err == nil {
+		t.Fatal("accepted budget exceeding the new contract")
+	}
+}
