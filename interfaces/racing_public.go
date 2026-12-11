@@ -68,6 +68,9 @@ func (s *RacingDiscord) handlePublic(ctx context.Context, action, race string, a
 		card, err := s.reader.Card(ctx, race)
 		return racingCard(card), nil, err
 	case "tickets":
+		if _, ok := s.reader.(racingManagementReader); ok {
+			return s.standardManagement(ctx, actor, race, 1)
+		}
 		reader, ok := s.reader.(interface {
 			TicketForRace(context.Context, string, string) (usecase.RacingOwnTicket, error)
 		})
@@ -97,6 +100,9 @@ func (s *RacingDiscord) handlePublic(ctx context.Context, action, race string, a
 		}
 		return text, nil, nil
 	case "bet":
+		if _, ok := s.reader.(racingManagementReader); ok {
+			return s.standardManagement(ctx, actor, race, 1)
+		}
 		return s.startBetFlow(ctx, race, actor)
 	default:
 		return "", nil, errRacingPrompt

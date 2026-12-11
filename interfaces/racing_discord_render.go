@@ -200,8 +200,8 @@ func (s *RacingDiscord) renderPrivatePage(ctx context.Context, action string, ac
 			b.WriteString("馬券はありません。")
 		}
 		for _, t := range p.Rows {
-			fmt.Fprintf(&b, "券%d｜%s｜%s｜%d F$・%s倍｜%s｜払戻・返還 %d F$\n",
-				t.ID, t.RaceID, t.Horse, t.Stake, racingOdds(t.OddsTenths), racingTicketStatuses[t.Status], t.Payout)
+			fmt.Fprintf(&b, "券%d｜%s｜%s %s｜%d F$・%s倍｜%s｜払戻・返還 %d F$\n",
+				t.ID, t.RaceID, standardName(t.Kind), t.Horse, t.Stake, racingOdds(t.OddsTenths), racingTicketStatuses[t.Status], t.Payout)
 		}
 		next = p.Next
 	case "history":
@@ -320,6 +320,9 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 		return strings.Join(lines, "\n"), buttons, err
 	case "race/bet":
 		action := call.text("action")
+		if action == "" {
+			return s.standardManagement(ctx, actor, "", 1)
+		}
 		preview, err := s.reader.BetPreview(ctx, actor.User, action, call.integer("number"), int64(call.integer("stake")))
 		if err != nil {
 			return "", nil, err
@@ -331,7 +334,12 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 		}
 		buttons, err := s.prompt(s.now(), racingPrompt{actor: actor, action: action, race: preview.Card.ID, horse: preview.Entry.HorseID, odds: preview.Entry.OddsTenths, amount: preview.Stake, ticket: preview.TicketID}, "確認して実行")
 		return message, buttons, err
-	case "race/tickets", "fgb/history":
+	case "race/tickets":
+		if race := call.text("race-id"); race != "" {
+			return s.standardManagement(ctx, actor, race, 1)
+		}
+		return s.renderPrivatePage(ctx, call.name, actor, 0)
+	case "fgb/history":
 		return s.renderPrivatePage(ctx, call.name, actor, 0)
 	case "fgb/join":
 		buttons, err := s.prompt(s.now(), racingPrompt{actor: actor, action: "join"}, "同意して参加")
@@ -367,7 +375,7 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 				if !usecase.RacingRankingAlias(alias) {
 					return "表示名は2〜24文字の文字・数字・ハイフン・下線で指定してください。", nil, nil
 				}
-				notice = fmt.Sprintf("「%s」の名前で通算純資産と、成立購入10件以上の通算ROI・件数を公開します。同意はいつでも撤回できます。", alias)
+				notice = fmt.Sprintf("「%s」の名前で通算純資産と、成立馬券5枚以上の通算ROI・件数を公開します。同意はいつでも撤回できます。", alias)
 			}
 			buttons, err := s.prompt(s.now(), racingPrompt{actor: actor, action: "ranking", alias: alias}, "確認")
 			return notice, buttons, err
@@ -383,7 +391,7 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 		items, heading := racingPages(ranks, call.integer("page"))
 		title := "現在の純資産"
 		if roi {
-			title = "通算ROI（成立購入10件以上）"
+			title = "通算ROI（成立馬券5枚以上）"
 		}
 		lines := []string{"**公開同意者ランキング｜" + title + "** " + heading}
 		for _, r := range items {

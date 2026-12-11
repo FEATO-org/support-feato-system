@@ -1,0 +1,198 @@
+package interfaces
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/FEATO-org/support-feato-system/domain/racing"
+	"github.com/FEATO-org/support-feato-system/usecase"
+	"github.com/bwmarrin/discordgo"
+)
+
+type standardFakeReader struct {
+	*racingFakeReader
+	view usecase.RacingTicketManagement
+}
+
+func (r *standardFakeReader) TicketManagement(_ context.Context, user, race string) (usecase.RacingTicketManagement, error) {
+	if user != "300" || race != "" && race != r.view.Card.ID {
+		return usecase.RacingTicketManagement{}, usecase.ErrInvalidBet
+	}
+	return r.view, nil
+}
+func standardFixture() usecase.RacingTicketManagement {
+	card := racingRaceCard()
+	card.Entries = append(card.Entries, usecase.PublicFinanceEntry{HorseID: 12, Number: 3, Name: "三号馬"}, usecase.PublicFinanceEntry{HorseID: 25, Number: 4, Name: "四号馬"})
+	card.Standard = &racing.PublicStandardOdds{Multi: true, Rules: []racing.StandardRule{{Kind: racing.TicketWin, Version: "1", ModelVersion: "1"}, {Kind: racing.TicketPlace, Version: "1", ModelVersion: "pl-1", Places: 2}, {Kind: racing.TicketQuinella, Version: "1", ModelVersion: "pl-1"}, {Kind: racing.TicketExacta, Version: "1", ModelVersion: "pl-1"}}, Prices: []racing.StandardPrice{{Kind: racing.TicketQuinella, Selection: []int{12, 25}, Tenths: 250}, {Kind: racing.TicketExacta, Selection: []int{25, 12}, Tenths: 400}}}
+	return usecase.RacingTicketManagement{Card: card, Account: usecase.FinanceAccount{}}
+}
+func TestStandardPreviewNormalizesAndBindsConfirmation(t *testing.T) {
+	view := standardFixture()
+	a := NewRacingDiscord(&standardFakeReader{view: view}, new(racingFakeFinance), "100")
+	actor := racingActor{"100", "200", "300"}
+	p := racingPrompt{actor: actor, race: view.Card.ID, alias: "buy", kind: "quinella", selection: []int{25, 12}}
+	text, buttons, err := a.standardPreview(view, p, 50)
+	if err != nil || !strings.Contains(text, "25.0倍") || !strings.Contains(text, "1250 F$") {
+		t.Fatalf("preview %q: %v", text, err)
+	}
+	token := buttons[0].(discordgo.ActionsRow).Components[0].(discordgo.Button).CustomID
+	if len(token) > 100 {
+		t.Fatal("custom ID exceeds Discord limit")
+	}
+	if _, err = a.tokens.claim(token, racingActor{"100", "201", "300"}, "901", a.now()); err == nil {
+		t.Fatal("foreign channel claimed token")
+	}
+	claimed, err := a.tokens.claim(token, actor, "902", a.now())
+	if err != nil || fmt.Sprint(claimed.selection) != "[12 25]" || claimed.oddsVersion != "pl-1" || claimed.ruleVersion != "1" || claimed.odds != 250 {
+		t.Fatalf("confirmation %+v %v", claimed, err)
+	}
+	if _, err = a.tokens.claim(token, actor, "903", a.now()); err == nil {
+		t.Fatal("second interaction claimed token")
+	}
+	p.kind = "exacta"
+	p.selection = []int{25, 12}
+	text, _, err = a.standardPreview(view, p, 50)
+	if err != nil || !strings.Contains(text, "四号馬→3番 三号馬") || !strings.Contains(text, "40.0倍") {
+		t.Fatalf("exacta %q: %v", text, err)
+	}
+}
+func TestStandardManagementPaginatesAndSuspendedAllowsOnlyCancellation(t *testing.T) {
+	view := standardFixture()
+	for i := int64(1); i <= 30; i++ {
+		view.Tickets = append(view.Tickets, usecase.FinanceTicket{ID: i, Kind: racing.TicketWin, Selection: []int{41}, Stake: 10, OddsTenths: 20, Status: usecase.TicketOpen})
+	}
+	view.Total = 300
+	reader := &standardFakeReader{view: view}
+	a := NewRacingDiscord(reader, new(racingFakeFinance), "100")
+	a.mode = func(context.Context) (usecase.RacingMode, error) { return usecase.RacingSuspended, nil }
+	a.now = func() time.Time { return view.Card.Cutoff.Add(-time.Hour) }
+	actor := racingActor{"100", "200", "300"}
+	text, components, err := a.standardManagement(context.Background(), actor, view.Card.ID, 4)
+	if err != nil || !strings.Contains(text, "4 / 4 ページ") || !strings.Contains(text, "券30") || strings.Contains(text, "券24") {
+		t.Fatalf("page %q %v", text, err)
+	}
+	if len(components) != 2 {
+		t.Fatalf("components %d", len(components))
+	}
+	menu := components[0].(discordgo.ActionsRow).Components[0].(discordgo.SelectMenu)
+	if len(menu.Options) != 6 {
+		t.Fatalf("last page options %d", len(menu.Options))
+	}
+	for _, button := range components[1].(discordgo.ActionsRow).Components {
+		if button.(discordgo.Button).Label == "購入" {
+			t.Fatal("purchase allowed during suspension")
+		}
+	}
+	view.Card.State = usecase.BettingClosed
+	reader.view = view
+	_, components, err = a.standardManagement(context.Background(), actor, view.Card.ID, 1)
+	if err != nil || len(components) != 1 {
+		t.Fatalf("closed must offer navigation only: %v %v", components, err)
+	}
+}
+
+type standardFakeFinance struct {
+	racingFakeFinance
+	bet       usecase.FinanceBet
+	cancelled []int64
+}
+
+func (f *standardFakeFinance) PurchaseStandard(_ context.Context, bet usecase.FinanceBet) (usecase.FinanceBetReceipt, error) {
+	f.bet = bet
+	return usecase.FinanceBetReceipt{}, nil
+}
+func (f *standardFakeFinance) ChangeStandard(_ context.Context, bet usecase.FinanceBet) (usecase.FinanceBetReceipt, error) {
+	f.bet = bet
+	return usecase.FinanceBetReceipt{}, nil
+}
+func (f *standardFakeFinance) CancelStandard(_ context.Context, _, _, _ string, id int64) (usecase.FinanceBetReceipt, error) {
+	f.cancelled = []int64{id}
+	return usecase.FinanceBetReceipt{}, nil
+}
+func (f *standardFakeFinance) CancelAll(_ context.Context, _, _, _ string, ids []int64) (usecase.FinanceCancelReceipt, error) {
+	f.cancelled = append([]int64(nil), ids...)
+	return usecase.FinanceCancelReceipt{}, nil
+}
+
+func TestStandardConfirmationCarriesQuoteAndCancelSet(t *testing.T) {
+	view := standardFixture()
+	view.Tickets = []usecase.FinanceTicket{{ID: 4, Kind: racing.TicketQuinella, Selection: []int{12, 25}, Stake: 30, OddsTenths: 250, Status: usecase.TicketOpen}, {ID: 9, Kind: racing.TicketWin, Selection: []int{41}, Stake: 20, OddsTenths: 20, Status: usecase.TicketOpen}}
+	view.Total = 50
+	reader := &standardFakeReader{view: view}
+	finance := new(standardFakeFinance)
+	a := NewRacingDiscord(reader, finance, "100")
+	actor := racingActor{"100", "200", "300"}
+	p := racingPrompt{actor: actor, race: view.Card.ID, kind: "quinella", selection: []int{25, 12}, alias: "buy"}
+	text, buttons, err := a.standardPreview(view, p, 40)
+	if err != nil || !strings.Contains(text, "変更後 70 F$") || !strings.Contains(text, "競走合計 90 F$") {
+		t.Fatalf("preview %s %v", text, err)
+	}
+	token := buttons[0].(discordgo.ActionsRow).Components[0].(discordgo.Button).CustomID
+	claimed, err := a.tokens.claim(token, actor, "901", a.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = a.standardConfirm(context.Background(), claimed, "901"); err != nil {
+		t.Fatal(err)
+	}
+	if finance.bet.User != "300" || finance.bet.ExpectedTicketID != 4 || finance.bet.Stake != 40 || finance.bet.ExpectedOddsTenths != 250 || finance.bet.ExpectedOddsVersion != "pl-1" || fmt.Sprint(finance.bet.Selection) != "[12 25]" {
+		t.Fatalf("bet %+v", finance.bet)
+	}
+	text, buttons, err = a.standardFlow(context.Background(), racingPrompt{actor: actor, race: view.Card.ID, action: "standard:all"}, "")
+	if err != nil || !strings.Contains(text, "対象券ID 4, 9") || !strings.Contains(text, "50 F$") {
+		t.Fatalf("cancel preview %s %v", text, err)
+	}
+	token = buttons[0].(discordgo.ActionsRow).Components[0].(discordgo.Button).CustomID
+	claimed, err = a.tokens.claim(token, actor, "902", a.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = a.standardConfirm(context.Background(), claimed, "902"); err != nil || fmt.Sprint(finance.cancelled) != "[4 9]" {
+		t.Fatalf("cancel %v %v", finance.cancelled, err)
+	}
+}
+
+func TestStandardDiscordPurchaseFlow(t *testing.T) {
+	view := standardFixture()
+	reader := &standardFakeReader{racingFakeReader: &racingFakeReader{card: view.Card}, view: view}
+	finance := new(standardFakeFinance)
+	a := NewRacingDiscord(reader, finance, "100")
+	a.now = func() time.Time { return view.Card.Cutoff.Add(-time.Hour) }
+	client := new(racingFlowDiscord)
+	interact := func(i *discordgo.InteractionCreate) {
+		t.Helper()
+		ok, err := a.Handle(context.Background(), client, i)
+		if !ok || err != nil || !client.private {
+			t.Fatalf("interaction %t %v %s", ok, err, client.text)
+		}
+	}
+	public := RacingPublicButtons(view.Card.ID)[0].(discordgo.ActionsRow).Components[2].(discordgo.Button).CustomID
+	interact(racingClick("300", "901", public))
+	row := client.buttons[0].(discordgo.ActionsRow)
+	buy := row.Components[0].(discordgo.Button).CustomID
+	interact(racingClick("300", "902", buy))
+	selectValue := func(id, value, interaction string) {
+		t.Helper()
+		click := racingSelect(id, value)
+		click.ID = interaction
+		interact(click)
+	}
+	selectValue(flowSelectID(t, client), "quinella", "903")
+	selectValue(flowSelectID(t, client), "4", "904")
+	selectValue(flowSelectID(t, client), "3", "905")
+	selectValue(flowSelectID(t, client), "50", "906")
+	if !strings.Contains(client.text, "25.0倍") || !strings.Contains(client.text, "3番 三号馬－4番 四号馬") {
+		t.Fatalf("confirmation %s", client.text)
+	}
+	confirm := racingButton(t, &client.racingFakeDiscord)
+	interact(racingClick("300", "907", confirm))
+	if finance.bet.RaceID != view.Card.ID || finance.bet.Kind != racing.TicketQuinella || fmt.Sprint(finance.bet.Selection) != "[12 25]" || finance.bet.Stake != 50 {
+		t.Fatalf("confirmed bet %+v response %s", finance.bet, client.text)
+	}
+	if !strings.Contains(client.text, "操作を完了") {
+		t.Fatalf("missing return to list %s", client.text)
+	}
+}

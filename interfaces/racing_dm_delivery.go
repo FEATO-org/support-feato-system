@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/FEATO-org/support-feato-system/domain/racing"
 	"github.com/FEATO-org/support-feato-system/usecase"
 	"github.com/bwmarrin/discordgo"
 )
@@ -164,14 +165,36 @@ func racingDMContent(s usecase.RacingSettlement, user string) (string, error) {
 		entries[entry.HorseID] = entry
 	}
 	header := fmt.Sprintf("**馬券の精算結果**\n%s｜%s\n%s JST\n", s.Race.Name, s.Race.ID, s.Race.Scheduled.In(usecase.RacingJST()).Format("2006/01/02 15:04"))
-	var lines []string
+	var lines, compact []string
 	for _, ticket := range owner.Tickets {
-		entry, ok := entries[ticket.HorseID]
-		if !ok {
+		kind, selection := ticket.Kind, ticket.Selection
+		if kind == "" {
+			kind, selection = racing.TicketWin, []int{ticket.HorseID}
+		}
+		label := map[racing.StandardKind]string{racing.TicketWin: "単勝", racing.TicketPlace: "複勝", racing.TicketQuinella: "馬連", racing.TicketExacta: "馬単"}[kind]
+		ids, _, err := racing.NormalizeStandardSelection(kind, selection)
+		if err != nil {
 			return "", usecase.ErrFinanceInvariant
 		}
+		if kind == racing.TicketQuinella && entries[ids[0]].Number > entries[ids[1]].Number {
+			ids[0], ids[1] = ids[1], ids[0]
+		}
+		var names, numbers []string
+		for _, id := range ids {
+			entry, ok := entries[id]
+			if !ok {
+				return "", usecase.ErrFinanceInvariant
+			}
+			names = append(names, fmt.Sprintf("%d番 %s", entry.Number, entry.Name))
+			numbers = append(numbers, fmt.Sprint(entry.Number))
+		}
+		separator := "－"
+		if kind == racing.TicketExacta {
+			separator = "→"
+		}
 		status := map[string]string{usecase.TicketWon: "的中", usecase.TicketLost: "不的中", usecase.TicketRefunded: "返還"}[ticket.Status]
-		lines = append(lines, fmt.Sprintf("単勝 %d番 %s｜%d.%d倍｜購入 %d F$｜%s｜払戻 %d F$", entry.Number, entry.Name, ticket.OddsTenths/10, ticket.OddsTenths%10, ticket.Stake, status, ticket.Payout))
+		lines = append(lines, fmt.Sprintf("%s %s｜%d.%d倍｜購入 %d F$｜%s｜払戻 %d F$", label, strings.Join(names, separator), ticket.OddsTenths/10, ticket.OddsTenths%10, ticket.Stake, status, ticket.Payout))
+		compact = append(compact, fmt.Sprintf("%s %s %d.%d倍 %s %d→%d", label, strings.Join(numbers, separator), ticket.OddsTenths/10, ticket.OddsTenths%10, status, ticket.Stake, ticket.Payout))
 	}
 	finish := ""
 	if s.Race.Result != nil {
@@ -185,7 +208,11 @@ func racingDMContent(s usecase.RacingSettlement, user string) (string, error) {
 	if len(utf16.Encode([]rune(full))) <= 1990 {
 		return full, nil
 	}
-	return header + "券明細は /race tickets でご確認ください。" + footer, nil
+	full = header + "購入額→払戻額（F$）\n" + strings.Join(compact, "\n") + footer
+	if len(utf16.Encode([]rune(full))) <= 1990 {
+		return full, nil
+	}
+	return "**馬券の精算結果** " + s.Race.ID + "\n券明細は /race tickets でご確認ください。" + footer, nil
 }
 
 func (s RacingDiscordSession) OpenRacingDM(ctx context.Context, user string) (*discordgo.Channel, error) {
