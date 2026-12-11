@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/FEATO-org/support-feato-system/domain/fgb"
 	"github.com/FEATO-org/support-feato-system/domain/racing"
 	"github.com/FEATO-org/support-feato-system/usecase"
 	"github.com/bwmarrin/discordgo"
@@ -20,6 +21,13 @@ type racingStandardFinance interface {
 	ChangeStandard(context.Context, usecase.FinanceBet) (usecase.FinanceBetReceipt, error)
 	CancelStandard(context.Context, string, string, string, int64) (usecase.FinanceBetReceipt, error)
 	CancelAll(context.Context, string, string, string, []int64) (usecase.FinanceCancelReceipt, error)
+}
+
+func racingLimitLabel(limit int64) string {
+	if limit == fgb.StandardStakeLimit {
+		return "1,000"
+	}
+	return strconv.FormatInt(limit, 10)
 }
 
 func standardName(kind string) string {
@@ -91,12 +99,21 @@ func (s *RacingDiscord) standardManagement(ctx context.Context, actor racingActo
 	}
 	start := (page - 1) * usecase.RacingPageSize
 	var b strings.Builder
-	fmt.Fprintf(&b, "**%s** `%s`\n締切 %s｜%s\n合計 %d / 300 F$｜利用可能 %d F$｜追加可能額 %d F$\n追加可能額は目安です。融資や購入時の状態により変わります。\n", card.Name, card.ID, racingTime(card.Cutoff), card.State, view.Total, view.Account.Balance.Available, view.Additional)
+	fmt.Fprintf(&b, "**%s** `%s`\n締切 %s｜%s\n合計 %d / %s F$｜利用可能 %d F$｜追加可能額 %d F$\n追加可能額は目安です。融資や購入時の状態により変わります。\n", card.Name, card.ID, racingTime(card.Cutoff), card.State, view.Total, racingLimitLabel(card.PurchaseLimit()), view.Account.Balance.Available, view.Additional)
+	if card.Standard != nil {
+		for _, unavailable := range card.Standard.Unavailable {
+			if unavailable.Reason == "field-size" {
+				fmt.Fprintf(&b, "%sは5頭以上で発売します。\n", standardName(string(unavailable.Kind)))
+			} else {
+				fmt.Fprintf(&b, "%sはこの競走では発売しません。\n", standardName(string(unavailable.Kind)))
+			}
+		}
+	}
 	if len(rows) == 0 {
 		b.WriteString("馬券はありません。\n")
 	}
 	for _, t := range rows[start:min(start+usecase.RacingPageSize, len(rows))] {
-		fmt.Fprintf(&b, "券%d｜%s %s｜%s倍｜%d F$｜的中時 %d F$｜%s\n", t.ID, standardName(string(t.Kind)), standardSelection(card, string(t.Kind), ticketSelection(t)), racingOdds(t.OddsTenths), t.Stake, t.Stake*int64(t.OddsTenths)/10, racingTicketStatuses[t.Status])
+		fmt.Fprintf(&b, "券%d｜%s %s｜%s｜%d F$｜的中時 %d F$｜%s\n", t.ID, standardName(string(t.Kind)), standardSelection(card, string(t.Kind), ticketSelection(t)), racingOddsLabel(t.OddsTenths, card.PurchaseLimit() == fgb.StandardStakeLimit), t.Stake, t.Stake*int64(t.OddsTenths)/10, racingTicketStatuses[t.Status])
 		if t.Status == usecase.TicketWon || t.Status == usecase.TicketLost || t.Status == usecase.TicketRefunded {
 			fmt.Fprintf(&b, "払戻・返還 %d F$｜純収支 %+d F$\n", t.Payout, t.Payout-t.Stake)
 		}
@@ -125,7 +142,7 @@ func (s *RacingDiscord) standardManagement(ctx context.Context, actor racingActo
 		}
 	}
 	open := card.State == usecase.BettingOpen && !card.Cancelled && (mode == usecase.RacingActive || mode == usecase.RacingSuspended)
-	if open && mode == usecase.RacingActive && (card.Standard != nil || len(view.Tickets) == 0) {
+	if open && mode == usecase.RacingActive && (card.Standard != nil && len(card.Standard.Rules) > 0 || card.Standard == nil && len(view.Tickets) == 0) {
 		id, e := s.flowToken(racingPrompt{actor: actor, action: "standard:buy", race: card.ID})
 		if e != nil {
 			return "", nil, e
@@ -236,12 +253,15 @@ func (s *RacingDiscord) standardFlow(ctx context.Context, p racingPrompt, value 
 			return "", nil, usecase.ErrFinanceState
 		}
 		p.alias = "change"
-		return s.standardStake(p)
+		return s.standardStake(p, card.PurchaseLimit())
 	case "standard:buy":
 		if mode != usecase.RacingActive {
 			return "", nil, usecase.ErrFinanceState
 		}
 		p.alias = "buy"
+		if card.Standard != nil && len(card.Standard.Rules) == 0 {
+			return "", nil, usecase.ErrFinanceState
+		}
 		if card.Standard == nil || len(card.Standard.Rules) == 1 {
 			p.kind = "win"
 			return s.standardHorses(p, card)
@@ -298,13 +318,13 @@ func (s *RacingDiscord) standardFlow(ctx context.Context, p racingPrompt, value 
 		if p.kind == "quinella" {
 			slices.Sort(p.selection)
 		}
-		return s.standardStake(p)
+		return s.standardStake(p, card.PurchaseLimit())
 	case "standard:stake", "flow-submit:standard":
 		if mode != usecase.RacingActive {
 			return "", nil, usecase.ErrFinanceState
 		}
 		stake, e := strconv.ParseInt(value, 10, 64)
-		if e != nil || stake < 10 || stake > 300 || stake%10 != 0 {
+		if e != nil || !fgb.ValidStakeForLimit(stake, card.PurchaseLimit()) {
 			return "", nil, usecase.ErrInvalidBet
 		}
 		return s.standardPreview(view, p, stake)
@@ -340,7 +360,7 @@ func (s *RacingDiscord) standardHorses(p racingPrompt, card usecase.PublicRacing
 	}
 	return label, []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.SelectMenu{CustomID: id, Placeholder: label, MaxValues: 1, Options: options}}}}, nil
 }
-func (s *RacingDiscord) standardStake(p racingPrompt) (string, []discordgo.MessageComponent, error) {
+func (s *RacingDiscord) standardStake(p racingPrompt, limit int64) (string, []discordgo.MessageComponent, error) {
 	p.action = "standard:stake"
 	id, err := s.flowToken(p)
 	if err != nil {
@@ -351,10 +371,14 @@ func (s *RacingDiscord) standardStake(p racingPrompt) (string, []discordgo.Messa
 	if err != nil {
 		return "", nil, err
 	}
-	return "金額を選択または入力してください。金額変更は変更後の金額です。", []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.SelectMenu{CustomID: id, Placeholder: "金額", MaxValues: 1, Options: []discordgo.SelectMenuOption{{Label: "10 F$", Value: "10"}, {Label: "50 F$", Value: "50"}, {Label: "100 F$", Value: "100"}, {Label: "300 F$", Value: "300"}}}}}, discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.Button{Label: "金額を入力", Style: discordgo.SecondaryButton, CustomID: racingModalOpenPrefix + modal}}}}, nil
+	return "金額を選択または入力してください。金額変更は変更後の金額です。", []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.SelectMenu{CustomID: id, Placeholder: "金額", MaxValues: 1, Options: racingStakeOptions(limit)}}}, discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.Button{Label: "金額を入力", Style: discordgo.SecondaryButton, CustomID: racingModalOpenPrefix + modal}}}}, nil
 }
 func (s *RacingDiscord) standardPreview(view usecase.RacingTicketManagement, p racingPrompt, stake int64) (string, []discordgo.MessageComponent, error) {
 	card := view.Card
+	limit := card.PurchaseLimit()
+	if !fgb.ValidStakeForLimit(stake, limit) {
+		return "", nil, usecase.ErrInvalidBet
+	}
 	if p.kind == "" {
 		p.kind = "win"
 	}
@@ -410,13 +434,13 @@ func (s *RacingDiscord) standardPreview(view usecase.RacingTicketManagement, p r
 	if p.alias == "buy" {
 		total += old
 	}
-	if total > 300 || view.Total-old+total > 300 {
+	if total > limit || view.Total-old+total > limit {
 		return "", nil, usecase.ErrInvalidBet
 	}
 	p.amount = stake
 	p.odds = odds
 	p.action = "standard:confirm-" + p.alias
-	message := fmt.Sprintf("**%sの確認**\n%s｜%s倍｜既存 %d F$｜入力 %d F$｜変更後 %d F$\n競走合計 %d F$｜的中時払戻 %d F$（元本込み）", standardName(p.kind), standardSelection(card, p.kind, p.selection), racingOdds(odds), old, stake, total, view.Total-old+total, total*int64(odds)/10)
+	message := fmt.Sprintf("**%sの確認**\n%s｜%s｜既存 %d F$｜入力 %d F$｜変更後 %d F$\n競走合計 %d / %s F$｜的中時払戻 %d F$（元本込み）", standardName(p.kind), standardSelection(card, p.kind, p.selection), racingOddsLabel(odds, limit == fgb.StandardStakeLimit), old, stake, total, view.Total-old+total, racingLimitLabel(limit), total*int64(odds)/10)
 	if p.kind == "place" && card.Standard != nil {
 		for _, rule := range card.Standard.Rules {
 			if string(rule.Kind) == p.kind {

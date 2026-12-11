@@ -19,11 +19,23 @@ func racingTime(at time.Time) string {
 	return at.In(usecase.RacingJST()).Format("01/02 15:04 JST")
 }
 func racingOdds(tenths int) string {
-	if tenths < 11 {
+	if tenths < 10 {
 		return "未確定"
 	}
 	return fmt.Sprintf("%d.%d", tenths/10, tenths%10)
 }
+func racingOddsLabel(tenths int, certified bool) string {
+	multiplier := racingOdds(tenths) + "倍"
+	switch {
+	case tenths == 10:
+		return multiplier + "（元返し・的中時は購入額と同額）"
+	case tenths == 11 && certified:
+		return multiplier + "（SFSプラス1・10 F$につき1 F$上乗せ）"
+	default:
+		return multiplier
+	}
+}
+
 func racingRate(value *float64) string {
 	if value == nil {
 		return "N/A"
@@ -99,7 +111,7 @@ func racingCard(c usecase.PublicRacingCard) string {
 	for _, e := range entries {
 		line := fmt.Sprintf("%d. %s（ID %d、%s、D%d）｜%s（調教師ID %d）", e.Number, e.Name, e.HorseID, racingSex(e.Sex), e.Division, e.Trainer, e.TrainerID)
 		if e.OddsTenths > 0 {
-			line += fmt.Sprintf("｜%s｜%s倍｜%s", e.Rank, racingOdds(e.OddsTenths), e.Comment)
+			line += fmt.Sprintf("｜%s｜%s｜%s", e.Rank, racingOddsLabel(e.OddsTenths, c.Standard != nil && c.Standard.Limit > 0), e.Comment)
 		}
 		lines = append(lines, line)
 	}
@@ -200,8 +212,8 @@ func (s *RacingDiscord) renderPrivatePage(ctx context.Context, action string, ac
 			b.WriteString("馬券はありません。")
 		}
 		for _, t := range p.Rows {
-			fmt.Fprintf(&b, "券%d｜%s｜%s %s｜%d F$・%s倍｜%s｜払戻・返還 %d F$\n",
-				t.ID, t.RaceID, standardName(t.Kind), t.Horse, t.Stake, racingOdds(t.OddsTenths), racingTicketStatuses[t.Status], t.Payout)
+			fmt.Fprintf(&b, "券%d｜%s｜%s %s｜%d F$・%s｜%s｜払戻・返還 %d F$\n",
+				t.ID, t.RaceID, standardName(t.Kind), t.Horse, t.Stake, racingOddsLabel(t.OddsTenths, t.RuleVersion == "2"), racingTicketStatuses[t.Status], t.Payout)
 		}
 		next = p.Next
 	case "history":
@@ -327,8 +339,8 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 		if err != nil {
 			return "", nil, err
 		}
-		message := fmt.Sprintf("**単勝券の確認**\n`%s`｜%d番 %s｜%d F$｜%s倍\n的中時の払戻見込 %d F$（元本込み）｜締切 %s",
-			preview.Card.ID, preview.Entry.Number, preview.Entry.Name, preview.Stake, racingOdds(preview.Entry.OddsTenths), preview.Payout, racingTime(preview.Card.Cutoff))
+		message := fmt.Sprintf("**単勝券の確認**\n`%s`｜%d番 %s｜%d F$｜%s\n的中時の払戻見込 %d F$（元本込み）｜締切 %s",
+			preview.Card.ID, preview.Entry.Number, preview.Entry.Name, preview.Stake, racingOddsLabel(preview.Entry.OddsTenths, preview.Card.Standard != nil && preview.Card.Standard.Limit > 0), preview.Payout, racingTime(preview.Card.Cutoff))
 		if action == "cancel" {
 			message += fmt.Sprintf("\n取消で拘束済みの%d F$が返還されます。", preview.Stake)
 		}

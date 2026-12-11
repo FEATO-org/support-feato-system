@@ -94,7 +94,7 @@ func (s *RacingDiscord) handlePublic(ctx context.Context, action, race string, a
 				status = "払戻処理中"
 			}
 		}
-		text := fmt.Sprintf("**本人の馬券** `%s`\n%s｜購入額 %d F$｜%s倍｜%s", t.RaceID, t.Horse, t.Stake, racingOdds(t.OddsTenths), status)
+		text := fmt.Sprintf("**本人の馬券** `%s`\n%s｜購入額 %d F$｜%s｜%s", t.RaceID, t.Horse, t.Stake, racingOddsLabel(t.OddsTenths, t.RuleVersion == "2"), status)
 		if t.Status == usecase.TicketWon || t.Status == usecase.TicketLost || t.Status == usecase.TicketRefunded {
 			text += fmt.Sprintf("｜払戻 %d F$｜純収支 %+d F$", t.Payout, t.Payout-t.Stake)
 		}

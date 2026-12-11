@@ -127,7 +127,7 @@ func TestStandardConfirmationCarriesQuoteAndCancelSet(t *testing.T) {
 	actor := racingActor{"100", "200", "300"}
 	p := racingPrompt{actor: actor, race: view.Card.ID, kind: "quinella", selection: []int{25, 12}, alias: "buy"}
 	text, buttons, err := a.standardPreview(view, p, 40)
-	if err != nil || !strings.Contains(text, "変更後 70 F$") || !strings.Contains(text, "競走合計 90 F$") {
+	if err != nil || !strings.Contains(text, "変更後 70 F$") || !strings.Contains(text, "競走合計 90 / 300 F$") {
 		t.Fatalf("preview %s %v", text, err)
 	}
 	token := buttons[0].(discordgo.ActionsRow).Components[0].(discordgo.Button).CustomID
@@ -194,5 +194,59 @@ func TestStandardDiscordPurchaseFlow(t *testing.T) {
 	}
 	if !strings.Contains(client.text, "操作を完了") {
 		t.Fatalf("missing return to list %s", client.text)
+	}
+}
+
+func TestCertifiedStandardManagementHundredTickets(t *testing.T) {
+	view := standardFixture()
+	view.Card.Standard.Limit = 1000
+	view.Card.Standard.Unavailable = []racing.StandardUnavailable{{Kind: racing.TicketPlace, Reason: "field-size"}}
+	for i := int64(1); i <= 100; i++ {
+		view.Tickets = append(view.Tickets, usecase.FinanceTicket{
+			ID: i, Kind: racing.TicketWin, Selection: []int{41}, Stake: 10, OddsTenths: 10, Status: usecase.TicketOpen,
+		})
+	}
+	view.Total = 1000
+	s := NewRacingDiscord(&standardFakeReader{view: view}, new(racingFakeFinance), "100")
+	actor := racingActor{"100", "200", "300"}
+	msg, components, err := s.standardManagement(context.Background(), actor, view.Card.ID, 13)
+	if err != nil || !strings.Contains(msg, "13 / 13") || !strings.Contains(msg, "1,000 F$") || !strings.Contains(msg, "1.0倍（元返し") ||
+		!strings.Contains(msg, "複勝は5頭以上") || !strings.Contains(msg, "券100") {
+		t.Fatalf("last page: %q, %v", msg, err)
+	}
+	menu := components[0].(discordgo.ActionsRow).Components[0].(discordgo.SelectMenu)
+	if len(menu.Options) != 4 || menu.Options[3].Value != "100" {
+		t.Fatalf("last page: %#v", menu.Options)
+	}
+	_, confirmation, err := s.standardFlow(context.Background(), racingPrompt{actor: actor, action: "standard:all", race: view.Card.ID}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := confirmation[0].(discordgo.ActionsRow).Components[0].(discordgo.Button).CustomID
+	if len(id) > 100 {
+		t.Fatalf("custom id: %s", id)
+	}
+	p, err := s.tokens.claim(id, actor, "991", s.now())
+	if err != nil || len(p.tickets) != 100 || p.tickets[99] != 100 {
+		t.Fatalf("confirmation set: %+v, %v", p.tickets, err)
+	}
+}
+
+func TestCertifiedStandardPreviewAllowsOneThousandAndExplainsPlusOne(t *testing.T) {
+	view := standardFixture()
+	view.Card.Standard.Limit = 1000
+	view.Card.Standard.Prices[0].Tenths = 11
+	s := NewRacingDiscord(&standardFakeReader{view: view}, new(racingFakeFinance), "100")
+	p := racingPrompt{actor: racingActor{"100", "200", "300"}, race: view.Card.ID, kind: "quinella", alias: "buy", selection: []int{12, 25}}
+	msg, _, err := s.standardPreview(view, p, 1000)
+	if err != nil || !strings.Contains(msg, "SFSプラス1") || !strings.Contains(msg, "1100 F$") {
+		t.Fatalf("preview: %q %v", msg, err)
+	}
+	if _, _, err := s.standardPreview(view, p, 1010); err == nil {
+		t.Fatal("preview accepted 1010 F$")
+	}
+	view.Card.Standard.Limit = 0
+	if _, _, err := s.standardPreview(view, p, 310); err == nil {
+		t.Fatal("old contract accepted 310 F$")
 	}
 }

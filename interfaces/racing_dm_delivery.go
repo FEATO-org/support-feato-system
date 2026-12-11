@@ -193,8 +193,12 @@ func racingDMContent(s usecase.RacingSettlement, user string) (string, error) {
 			separator = "→"
 		}
 		status := map[string]string{usecase.TicketWon: "的中", usecase.TicketLost: "不的中", usecase.TicketRefunded: "返還"}[ticket.Status]
-		lines = append(lines, fmt.Sprintf("%s %s｜%d.%d倍｜購入 %d F$｜%s｜払戻 %d F$", label, strings.Join(names, separator), ticket.OddsTenths/10, ticket.OddsTenths%10, ticket.Stake, status, ticket.Payout))
-		compact = append(compact, fmt.Sprintf("%s %s %d.%d倍 %s %d→%d", label, strings.Join(numbers, separator), ticket.OddsTenths/10, ticket.OddsTenths%10, status, ticket.Stake, ticket.Payout))
+		lines = append(lines, fmt.Sprintf("%s %s｜%s｜購入 %d F$｜%s｜払戻 %d F$", label, strings.Join(names, separator), racingOddsLabel(ticket.OddsTenths, ticket.RuleVersion == "2"), ticket.Stake, status, ticket.Payout))
+		odds := racingOdds(ticket.OddsTenths) + "倍"
+		if ticket.OddsTenths == 10 {
+			odds += "元返し"
+		}
+		compact = append(compact, fmt.Sprintf("%s %s %s %s %d→%d", label, strings.Join(numbers, separator), odds, status, ticket.Stake, ticket.Payout))
 	}
 	finish := ""
 	if s.Race.Result != nil {
