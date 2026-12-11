@@ -624,10 +624,8 @@ func (s *RacingFinance) SettleRace(ctx context.Context, id string) (PublicFinanc
 				return r, err
 			}
 		}
-		if len(tickets) > 0 {
-			if err := tx.ValidateSettlementLedger(r.ID); err != nil {
-				return r, err
-			}
+		if err := tx.ValidateSettlementLedger(r.ID); err != nil {
+			return r, err
 		}
 		activeByUser := make(map[string][]FinanceTicket)
 		for _, ticket := range tickets {

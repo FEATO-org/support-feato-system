@@ -235,6 +235,12 @@ func TestStandardRacingSettlementMariaDB(t *testing.T) {
 	}
 	_, err = db.ExecContext(ctx, "UPDATE fgb_accounts SET held=300 WHERE discord_id=?", user)
 	mustFinance(t, err)
+	_, err = db.ExecContext(ctx, "UPDATE fgb_ledger SET available_delta=0 WHERE kind='release' AND reference_id=?", reverseTicket.Ticket.ID)
+	mustFinance(t, err)
+	_, err = service.SettleRace(ctx, raceID)
+	expectFinance(t, err, usecase.ErrFinanceInvariant)
+	_, err = db.ExecContext(ctx, "UPDATE fgb_ledger SET available_delta=10 WHERE kind='release' AND reference_id=?", reverseTicket.Ticket.ID)
+	mustFinance(t, err)
 	broken := usecase.NewRacingFinance(interruptedFinanceStore{RacingFinanceStore: store, failKind: "settlement"})
 	_, err = broken.SettleRace(ctx, raceID)
 	expectFinance(t, err, errFinanceFault)

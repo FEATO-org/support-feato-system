@@ -182,12 +182,13 @@ func (t *racingFinanceTx) financeJournal() (map[string]fgb.Balances, map[string]
 	return totals, invalid, count, rows.Err()
 }
 
-// ValidateSettlementLedger checks the current balances and reservations of the
-// affected owners inside the same transaction that will settle their tickets.
+// ValidateSettlementLedger checks current balances, reserved stakes and
+// ticket-linked entries for this race in the settlement transaction. Audit
+// separately checks complete account histories and global orphan references.
 func (t *racingFinanceTx) ValidateSettlementLedger(raceID string) error {
 	var inconsistent bool
 	err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS (
-		SELECT 1 FROM (SELECT DISTINCT discord_id FROM racing_tickets WHERE race_id=? AND active=1) owners
+		SELECT 1 FROM (SELECT DISTINCT discord_id FROM racing_tickets WHERE race_id=?) owners
 		JOIN fgb_accounts a ON a.discord_id=owners.discord_id
 		LEFT JOIN fgb_ledger l ON l.id=(SELECT last_entry.id FROM fgb_ledger last_entry
 			WHERE last_entry.discord_id=owners.discord_id ORDER BY last_entry.id DESC LIMIT 1)
@@ -196,11 +197,16 @@ func (t *racingFinanceTx) ValidateSettlementLedger(raceID string) error {
 	) OR EXISTS (
 		SELECT 1 FROM racing_tickets t
 		LEFT JOIN fgb_ledger l ON l.kind='reserve' AND l.reference_id=CAST(t.id AS CHAR CHARACTER SET ascii) COLLATE ascii_bin
-		WHERE t.race_id=? AND t.active=1 AND (
-			l.id IS NULL OR l.discord_id<>t.discord_id OR l.available_delta<>-t.stake OR l.held_delta<>t.stake OR l.debt_delta<>0
+		LEFT JOIN fgb_ledger rel ON rel.kind='release' AND rel.reference_id=CAST(t.id AS CHAR CHARACTER SET ascii) COLLATE ascii_bin
+		WHERE t.race_id=? AND (
+			t.ticket_state NOT IN ('open','cancelled','replaced') OR t.result_id IS NOT NULL OR t.payout<>0
+			OR l.id IS NULL OR l.discord_id<>t.discord_id OR l.available_delta<>-t.stake OR l.held_delta<>t.stake OR l.debt_delta<>0
+			OR (t.ticket_state='open' AND rel.id IS NOT NULL)
+			OR (t.ticket_state IN ('cancelled','replaced') AND (rel.id IS NULL OR rel.discord_id<>t.discord_id
+				OR rel.available_delta<>t.stake OR rel.held_delta<>-t.stake OR rel.debt_delta<>0))
 			OR EXISTS (SELECT 1 FROM fgb_ledger other
 				WHERE other.reference_id=CAST(t.id AS CHAR CHARACTER SET ascii) COLLATE ascii_bin
-				AND other.kind IN ('release','payout','loss','refund')))
+				AND other.kind IN ('payout','loss','refund')))
 	)`, raceID, raceID).Scan(&inconsistent)
 	if err != nil {
 		return err
