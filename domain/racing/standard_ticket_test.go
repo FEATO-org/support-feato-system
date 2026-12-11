@@ -227,3 +227,29 @@ func BenchmarkStandardFreeze(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkStandardOddsValidation(b *testing.B) {
+	for _, tc := range []struct {
+		name  string
+		sales StandardSales
+	}{{"legacy", StandardSales{}}, {"all-markets", StandardSales{true, true, true, true}}} {
+		b.Run(tc.name, func(b *testing.B) {
+			base := standardOddsFixture(8)
+			if err := FreezeStandardOdds(&base, tc.sales); err != nil {
+				b.Fatal(err)
+			}
+			raw, err := json.Marshal(base)
+			if err != nil {
+				b.Fatal(err)
+			}
+			ids, _ := base.winPrices()
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := base.ValidateStandardOdds(ids); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.ReportMetric(float64(len(raw)), "snapshot_B")
+		})
+	}
+}

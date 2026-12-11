@@ -11,11 +11,17 @@ import (
 
 func settlementFixture() (FinanceRace, []RacingSettlementTicket) {
 	r := FinanceRace{ID: "2026-12-07/01", State: Settled, ResultID: "result:2026-12-07/01",
-		Input: &racing.EngineInput{Entries: []racing.EngineEntry{{Horse: racing.Horse{ID: 1}}, {Horse: racing.Horse{ID: 2}}}},
-		Odds:  &racing.OddsSnapshot{}, Result: &racing.EngineResult{RaceID: "2026-12-07/01", Finish: []racing.EngineFinish{{HorseID: 1, Rank: 1}, {HorseID: 2, Rank: 2}}}}
+		Input:  &racing.EngineInput{RaceID: "2026-12-07/01"},
+		Odds:   &racing.OddsSnapshot{RaceID: "2026-12-07/01", Version: racing.OddsVersion},
+		Result: &racing.EngineResult{RaceID: "2026-12-07/01"}}
+	for i := 1; i <= 4; i++ {
+		r.Input.Entries = append(r.Input.Entries, racing.EngineEntry{Horse: racing.Horse{ID: i}, Number: i})
+		r.Odds.Entries = append(r.Odds.Entries, racing.OddsEntry{HorseID: i, Probability: 0.25, Tenths: 10 + i*10})
+		r.Result.Finish = append(r.Result.Finish, racing.EngineFinish{HorseID: i, Number: i, Rank: i})
+	}
 	rows := []RacingSettlementTicket{
-		{Ticket: FinanceTicket{ID: 1, RaceID: r.ID, User: "10", HorseID: 1, OddsTenths: 20, Stake: 100, Payout: 200, Status: TicketWon, ResultID: r.ResultID}, Ledger: RacingSettlementLedger{Count: 1, User: "10", Kind: "payout", ResultID: r.ResultID, Delta: fgb.Delta{Available: 200, Held: -100}}},
-		{Ticket: FinanceTicket{ID: 2, RaceID: r.ID, User: "20", HorseID: 2, OddsTenths: 30, Stake: 100, Status: TicketLost, ResultID: r.ResultID}, Ledger: RacingSettlementLedger{Count: 1, User: "20", Kind: "loss", ResultID: r.ResultID, Delta: fgb.Delta{Held: -100}}},
+		{Ticket: FinanceTicket{ID: 1, RaceID: r.ID, User: "10", HorseID: 1, Kind: racing.TicketWin, Selection: []int{1}, SelectionKey: "1", OddsVersion: "1", RuleVersion: "1", OddsTenths: 20, Stake: 100, Payout: 200, Status: TicketWon, ResultID: r.ResultID}, Ledger: RacingSettlementLedger{Count: 1, User: "10", Kind: "payout", ResultID: r.ResultID, Delta: fgb.Delta{Available: 200, Held: -100}}},
+		{Ticket: FinanceTicket{ID: 2, RaceID: r.ID, User: "20", HorseID: 2, Kind: racing.TicketWin, Selection: []int{2}, SelectionKey: "2", OddsVersion: "1", RuleVersion: "1", OddsTenths: 30, Stake: 100, Status: TicketLost, ResultID: r.ResultID}, Ledger: RacingSettlementLedger{Count: 1, User: "20", Kind: "loss", ResultID: r.ResultID, Delta: fgb.Delta{Held: -100}}},
 		{Ticket: FinanceTicket{ID: 3, RaceID: r.ID, User: "10", Status: TicketCancelled}},
 		{Ticket: FinanceTicket{ID: 4, RaceID: r.ID, User: "10", Status: TicketReplaced}},
 	}

@@ -1,7 +1,12 @@
 package infrastructure
 
 import (
+	"database/sql"
+	"encoding/json"
+	"strings"
+
 	"github.com/FEATO-org/support-feato-system/domain/fgb"
+	"github.com/FEATO-org/support-feato-system/domain/racing"
 	"github.com/FEATO-org/support-feato-system/usecase"
 )
 
@@ -40,15 +45,110 @@ func (t *racingFinanceTx) Audit() (usecase.FinanceAudit, error) {
 		OR (t.ticket_state IN ('won','lost','refunded') AND (COALESCE(l.count_entries,0)<>1 OR t.result_id IS NULL OR r.result_id IS NULL
 		OR t.result_id<>r.result_id OR t.result_id<>l.result_id OR t.discord_id<>l.account
 		OR l.available<>t.payout OR l.held<>-t.stake OR l.debt<>0
-		OR (t.ticket_state='won' AND (l.kind<>'payout' OR r.state<>'Settled' OR r.result IS NULL OR t.horse_id<>CAST(JSON_EXTRACT(r.result,'$.Finish[0].HorseID') AS UNSIGNED) OR t.payout<>((t.stake*t.odds_tenths) DIV 10)))
-		OR (t.ticket_state='lost' AND (l.kind<>'loss' OR r.state<>'Settled' OR r.result IS NULL OR t.horse_id=CAST(JSON_EXTRACT(r.result,'$.Finish[0].HorseID') AS UNSIGNED) OR t.payout<>0))
+		OR (t.ticket_state='won' AND (l.kind<>'payout' OR r.state<>'Settled' OR r.result IS NULL OR t.payout<>((t.stake*t.odds_tenths) DIV 10)))
+		OR (t.ticket_state='lost' AND (l.kind<>'loss' OR r.state<>'Settled' OR r.result IS NULL OR t.payout<>0))
 		OR (t.ticket_state='refunded' AND (l.kind<>'refund' OR r.state<>'Refunded' OR t.payout<>t.stake))))`).Scan(&report.SettlementMismatches)
 	if err != nil {
 		return report, err
 	}
+	// Validate every persisted selection and its saved price against the frozen
+	// contract. The same rule determines the outcome at settlement and audit.
+	columns := "t." + strings.ReplaceAll(financeTicketColumns, ",", ",t.")
+	rows, err := t.tx.QueryContext(t.ctx, "SELECT "+columns+`,r.frozen,r.result,r.result_id,r.state
+		FROM racing_tickets t JOIN racing_finance_races r ON r.id=t.race_id ORDER BY t.race_id,t.id`)
+	if err != nil {
+		return report, err
+	}
+	var previous string
+	var race usecase.FinanceRace
+	var validRace bool
+	var finish []int
+	var singleWins map[string]bool
+	for rows.Next() {
+		var frozen, result []byte
+		var resultID sql.NullString
+		var state usecase.FinanceRaceState
+		ticket, scanErr := scanFinanceTicket(rows, &frozen, &result, &resultID, &state)
+		if scanErr != nil {
+			rows.Close()
+			return report, scanErr
+		}
+		if ticket.RaceID != previous {
+			previous = ticket.RaceID
+			race = usecase.FinanceRace{ID: previous, State: state, ResultID: resultID.String}
+			var snapshot financeFrozen
+			if err := json.Unmarshal(frozen, &snapshot); err != nil {
+				rows.Close()
+				return report, err
+			}
+			race.Input, race.Odds = snapshot.Input, snapshot.Odds
+			if len(result) > 0 {
+				if err := json.Unmarshal(result, &race.Result); err != nil {
+					rows.Close()
+					return report, err
+				}
+			}
+			validRace = usecase.ValidateFinanceOdds(race) == nil
+			finish, singleWins = nil, nil
+			if validRace && (race.Odds.Standard == nil || !race.Odds.Standard.Multi) {
+				singleWins = make(map[string]bool)
+			}
+			if race.State == usecase.Cancelled || race.State == usecase.Refunded {
+				validRace = validRace && race.Result == nil && race.ResultID == "cancel:"+race.ID
+			}
+			if race.State == usecase.Settled {
+				finish, err = usecase.FinanceFinishOrder(race)
+				validRace = validRace && err == nil
+			}
+		}
+		rule, ruleErr := usecase.ValidateFinanceTicket(ticket, race)
+		if !validRace || ruleErr != nil {
+			report.SettlementMismatches++
+			continue
+		}
+		if singleWins != nil && ticket.Kind == racing.TicketWin &&
+			ticket.Status != usecase.TicketCancelled && ticket.Status != usecase.TicketReplaced {
+			if singleWins[ticket.User] {
+				report.SettlementMismatches++
+			}
+			singleWins[ticket.User] = true
+		}
+		if ticket.Status == usecase.TicketWon || ticket.Status == usecase.TicketLost {
+			if len(finish) == 0 || rule.Hit(ticket.Selection, finish) != (ticket.Status == usecase.TicketWon) {
+				report.SettlementMismatches++
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return report, err
+	}
+	if err := rows.Close(); err != nil {
+		return report, err
+	}
+	var overLimit int64
+	err = t.tx.QueryRowContext(t.ctx, `SELECT COUNT(*) FROM (SELECT race_id,discord_id
+		FROM racing_tickets WHERE ticket_state IN ('open','won','lost','refunded') GROUP BY race_id,discord_id HAVING SUM(stake)>300 OR COUNT(*)>30) excess`).Scan(&overLimit)
+	if err != nil {
+		return report, err
+	}
+	report.SettlementMismatches += overLimit
+	var reservationMismatches int64
+	err = t.tx.QueryRowContext(t.ctx, `SELECT COUNT(*) FROM racing_tickets t
+		LEFT JOIN fgb_ledger reserve_entry ON reserve_entry.kind='reserve' AND reserve_entry.reference_id=CAST(t.id AS CHAR)
+		LEFT JOIN fgb_ledger release_entry ON release_entry.kind='release' AND release_entry.reference_id=CAST(t.id AS CHAR)
+		WHERE reserve_entry.id IS NULL OR reserve_entry.discord_id<>t.discord_id OR reserve_entry.available_delta<>-t.stake
+		OR reserve_entry.held_delta<>t.stake OR reserve_entry.debt_delta<>0
+		OR (t.ticket_state IN ('cancelled','replaced') AND (release_entry.id IS NULL OR release_entry.discord_id<>t.discord_id
+		OR release_entry.available_delta<>t.stake OR release_entry.held_delta<>-t.stake OR release_entry.debt_delta<>0))
+		OR (t.ticket_state NOT IN ('cancelled','replaced') AND release_entry.id IS NOT NULL)`).Scan(&reservationMismatches)
+	if err != nil {
+		return report, err
+	}
+	report.SettlementMismatches += reservationMismatches
 	var orphaned int64
 	err = t.tx.QueryRowContext(t.ctx, `SELECT COUNT(*) FROM fgb_ledger l LEFT JOIN racing_tickets t
-		ON l.reference_id=CAST(t.id AS CHAR) WHERE l.kind IN ('payout','loss','refund') AND t.id IS NULL`).Scan(&orphaned)
+		ON l.reference_id=CAST(t.id AS CHAR) WHERE l.kind IN ('reserve','release','payout','loss','refund') AND t.id IS NULL`).Scan(&orphaned)
 	report.SettlementMismatches += orphaned
 	return report, err
 }
@@ -80,4 +180,33 @@ func (t *racingFinanceTx) financeJournal() (map[string]fgb.Balances, map[string]
 		count++
 	}
 	return totals, invalid, count, rows.Err()
+}
+
+// ValidateSettlementLedger checks the current balances and reservations of the
+// affected owners inside the same transaction that will settle their tickets.
+func (t *racingFinanceTx) ValidateSettlementLedger(raceID string) error {
+	var inconsistent bool
+	err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS (
+		SELECT 1 FROM (SELECT DISTINCT discord_id FROM racing_tickets WHERE race_id=? AND active=1) owners
+		JOIN fgb_accounts a ON a.discord_id=owners.discord_id
+		LEFT JOIN fgb_ledger l ON l.id=(SELECT last_entry.id FROM fgb_ledger last_entry
+			WHERE last_entry.discord_id=owners.discord_id ORDER BY last_entry.id DESC LIMIT 1)
+		WHERE l.id IS NULL OR l.available_after<>a.available OR l.held_after<>a.held OR l.debt_after<>a.debt
+			OR a.held<>(SELECT COALESCE(SUM(b.stake),0) FROM racing_tickets b WHERE b.discord_id=owners.discord_id AND b.active=1)
+	) OR EXISTS (
+		SELECT 1 FROM racing_tickets t
+		LEFT JOIN fgb_ledger l ON l.kind='reserve' AND l.reference_id=CAST(t.id AS CHAR CHARACTER SET ascii) COLLATE ascii_bin
+		WHERE t.race_id=? AND t.active=1 AND (
+			l.id IS NULL OR l.discord_id<>t.discord_id OR l.available_delta<>-t.stake OR l.held_delta<>t.stake OR l.debt_delta<>0
+			OR EXISTS (SELECT 1 FROM fgb_ledger other
+				WHERE other.reference_id=CAST(t.id AS CHAR CHARACTER SET ascii) COLLATE ascii_bin
+				AND other.kind IN ('release','payout','loss','refund')))
+	)`, raceID, raceID).Scan(&inconsistent)
+	if err != nil {
+		return err
+	}
+	if inconsistent {
+		return usecase.ErrFinanceInvariant
+	}
+	return nil
 }

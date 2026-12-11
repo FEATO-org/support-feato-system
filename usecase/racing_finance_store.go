@@ -44,8 +44,9 @@ type RacingFinanceTx interface {
 	LatestRace() (FinanceRace, error)
 	PreviousStarts(horseIDs []int) (map[int]time.Time, error)
 	SaveRace(FinanceRace) error
-	CurrentTicket(raceID, user string) (FinanceTicket, error)
+	CurrentTickets(raceID, user string) ([]FinanceTicket, error)
 	RaceTickets(raceID string) ([]FinanceTicket, error)
+	ValidateSettlementLedger(raceID string) error
 	InsertTicket(FinanceTicket) (int64, error)
 	FinishTicket(id int64, status string, payout int64, resultID string) error
 	Receipt(key string) (FinanceReceipt, error)
@@ -114,12 +115,15 @@ type FinanceRace struct {
 }
 
 type FinanceTicket struct {
-	ID                  int64
-	RaceID, User        string
-	HorseID, OddsTenths int
-	Stake, Payout       int64
-	Status, ResultID    string
-	Created             time.Time
+	ID                                     int64
+	RaceID, User                           string
+	HorseID, OddsTenths                    int
+	Kind                                   racing.StandardKind
+	Selection                              []int
+	SelectionKey, OddsVersion, RuleVersion string
+	Stake, Payout                          int64
+	Status, ResultID                       string
+	Created                                time.Time
 }
 
 type FinanceReceipt struct {

@@ -95,6 +95,9 @@ func cardFor(tx RacingReadSnapshot, schedule racing.Schedule, slot int, master r
 		return PublicRacingCard{}, err
 	}
 	if err == nil && stored.Input != nil {
+		if err := ValidateFinanceOdds(stored); err != nil {
+			return PublicRacingCard{}, err
+		}
 		card := PublicRacingCard{PublicFinanceRace: stored.public(), Cancelled: stored.State == Cancelled || stored.State == Refunded}
 		// A disabled or delayed close job does not extend the purchase window.
 		if card.State == BettingOpen && !tx.Now().Before(card.Cutoff) {
@@ -279,6 +282,8 @@ func (s *RacingRead) BetPreview(ctx context.Context, user, action string, horse 
 			return ErrFinanceConflict
 		case action != "buy" && errors.Is(err, ErrFinanceMissing):
 			return err
+		case action != "buy" && ticket.Kind != "" && ticket.Kind != racing.TicketWin:
+			return ErrFinanceConflict
 		}
 		if action == "cancel" {
 			stake = ticket.Stake
@@ -304,6 +309,7 @@ type RacingOwnTicket struct {
 	OddsTenths            int
 	Stake, Payout         int64
 	Created               time.Time
+	Kind                  string
 }
 
 type RacingOwnLedger struct {
@@ -353,8 +359,20 @@ func (s *RacingRead) Tickets(ctx context.Context, user string, before int64) (ou
 			}
 		}
 		for _, t := range rows[:min(len(rows), RacingPageSize)] {
+			ids := t.Selection
+			if len(ids) == 0 && t.HorseID != 0 {
+				ids = []int{t.HorseID}
+			}
+			horses := make([]string, 0, len(ids))
+			for _, id := range ids {
+				horses = append(horses, names[id])
+			}
+			separator := "－"
+			if string(t.Kind) == "exacta" {
+				separator = "→"
+			}
 			out.Rows = append(out.Rows, RacingOwnTicket{
-				ID: t.ID, RaceID: t.RaceID, Horse: names[t.HorseID], Status: t.Status,
+				ID: t.ID, RaceID: t.RaceID, Horse: strings.Join(horses, separator), Kind: string(t.Kind), Status: t.Status,
 				OddsTenths: t.OddsTenths, Stake: t.Stake, Payout: t.Payout, Created: t.Created,
 			})
 		}
@@ -375,26 +393,52 @@ func (s *RacingRead) TicketForRace(ctx context.Context, user, race string) (out 
 	}
 	err = s.store.View(ctx, func(tx RacingReadSnapshot) error {
 		reader, ok := tx.(interface {
-			LatestOwnTicketForRace(string, string) (FinanceTicket, error)
+			TicketsForRace(string, string) ([]FinanceTicket, error)
 		})
 		if !ok {
 			return ErrFinanceState
 		}
-		t, err := reader.LatestOwnTicketForRace(user, race)
+		tickets, err := reader.TicketsForRace(user, race)
 		if err != nil {
 			return err
 		}
-		out = RacingOwnTicket{ID: t.ID, RaceID: t.RaceID, Status: t.Status, OddsTenths: t.OddsTenths, Stake: t.Stake, Payout: t.Payout, Created: t.Created}
-		master, err := tx.Master()
+		if len(tickets) == 0 {
+			return ErrFinanceMissing
+		}
+		if len(tickets) > 1 {
+			return ErrFinanceConflict
+		}
+		t := tickets[0]
+		card, err := racingCardID(tx, t.RaceID)
 		if err != nil {
 			return err
 		}
-		for _, horse := range master.Horses {
-			if horse.ID == t.HorseID {
-				out.Horse = horse.Name
-				break
+		var selected []PublicFinanceEntry
+		for _, id := range t.Selection {
+			for _, entry := range card.Entries {
+				if entry.HorseID == id {
+					selected = append(selected, entry)
+					break
+				}
 			}
 		}
+		if len(selected) != len(t.Selection) || len(selected) == 0 {
+			return ErrFinanceInvariant
+		}
+		if t.Kind == racing.TicketQuinella && len(selected) == 2 && selected[0].Number > selected[1].Number {
+			selected[0], selected[1] = selected[1], selected[0]
+		}
+		var names []string
+		for _, entry := range selected {
+			names = append(names, entry.Name)
+		}
+		separator := "－"
+		if t.Kind == racing.TicketExacta {
+			separator = "→"
+		}
+		out = RacingOwnTicket{ID: t.ID, RaceID: t.RaceID, Kind: string(t.Kind), Status: t.Status, OddsTenths: t.OddsTenths,
+			Stake: t.Stake, Payout: t.Payout, Created: t.Created, Horse: strings.Join(names, separator)}
+
 		return nil
 	})
 	return

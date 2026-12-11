@@ -167,7 +167,7 @@ func TestRacingFinanceMariaDB(t *testing.T) {
 	}
 	again, err := service.Purchase(ctx, bet)
 	mustFinance(t, err)
-	if !again.Replay || again.Ticket != first.Ticket {
+	if !again.Replay || !reflect.DeepEqual(again.Ticket, first.Ticket) {
 		t.Fatal("idempotency receipt changed")
 	}
 	conflicting := bet
@@ -288,16 +288,64 @@ func TestRacingFinanceMariaDB(t *testing.T) {
 	}
 
 	// Middle-of-week cancellation returns face value and requires settlement.
+	_, err = db.ExecContext(ctx, `INSERT INTO racing_standard_sales(id,multi_win,place_enabled,quinella_enabled,exacta_enabled) VALUES(1,1,1,1,1)`)
+	mustFinance(t, err)
 	second, err := service.Open(ctx, secondRace)
 	mustFinance(t, err)
 	_, err = service.Purchase(ctx, usecase.FinanceBet{User: "111", RaceID: secondRace, Interaction: "1200", HorseID: second.Entries[0].HorseID, Stake: 60})
 	mustFinance(t, err)
+	mustFinance(t, service.Join(ctx, "114", "820", usecase.FGBConsentVersion))
+	var mixedBets []usecase.FinanceBet
+	for i, kind := range []racing.StandardKind{racing.TicketWin, racing.TicketExacta, racing.TicketQuinella, racing.TicketPlace} {
+		for _, price := range second.Standard.Prices {
+			if price.Kind != kind {
+				continue
+			}
+			for _, rule := range second.Standard.Rules {
+				if rule.Kind == kind {
+					mixedBets = append(mixedBets, usecase.FinanceBet{User: "114", RaceID: secondRace, Interaction: strconv.Itoa(821 + i),
+						Kind: kind, Selection: price.Selection, Stake: 10, ExpectedOddsTenths: price.Tenths,
+						ExpectedOddsVersion: rule.ModelVersion, ExpectedRuleVersion: rule.Version})
+					break
+				}
+			}
+			break
+		}
+	}
+	if len(mixedBets) != 4 {
+		t.Fatalf("missing mixed-market quotes: %d", len(mixedBets))
+	}
+	for _, bet := range mixedBets[:2] {
+		go func() {
+			_, purchaseErr := service.PurchaseStandard(ctx, bet)
+			results <- purchaseErr
+		}()
+	}
+	for range 2 {
+		mustFinance(t, <-results)
+	}
+	mixedBets[2].Stake = 280
+	_, err = service.PurchaseStandard(ctx, mixedBets[2])
+	mustFinance(t, err)
+	_, err = service.PurchaseStandard(ctx, mixedBets[3])
+	expectFinance(t, err, usecase.ErrInvalidBet)
 	_, err = service.CancelRace(ctx, secondRace, "test cancellation")
 	mustFinance(t, err)
 	_, err = service.CancelRace(ctx, secondRace, "different reason")
 	expectFinance(t, err, usecase.ErrFinanceConflict)
 	_, err = service.SettleRace(ctx, secondRace)
 	mustFinance(t, err)
+	settlement, err := usecase.NewRacingRead(NewRacingReadRepository(db)).SettlementForRace(ctx, secondRace)
+	mustFinance(t, err)
+	var mixedOwner *usecase.RacingSettlementOwner
+	for i := range settlement.Owners {
+		if settlement.Owners[i].User == "114" {
+			mixedOwner = &settlement.Owners[i]
+		}
+	}
+	if mixedOwner == nil || len(mixedOwner.Tickets) != 3 || mixedOwner.Stake != 300 || mixedOwner.Payout != 300 || mixedOwner.Net != 0 {
+		t.Fatalf("mixed-ticket refund aggregation: %+v", mixedOwner)
+	}
 	auditAccount("111", fgb.Balances{Available: 130})
 
 	// Before midnight the deficit is 10. A later withdrawal makes it 60;
@@ -355,6 +403,21 @@ func TestRacingFinanceMariaDB(t *testing.T) {
 	mustFinance(t, service.Join(ctx, "112", "1207", usecase.FGBConsentVersion))
 	auditAccount("112", fgb.Balances{Available: 100, Debt: 390})
 	_, err = service.Open(ctx, nextID)
+	mustFinance(t, err)
+	verifyAudit(0)
+
+	// A journal can still balance after an incorrect ticket reference or
+	// amount. Audit must bind reserve and release entries to the ticket too.
+	var releaseID int64
+	mustFinance(t, db.QueryRowContext(ctx, "SELECT id FROM fgb_ledger WHERE kind='release' ORDER BY id LIMIT 1").Scan(&releaseID))
+	_, err = db.ExecContext(ctx, "UPDATE fgb_ledger SET held_delta=held_delta-10 WHERE id=?", releaseID)
+	mustFinance(t, err)
+	badAudit, err := service.Audit(ctx)
+	expectFinance(t, err, usecase.ErrFinanceInvariant)
+	if badAudit.SettlementMismatches == 0 {
+		t.Fatal("audit accepted a release with the wrong ticket amount")
+	}
+	_, err = db.ExecContext(ctx, "UPDATE fgb_ledger SET held_delta=held_delta+10 WHERE id=?", releaseID)
 	mustFinance(t, err)
 	verifyAudit(0)
 

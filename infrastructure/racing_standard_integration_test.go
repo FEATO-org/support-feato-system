@@ -1,0 +1,277 @@
+package infrastructure
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"fmt"
+	"net"
+	"os"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/FEATO-org/support-feato-system/domain/fgb"
+	"github.com/FEATO-org/support-feato-system/domain/racing"
+	"github.com/FEATO-org/support-feato-system/usecase"
+	"github.com/go-sql-driver/mysql"
+)
+
+type lostCommitResponse struct {
+	usecase.RacingFinanceStore
+}
+
+func (s lostCommitResponse) Transact(ctx context.Context, work func(usecase.RacingFinanceTx) error) error {
+	if err := s.RacingFinanceStore.Transact(ctx, work); err != nil {
+		return err
+	}
+	return errFinanceFault
+}
+
+func TestStandardRacingSettlementMariaDB(t *testing.T) {
+	dsn := os.Getenv("SFS_RACING_STANDARD_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set SFS_RACING_STANDARD_TEST_DSN to an empty, disposable schema")
+	}
+	cfg, err := mysql.ParseDSN(dsn)
+	if err != nil {
+		t.Fatal("invalid isolated standard test DSN")
+	}
+	host, _, err := net.SplitHostPort(cfg.Addr)
+	if err != nil || (host != "127.0.0.1" && host != "localhost" && host != "::1") ||
+		!strings.HasPrefix(cfg.DBName, "sfs_racing_standard_") {
+		t.Fatal("standard test DSN must point to a local sfs_racing_standard_ schema")
+	}
+	ctx := t.Context()
+	db, err := sql.Open("mysql", dsn)
+	mustFinance(t, err)
+	defer db.Close()
+	base := NewRacingRepository(db)
+	store := NewRacingFinanceRepository(db)
+	store.fixtureUnmanaged = true
+	now := racing.WeekStart(time.Date(2027, 1, 4, 12, 0, 0, 0, time.UTC))
+	store.clock = func(context.Context, *sql.Tx) (time.Time, error) { return now.UTC(), nil }
+	readRepo := NewRacingReadRepository(db)
+	readRepo.clock = store.clock
+	service, read := usecase.NewRacingFinanceWithSeedSource(store, true, func() (int64, error) { return 555, nil }), usecase.NewRacingRead(readRepo)
+	master, err := racing.GenerateMasterVersion(7301, racing.V9MasterVersion)
+	mustFinance(t, err)
+	mustFinance(t, base.Initialize(ctx, master))
+	schedule, err := racing.GenerateScheduleVersion(ctx, master, now, 100, nil, racing.OptimizedScheduleVersion, nil)
+	mustFinance(t, err)
+	mustFinance(t, base.Confirm(ctx, schedule, time.Time{}))
+	_, err = db.ExecContext(ctx, `INSERT INTO racing_standard_sales (id,multi_win,place_enabled,quinella_enabled,exacta_enabled) VALUES (1,1,1,1,1)`)
+	mustFinance(t, err)
+	const user, other = "911", "912"
+	mustFinance(t, service.Join(ctx, user, "801", usecase.FGBConsentVersion))
+	mustFinance(t, service.Join(ctx, other, "802", usecase.FGBConsentVersion))
+	raceID := usecase.FinanceRaceID(now.Format("2006-01-02"), 1)
+	openStarted := time.Now()
+	card, err := service.Open(ctx, raceID)
+	mustFinance(t, err)
+	t.Logf("freeze and save: %s", time.Since(openStarted))
+	if card.Standard == nil || len(card.Standard.Rules) != 4 || !card.Standard.Multi {
+		t.Fatalf("unexpected frozen sale contract: %+v", card)
+	}
+	var frozen usecase.FinanceRace
+	mustFinance(t, store.Transact(ctx, func(tx usecase.RacingFinanceTx) error {
+		var err error
+		frozen, err = tx.Race(raceID)
+		return err
+	}))
+	result, err := racing.RunRace(*frozen.Input)
+	mustFinance(t, err)
+	first, second := result.Finish[0].HorseID, result.Finish[1].HorseID
+	_, err = db.ExecContext(ctx, "DELETE FROM racing_standard_sales WHERE id=1")
+	mustFinance(t, err)
+	reopened, err := service.Open(ctx, raceID)
+	mustFinance(t, err)
+	if !reflect.DeepEqual(reopened, card) {
+		t.Fatal("new sales settings changed the frozen race")
+	}
+	legacy := usecase.FinanceBet{User: user, RaceID: raceID, Interaction: "803", HorseID: first, Stake: 100}
+	legacyFingerprint := sha256.Sum256([]byte(fmt.Sprintf("purchase:%s:%s:%d:100", user, raceID, first)))
+	mustFinance(t, store.Transact(ctx, func(tx usecase.RacingFinanceTx) error {
+		return tx.InsertReceipt(usecase.FinanceReceipt{Key: "interaction:803", Fingerprint: fmt.Sprintf("%x", legacyFingerprint),
+			Response: []byte(fmt.Sprintf(`{"ID":42,"RaceID":%q,"User":%q,"HorseID":%d,"OddsTenths":20,"Stake":100,"Status":"open"}`,
+				raceID, user, first)), At: tx.Now()})
+	}))
+	legacyReplay, err := service.Purchase(ctx, legacy)
+	mustFinance(t, err)
+	if !legacyReplay.Replay || legacyReplay.Ticket.ID != 42 || legacyReplay.Ticket.Kind != "" {
+		t.Fatalf("unexpected legacy receipt: %+v", legacyReplay)
+	}
+	request := 9000
+	bet := func(user string, kind racing.StandardKind, amount int64, ids ...int) usecase.FinanceBet {
+		t.Helper()
+		_, key, err := racing.NormalizeStandardSelection(kind, ids)
+		mustFinance(t, err)
+		rule, odds, ok := frozen.Odds.StandardQuote(kind, key)
+		if !ok {
+			t.Fatalf("could not quote %s %v", kind, ids)
+		}
+		request++
+		return usecase.FinanceBet{User: user, RaceID: raceID, Interaction: strconv.Itoa(request), Stake: amount,
+			Kind: kind, Selection: ids, ExpectedOddsVersion: rule.ModelVersion, ExpectedRuleVersion: rule.Version, ExpectedOddsTenths: odds}
+	}
+	purchaseStarted := time.Now()
+	firstBet := bet(user, racing.TicketWin, 100, first)
+	lostResponse := usecase.NewRacingFinance(lostCommitResponse{store})
+	_, err = lostResponse.PurchaseStandard(ctx, firstBet)
+	expectFinance(t, err, errFinanceFault)
+	win, err := service.PurchaseStandard(ctx, firstBet)
+	mustFinance(t, err)
+	t.Logf("purchase including committed retry: %s", time.Since(purchaseStarted))
+	if !win.Replay {
+		t.Fatal("ticket write was not replayed after a lost commit response")
+	}
+	_, err = service.Purchase(ctx, usecase.FinanceBet{User: user, RaceID: raceID, Interaction: firstBet.Interaction, HorseID: first, Stake: 100})
+	expectFinance(t, err, usecase.ErrFinanceConflict)
+	var activeIDs []int64
+	activeIDs = append(activeIDs, win.Ticket.ID)
+	for _, placed := range []usecase.FinanceBet{
+		bet(user, racing.TicketPlace, 10, first), bet(user, racing.TicketPlace, 10, second),
+		bet(user, racing.TicketQuinella, 100, second, first), bet(user, racing.TicketExacta, 50, first, second),
+	} {
+		ticket, err := service.PurchaseStandard(ctx, placed)
+		mustFinance(t, err)
+		activeIDs = append(activeIDs, ticket.Ticket.ID)
+	}
+	reverse := bet(user, racing.TicketExacta, 10, second, first)
+	reverseTicket, err := service.PurchaseStandard(ctx, reverse)
+	mustFinance(t, err)
+	_, err = service.CancelAll(ctx, raceID, user, "879", activeIDs)
+	expectFinance(t, err, usecase.ErrFinanceConflict)
+	_, err = service.CancelStandard(ctx, raceID, other, "880", reverseTicket.Ticket.ID)
+	expectFinance(t, err, usecase.ErrFinanceConflict)
+	_, err = service.CancelStandard(ctx, raceID, user, "881", reverseTicket.Ticket.ID)
+	mustFinance(t, err)
+	add := bet(user, racing.TicketQuinella, 30, first, second)
+	add.ExpectedTicketID = activeIDs[3]
+	added, err := service.PurchaseStandard(ctx, add)
+	mustFinance(t, err)
+	if added.Ticket.Stake != 130 || added.Ticket.ID == activeIDs[3] || added.Ticket.HorseID != 0 {
+		t.Fatalf("bad replacement: %+v", added)
+	}
+	_, err = service.PurchaseStandard(ctx, bet(user, racing.TicketExacta, 10, second, first))
+	expectFinance(t, err, usecase.ErrInvalidBet)
+	_, err = service.CancelTicket(ctx, raceID, user, "882")
+	expectFinance(t, err, usecase.ErrFinanceConflict)
+	view, err := read.TicketManagement(ctx, user, raceID)
+	mustFinance(t, err)
+	if len(view.Tickets) != 5 || view.Total != 300 || view.Additional != 0 {
+		t.Fatalf("bad management view: %+v", view)
+	}
+	_, err = read.TicketForRace(ctx, user, raceID)
+	expectFinance(t, err, usecase.ErrFinanceConflict)
+	for _, otherBet := range []usecase.FinanceBet{bet(other, racing.TicketWin, 10, first), bet(other, racing.TicketExacta, 10, first, second)} {
+		_, err := service.PurchaseStandard(ctx, otherBet)
+		mustFinance(t, err)
+	}
+	otherView, err := read.TicketManagement(ctx, other, raceID)
+	mustFinance(t, err)
+	cancelIDs := []int64{otherView.Tickets[1].ID, otherView.Tickets[0].ID}
+	cancelled, err := service.CancelAll(ctx, raceID, other, "883", cancelIDs)
+	mustFinance(t, err)
+	replayed, err := service.CancelAll(ctx, raceID, other, "883", []int64{cancelIDs[1], cancelIDs[0]})
+	mustFinance(t, err)
+	if !replayed.Replay || !reflect.DeepEqual(replayed.Tickets, cancelled.Tickets) {
+		t.Fatalf("cancel-all replay: %+v", replayed)
+	}
+	otherAccount, err := service.Account(ctx, other)
+	mustFinance(t, err)
+	if otherAccount.Balance != (fgb.Balances{Available: 1000}) {
+		t.Fatalf("unexpected account after whole-race cancellation: %+v", otherAccount)
+	}
+
+	if len(card.Standard.Prices) < 30 {
+		t.Fatalf("30-ticket fixture needs at least 30 combinations, got %d", len(card.Standard.Prices))
+	}
+	var thirtyIDs []int64
+	fillStarted := time.Now()
+	for _, price := range card.Standard.Prices[:30] {
+		placed, err := service.PurchaseStandard(ctx, bet(other, price.Kind, 10, price.Selection...))
+		mustFinance(t, err)
+		thirtyIDs = append(thirtyIDs, placed.Ticket.ID)
+	}
+	t.Logf("30 serial purchases: %s", time.Since(fillStarted))
+	listStarted := time.Now()
+	thirty, err := read.TicketManagement(ctx, other, raceID)
+	mustFinance(t, err)
+	if len(thirty.Tickets) != 30 || thirty.Total != 300 {
+		t.Fatalf("30-ticket view: count=%d total=%d", len(thirty.Tickets), thirty.Total)
+	}
+	t.Logf("list 30 tickets: %s", time.Since(listStarted))
+	cancelStarted := time.Now()
+	_, err = service.CancelAll(ctx, raceID, other, "885", thirtyIDs)
+	mustFinance(t, err)
+	t.Logf("cancel 30 tickets: %s", time.Since(cancelStarted))
+
+	now = card.Cutoff
+	_, err = service.CancelStandard(ctx, raceID, user, "884", win.Ticket.ID)
+	expectFinance(t, err, usecase.ErrBettingClosed)
+	closedView, err := read.TicketManagement(ctx, user, raceID)
+	mustFinance(t, err)
+	if closedView.Card.State != usecase.BettingClosed {
+		t.Fatalf("management shows stale open state: %s", closedView.Card.State)
+	}
+	_, err = service.Close(ctx, raceID)
+	mustFinance(t, err)
+	now = card.Scheduled
+	_, err = service.Start(ctx, raceID)
+	mustFinance(t, err)
+	_, err = service.ConfirmResult(ctx, raceID)
+	mustFinance(t, err)
+	_, err = db.ExecContext(ctx, "UPDATE fgb_accounts SET held=310 WHERE discord_id=?", user)
+	mustFinance(t, err)
+	_, err = service.SettleRace(ctx, raceID)
+	expectFinance(t, err, usecase.ErrFinanceInvariant)
+	unchanged, err := service.Race(ctx, raceID)
+	mustFinance(t, err)
+	if unchanged.State != usecase.ResultConfirmed {
+		t.Fatalf("inconsistent account was marked settled: %s", unchanged.State)
+	}
+	_, err = db.ExecContext(ctx, "UPDATE fgb_accounts SET held=300 WHERE discord_id=?", user)
+	mustFinance(t, err)
+	broken := usecase.NewRacingFinance(interruptedFinanceStore{RacingFinanceStore: store, failKind: "settlement"})
+	_, err = broken.SettleRace(ctx, raceID)
+	expectFinance(t, err, errFinanceFault)
+	pre, err := service.Account(ctx, user)
+	mustFinance(t, err)
+	if pre.Balance != (fgb.Balances{Available: 700, Held: 300}) {
+		t.Fatalf("partial settlement committed: %+v", pre)
+	}
+	settleStarted := time.Now()
+	for range 2 {
+		_, err = service.SettleRace(ctx, raceID)
+		mustFinance(t, err)
+	}
+	t.Logf("settle five tickets and retry: %s", time.Since(settleStarted))
+	settlement, err := read.SettlementForRace(ctx, raceID)
+	mustFinance(t, err)
+	if len(settlement.Owners) != 1 || len(settlement.Owners[0].Tickets) != 5 || settlement.Owners[0].Stake != 300 {
+		t.Fatalf("bad settlement projection: %+v", settlement)
+	}
+	var payout int64
+	for _, ticket := range settlement.Owners[0].Tickets {
+		if ticket.Status != usecase.TicketWon {
+			t.Fatalf("expected all five tickets to win: %+v", ticket)
+		}
+		payout += ticket.Stake * int64(ticket.OddsTenths) / 10
+	}
+	after, err := service.Account(ctx, user)
+	mustFinance(t, err)
+	if settlement.Owners[0].Payout != payout || after.Balance != (fgb.Balances{Available: 700 + payout}) {
+		t.Fatalf("gave wrong payout: settlement %+v, account %+v", settlement.Owners[0], after)
+	}
+	auditStarted := time.Now()
+	audit, err := service.Audit(ctx)
+	t.Logf("audit: %s", time.Since(auditStarted))
+	if err != nil || audit.OpenTickets != 0 || audit.HeldMismatches != 0 || audit.BalanceMismatches != 0 || audit.SettlementMismatches != 0 {
+		t.Fatalf("audit %+v, %v", audit, err)
+	}
+}
+
+var _ usecase.RacingFinanceStore = lostCommitResponse{}

@@ -22,6 +22,7 @@ type PublicFinanceRace struct {
 	PreActivationSkip                         bool
 	Entries                                   []PublicFinanceEntry
 	Result                                    *racing.PublicEngineResult
+	Standard                                  *racing.PublicStandardOdds `json:",omitempty"`
 }
 
 func (r FinanceRace) public() PublicFinanceRace {
@@ -30,6 +31,7 @@ func (r FinanceRace) public() PublicFinanceRace {
 		ActualStart: r.ActualStart, State: r.State, PreActivationSkip: r.PreActivationSkip,
 	}
 	if r.Input != nil && r.Odds != nil {
+		out.Standard = r.Odds.StandardPublic()
 		in := r.Input
 		out.Name, out.Course, out.Direction = in.Race.Name, in.Course.Name, in.Course.Direction
 		out.Going, out.Grade, out.Distance, out.Division = in.Race.Going, in.Race.Grade, in.Race.Distance, in.Race.Division
@@ -148,6 +150,9 @@ func (s *RacingFinance) Open(ctx context.Context, id string) (PublicFinanceRace,
 			if existing.Odds == nil {
 				return ErrFinanceState
 			}
+			if err := ValidateFinanceOdds(existing); err != nil {
+				return err
+			}
 			r = existing
 			return nil
 		}
@@ -238,6 +243,17 @@ func (s *RacingFinance) freezeRace(tx RacingFinanceTx, r *FinanceRace, planned r
 	if err != nil {
 		return err
 	}
+	if settings, ok := tx.(interface {
+		StandardSales() (racing.StandardSales, error)
+	}); ok {
+		sales, err := settings.StandardSales()
+		if err != nil {
+			return err
+		}
+		if err := racing.FreezeStandardOdds(&odds, sales); err != nil {
+			return err
+		}
+	}
 	r.Input, r.Odds = &in, &odds
 	return nil
 }
@@ -303,9 +319,11 @@ func (s *RacingFinance) Start(ctx context.Context, id string) (PublicFinanceRace
 func validateStart(tx RacingFinanceTx, r FinanceRace) error {
 	// A recovery run must leave the next slot available.
 	next := racing.NextRaceSlot(r.Scheduled)
-	if r.Input == nil || r.Odds == nil || r.Input.RaceID != r.ID || r.Odds.RaceID != r.ID ||
-		r.Odds.Version != racing.OddsVersion || !racing.SupportsMasterVersion(r.MasterVersion) ||
-		!racing.SupportsScheduleVersion(r.ScheduleVersion) || len(r.Conditions) != len(r.Input.Entries) || len(r.Odds.Entries) != len(r.Input.Entries) {
+	if err := ValidateFinanceOdds(r); err != nil {
+		return err
+	}
+	if !racing.SupportsMasterVersion(r.MasterVersion) || !racing.SupportsScheduleVersion(r.ScheduleVersion) ||
+		len(r.Conditions) != len(r.Input.Entries) {
 		return ErrFinanceInvariant
 	}
 	// Validate the frozen version and its input before recording a start.
@@ -327,13 +345,6 @@ func validateStart(tx RacingFinanceTx, r FinanceRace) error {
 		if !seen[entry.Horse.ID] || conditions[entry.Horse.ID] != entry.Condition {
 			return ErrFinanceInvariant
 		}
-	}
-	prices := make(map[int]bool, len(r.Odds.Entries))
-	for _, entry := range r.Odds.Entries {
-		if !seen[entry.HorseID] || prices[entry.HorseID] || entry.Tenths < 11 || entry.Tenths > 1000 {
-			return ErrFinanceInvariant
-		}
-		prices[entry.HorseID] = true
 	}
 	previous, err := tx.PreviousStarts(ids)
 	if err != nil {
@@ -587,15 +598,20 @@ func (s *RacingFinance) SettleRace(ctx context.Context, id string) (PublicFinanc
 			}
 			return r, nil
 		}
-		var winner int
+		var finish []int
+		var err error
 		next := Refunded
 		switch r.State {
 		case ResultConfirmed:
-			if r.Result == nil || len(r.Result.Finish) == 0 || r.Result.Finish[0].Rank != 1 {
+			finish, err = FinanceFinishOrder(r)
+			if err != nil {
+				return r, err
+			}
+			next = Settled
+		case Cancelled:
+			if r.ResultID != "cancel:"+r.ID || r.Result != nil {
 				return r, ErrFinanceInvariant
 			}
-			winner, next = r.Result.Finish[0].HorseID, Settled
-		case Cancelled:
 		default:
 			return r, ErrFinanceState
 		}
@@ -603,11 +619,36 @@ func (s *RacingFinance) SettleRace(ctx context.Context, id string) (PublicFinanc
 		if err != nil {
 			return r, err
 		}
+		if r.Odds != nil || r.Input != nil || len(tickets) > 0 {
+			if err := ValidateFinanceOdds(r); err != nil {
+				return r, err
+			}
+		}
+		if len(tickets) > 0 {
+			if err := tx.ValidateSettlementLedger(r.ID); err != nil {
+				return r, err
+			}
+		}
+		activeByUser := make(map[string][]FinanceTicket)
+		for _, ticket := range tickets {
+			if ticket.Status == TicketOpen {
+				activeByUser[ticket.User] = append(activeByUser[ticket.User], ticket)
+			}
+		}
+		for user, active := range activeByUser {
+			if _, _, err := activeTicketTotals(active, r, user); err != nil {
+				return r, err
+			}
+		}
 		for _, ticket := range tickets {
 			if ticket.Status != TicketOpen {
 				continue
 			}
-			if err := settleFinanceTicket(tx, ticket, r.ResultID, winner); err != nil {
+			rule, err := ValidateFinanceTicket(ticket, r)
+			if err != nil {
+				return r, err
+			}
+			if err := settleFinanceTicket(tx, ticket, r.ResultID, rule, finish); err != nil {
 				return r, err
 			}
 		}
