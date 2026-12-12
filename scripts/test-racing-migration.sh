@@ -96,7 +96,7 @@ cmp "$tmp/before" "$tmp/after-rejection"
 apply_plan
 snapshot > "$tmp/after"
 cmp "$tmp/before" "$tmp/after"
-root_sql -N sfs -e "SELECT COUNT(*) FROM racing_tickets WHERE ticket_kind='win' AND BINARY selection=BINARY CONCAT('[',horse_id,']') AND selection_key=CAST(horse_id AS CHAR) AND odds_version='1' AND rule_version='1'" | grep -qx 3
+root_sql -N sfs -e "SELECT COUNT(*) FROM racing_tickets WHERE ticket_kind='win' AND BINARY selection=BINARY CONCAT('[',horse_id,']') AND BINARY selection_key=BINARY CAST(horse_id AS CHAR) AND odds_version='1' AND rule_version='1'" | grep -qx 3
 
 # Verify safe resume at each known completed boundary, including a partial v3.
 for boundary in prepare finalize partial-v3; do
