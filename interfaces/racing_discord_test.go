@@ -3,6 +3,7 @@ package interfaces
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -165,7 +166,7 @@ func TestRacingDiscordScopeAndConfirmation(t *testing.T) {
 		t.Fatalf("incorrect confirmation %+v", b)
 	}
 	handle(c, racingClick("300", b.Interaction, token))
-	if len(finance.bets) != 2 || finance.bets[1] != b {
+	if len(finance.bets) != 2 || !reflect.DeepEqual(finance.bets[1], b) {
 		t.Fatal("same request must use same persistent transaction key")
 	}
 	handle(c, call)

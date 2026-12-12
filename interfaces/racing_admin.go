@@ -33,6 +33,7 @@ type racingAdminJobReader interface {
 type RacingAdminValidateSettings func(context.Context, usecase.RacingSettings) error
 
 type racingAdminPrompt struct {
+	Standard                     usecase.StandardAdminPlan
 	Action                       string
 	Settings                     usecase.RacingSettings
 	Activation                   usecase.RacingActivation
@@ -88,6 +89,7 @@ func RacingAdminCommand() *discordgo.ApplicationCommand {
 	}
 	return &discordgo.ApplicationCommand{Name: "race-admin", Description: "競馬運用管理", Type: discordgo.ChatApplicationCommand, DefaultMemberPermissions: &permissions, DMPermission: &dm, Options: []*discordgo.ApplicationCommandOption{
 		racingSlash("setup", "導入と通知設定", channel, role, boolean("notifications", "通知を有効にする"), boolean("role-sync", "ロール同期を有効にする")),
+		racingSlash("standard", "通常馬券基盤の発売設定", racingTextOption("action", "操作", true, "status", "enable", "disable")),
 		racingSlash("status", "運用状況とジョブ"), racingSlash("init", "マスターを初期化または採用", racingTextOption("seed", "再現用の整数（省略時は乱数）", false)),
 		racingSlash("schedule", "初週番組を作成または採用", racingTextOption("week", "月曜日 YYYY-MM-DD（省略時は開始候補週）", false)),
 		racingSlash("activate", "開催開始を確認"), racingSlash("suspend", "受付停止"), racingSlash("resume", "受付再開"), racingSlash("audit", "金融整合性を確認"),
@@ -186,6 +188,17 @@ func (a *RacingAdminDiscord) Handle(ctx context.Context, c RacingInteractionClie
 			return true, c.Edit(ctx, i, "確認の期限が切れました。コマンドからやり直してください。", nil)
 		}
 		switch p.Action {
+		case "standard":
+			service, ok := a.store.(standardAdminStore)
+			if !ok {
+				err = usecase.ErrFinanceState
+			} else {
+				var result usecase.StandardAdminPlan
+				result, err = service.ApplyStandardAdmin(ctx, p.Standard, admin)
+				if err == nil {
+					return true, c.Edit(ctx, i, "設定を確定しました。\n"+standardAdminText(result), nil)
+				}
+			}
 		case "setup":
 			if a.validate == nil {
 				err = errors.New("settings validation unavailable")
@@ -266,6 +279,28 @@ func (a *RacingAdminDiscord) Handle(ctx context.Context, c RacingInteractionClie
 		return true, c.Edit(ctx, i, "先に /race-admin setup を実行してください。", nil)
 	}
 	switch sub.Name {
+	case "standard":
+		service, ok := a.store.(standardAdminStore)
+		option := opts["action"]
+		if !ok || option == nil {
+			break
+		}
+		action, ok := option.Value.(string)
+		if !ok {
+			break
+		}
+		var plan usecase.StandardAdminPlan
+		plan, err = service.PreviewStandardAdmin(ctx, actor.Guild, action)
+		if errors.Is(err, usecase.ErrNoApprovedStandardProfile) {
+			return true, c.Edit(ctx, i, "正式採用済みの標準profileがありません。発売設定は変更されません。", nil)
+		}
+		if err != nil {
+			break
+		}
+		msg = standardAdminText(plan)
+		if action != "status" {
+			buttons, err = a.prompt(ctx, actor, racingAdminPrompt{Action: "standard", Standard: plan})
+		}
 	case "dm-retry":
 		race, user := opts["race-id"], opts["user"]
 		if race == nil || user == nil {
@@ -515,4 +550,40 @@ func adminInteger(option *discordgo.ApplicationCommandInteractionDataOption) (in
 		return 0, false
 	}
 	return int64(n), true
+}
+
+type standardAdminStore interface {
+	PreviewStandardAdmin(context.Context, string, string) (usecase.StandardAdminPlan, error)
+	ApplyStandardAdmin(context.Context, usecase.StandardAdminPlan, usecase.RacingAdminActor) (usecase.StandardAdminPlan, error)
+}
+
+func standardAdminText(p usecase.StandardAdminPlan) string {
+	if p.Action == "disable" {
+		return "次回の新規発売から新馬券基盤を停止します。発売済み競走の契約・価格・精算は維持します。"
+	}
+	s := p.After
+	limit, profile := 300, "形式1（旧単勝）"
+	if s.Profile != "" {
+		limit, profile = 1000, string(s.Profile)
+	}
+	text := fmt.Sprintf("次回新規発売の設定\nProfile %s｜全券種購入上限 %d F$\n複数単勝 %t｜複勝 %t｜馬連 %t｜馬単 %t", profile, limit, s.MultiWin, s.Place, s.Quinella, s.Exacta)
+	if p.Release.Profile == "" {
+		return text + "\n正式採用済みのデフォルトprofileがありません。"
+	}
+	if p.Action == "enable" {
+		if !p.Release.Place {
+			text += "\n複勝は採用範囲外です。"
+		}
+		switch {
+		case !p.Release.Quinella && !p.Release.Exacta:
+			text += "\n馬連・馬単は採用範囲外です。"
+		case p.Release.PredictionEvidence == "":
+			text += "\n採用対象の馬連・馬単は予想情報（#94〜#97）の確認待ちです。"
+		case !p.Release.Quinella:
+			text += "\n馬連は採用範囲外です。"
+		case !p.Release.Exacta:
+			text += "\n馬単は採用範囲外です。"
+		}
+	}
+	return text
 }

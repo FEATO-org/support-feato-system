@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/FEATO-org/support-feato-system/domain/racing"
 	"github.com/FEATO-org/support-feato-system/usecase"
 	"github.com/bwmarrin/discordgo"
 )
@@ -134,5 +135,61 @@ func TestRacingAdminAuthorizationAndConfirmation(t *testing.T) {
 	a.Handle(t.Context(), client, click)
 	if store.saves != 1 {
 		t.Fatal("second interaction reused confirmation")
+	}
+}
+
+type standardAdminFake struct {
+	adminTestStore
+	plan    usecase.StandardAdminPlan
+	err     error
+	applied int
+}
+
+func (s *standardAdminFake) PreviewStandardAdmin(_ context.Context, guild, action string) (usecase.StandardAdminPlan, error) {
+	if guild != s.plan.Guild || action != s.plan.Action {
+		return usecase.StandardAdminPlan{}, usecase.ErrFinanceState
+	}
+	return s.plan, s.err
+}
+
+func (s *standardAdminFake) ApplyStandardAdmin(_ context.Context, plan usecase.StandardAdminPlan, actor usecase.RacingAdminActor) (usecase.StandardAdminPlan, error) {
+	if plan != s.plan || actor.GuildID != "100" || actor.UserID != "300" || actor.InteractionID != "908" {
+		return usecase.StandardAdminPlan{}, usecase.ErrFinanceConflict
+	}
+	s.applied++
+	return plan, nil
+}
+
+func TestStandardAdminRequiresAdoptionAndBoundConfirmation(t *testing.T) {
+	store := &standardAdminFake{
+		adminTestStore: adminTestStore{settings: usecase.RacingSettings{GuildID: "100"}},
+		plan:           usecase.StandardAdminPlan{Action: "enable", Guild: "100"},
+		err:            usecase.ErrNoApprovedStandardProfile,
+	}
+	admin := NewRacingAdminDiscord(store, nil, new(adminTestConfirm), nil, []string{"100"}, nil)
+	client := new(racingFakeDiscord)
+	cmd := racingCommand("300", "race-admin", "standard", &discordgo.ApplicationCommandInteractionDataOption{Name: "action", Value: "enable"})
+	cmd.Member.Permissions = discordgo.PermissionAdministrator
+	if _, err := admin.Handle(t.Context(), client, cmd); err != nil || len(client.buttons) != 0 || !strings.Contains(client.text, "正式採用済み") {
+		t.Fatalf("unapproved profile: %q %v", client.text, err)
+	}
+	store.err = nil
+	store.plan.After = racing.StandardSales{Profile: racing.StandardProfileR2C, MultiWin: true, Place: true}
+	store.plan.Release = racing.StandardRelease{Profile: racing.StandardProfileR2C, Place: true, Quinella: true}
+	if _, err := admin.Handle(t.Context(), client, cmd); err != nil || len(client.buttons) != 1 || !strings.Contains(client.text, "#94〜#97") {
+		t.Fatalf("confirmation: %q %v", client.text, err)
+	}
+	token := racingButton(t, client)
+	foreign := racingClick("301", "907", token)
+	foreign.Member.Permissions = discordgo.PermissionAdministrator
+	_, _ = admin.Handle(t.Context(), client, foreign)
+	click := racingClick("300", "908", token)
+	_, _ = admin.Handle(t.Context(), client, click)
+	if store.applied != 0 {
+		t.Fatal("unbound or revoked confirmation was applied")
+	}
+	click.Member.Permissions = discordgo.PermissionAdministrator
+	if _, err := admin.Handle(t.Context(), client, click); err != nil || store.applied != 1 {
+		t.Fatalf("bound confirmation: %q %v", client.text, err)
 	}
 }

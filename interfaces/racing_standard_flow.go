@@ -1,0 +1,482 @@
+package interfaces
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/FEATO-org/support-feato-system/domain/fgb"
+	"github.com/FEATO-org/support-feato-system/domain/racing"
+	"github.com/FEATO-org/support-feato-system/usecase"
+	"github.com/bwmarrin/discordgo"
+)
+
+type racingManagementReader interface {
+	TicketManagement(context.Context, string, string) (usecase.RacingTicketManagement, error)
+}
+type racingStandardFinance interface {
+	PurchaseStandard(context.Context, usecase.FinanceBet) (usecase.FinanceBetReceipt, error)
+	ChangeStandard(context.Context, usecase.FinanceBet) (usecase.FinanceBetReceipt, error)
+	CancelStandard(context.Context, string, string, string, int64) (usecase.FinanceBetReceipt, error)
+	CancelAll(context.Context, string, string, string, []int64) (usecase.FinanceCancelReceipt, error)
+}
+
+func racingLimitLabel(limit int64) string {
+	if limit == fgb.StandardStakeLimit {
+		return "1,000"
+	}
+	return strconv.FormatInt(limit, 10)
+}
+
+func standardName(kind string) string {
+	switch kind {
+	case "win", "":
+		return "単勝"
+	case "place":
+		return "複勝"
+	case "quinella":
+		return "馬連"
+	case "exacta":
+		return "馬単"
+	}
+	return "不明"
+}
+func standardSelection(card usecase.PublicRacingCard, kind string, selection []int) string {
+	selected := make([]usecase.PublicFinanceEntry, 0, len(selection))
+	for _, id := range selection {
+		for _, entry := range card.Entries {
+			if entry.HorseID == id {
+				selected = append(selected, entry)
+				break
+			}
+		}
+	}
+	if len(selected) != len(selection) {
+		return "買い目を確認できません"
+	}
+	if kind == "quinella" {
+		slices.SortFunc(selected, func(a, b usecase.PublicFinanceEntry) int { return a.Number - b.Number })
+	}
+	entries := make([]string, 0, len(selected))
+	for _, entry := range selected {
+		entries = append(entries, fmt.Sprintf("%d番 %s", entry.Number, limitRacingOption(entry.Name)))
+	}
+	separator := "－"
+	if kind == "exacta" {
+		separator = "→"
+	}
+	return strings.Join(entries, separator)
+}
+func ticketSelection(t usecase.FinanceTicket) []int {
+	if len(t.Selection) != 0 {
+		return t.Selection
+	}
+	if t.HorseID != 0 {
+		return []int{t.HorseID}
+	}
+	return nil
+}
+func (s *RacingDiscord) standardManagement(ctx context.Context, actor racingActor, race string, page int) (string, []discordgo.MessageComponent, error) {
+	reader, ok := s.reader.(racingManagementReader)
+	if !ok {
+		return "", nil, usecase.ErrFinanceState
+	}
+	view, err := reader.TicketManagement(ctx, actor.User, race)
+	if err != nil {
+		return "", nil, err
+	}
+	card := view.Card
+	rows := view.Tickets
+	if card.State != usecase.BettingOpen && len(view.History) != 0 {
+		rows = view.History
+	}
+	page = max(1, page)
+	pages := max(1, (len(rows)+usecase.RacingPageSize-1)/usecase.RacingPageSize)
+	if page > pages {
+		page = pages
+	}
+	start := (page - 1) * usecase.RacingPageSize
+	var b strings.Builder
+	fmt.Fprintf(&b, "**%s** `%s`\n締切 %s｜%s\n合計 %d / %s F$｜利用可能 %d F$｜追加可能額 %d F$\n追加可能額は目安です。融資や購入時の状態により変わります。\n", card.Name, card.ID, racingTime(card.Cutoff), card.State, view.Total, racingLimitLabel(card.PurchaseLimit()), view.Account.Balance.Available, view.Additional)
+	if card.Standard != nil {
+		for _, unavailable := range card.Standard.Unavailable {
+			if unavailable.Reason == "field-size" {
+				fmt.Fprintf(&b, "%sは5頭以上で発売します。\n", standardName(string(unavailable.Kind)))
+			} else {
+				fmt.Fprintf(&b, "%sはこの競走では発売しません。\n", standardName(string(unavailable.Kind)))
+			}
+		}
+	}
+	if len(rows) == 0 {
+		b.WriteString("馬券はありません。\n")
+	}
+	for _, t := range rows[start:min(start+usecase.RacingPageSize, len(rows))] {
+		fmt.Fprintf(&b, "券%d｜%s %s｜%s｜%d F$｜的中時 %d F$｜%s\n", t.ID, standardName(string(t.Kind)), standardSelection(card, string(t.Kind), ticketSelection(t)), racingOddsLabel(t.OddsTenths, card.PurchaseLimit() == fgb.StandardStakeLimit), t.Stake, t.Stake*int64(t.OddsTenths)/10, racingTicketStatuses[t.Status])
+		if t.Status == usecase.TicketWon || t.Status == usecase.TicketLost || t.Status == usecase.TicketRefunded {
+			fmt.Fprintf(&b, "払戻・返還 %d F$｜純収支 %+d F$\n", t.Payout, t.Payout-t.Stake)
+		}
+	}
+	fmt.Fprintf(&b, "%d / %d ページ", page, pages)
+	var components []discordgo.MessageComponent
+	var buttons []discordgo.MessageComponent
+	for _, step := range []struct {
+		label string
+		page  int
+	}{{"前へ", page - 1}, {"次へ", page + 1}} {
+		if step.page < 1 || step.page > pages {
+			continue
+		}
+		id, e := s.flowToken(racingPrompt{actor: actor, action: "standard:page", race: card.ID, cursor: int64(step.page)})
+		if e != nil {
+			return "", nil, e
+		}
+		buttons = append(buttons, discordgo.Button{Label: step.label, Style: discordgo.SecondaryButton, CustomID: id})
+	}
+	mode := usecase.RacingActive
+	if s.mode != nil {
+		mode, err = s.mode(ctx)
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	open := card.State == usecase.BettingOpen && !card.Cancelled && (mode == usecase.RacingActive || mode == usecase.RacingSuspended)
+	if open && mode == usecase.RacingActive && (card.Standard != nil && len(card.Standard.Rules) > 0 || card.Standard == nil && len(view.Tickets) == 0) {
+		id, e := s.flowToken(racingPrompt{actor: actor, action: "standard:buy", race: card.ID})
+		if e != nil {
+			return "", nil, e
+		}
+		buttons = append(buttons, discordgo.Button{Label: "購入", Style: discordgo.PrimaryButton, CustomID: id})
+	}
+	if open && len(view.Tickets) > 0 {
+		id, e := s.flowToken(racingPrompt{actor: actor, action: "standard:all", race: card.ID})
+		if e != nil {
+			return "", nil, e
+		}
+		buttons = append(buttons, discordgo.Button{Label: "全取消", Style: discordgo.DangerButton, CustomID: id})
+		options := make([]discordgo.SelectMenuOption, 0, usecase.RacingPageSize)
+		for _, t := range rows[start:min(start+usecase.RacingPageSize, len(rows))] {
+			options = append(options, discordgo.SelectMenuOption{Label: limitRacingOption(fmt.Sprintf("%s %s", standardName(string(t.Kind)), standardSelection(card, string(t.Kind), ticketSelection(t)))), Value: strconv.FormatInt(t.ID, 10), Description: fmt.Sprintf("券%d｜%d F$", t.ID, t.Stake)})
+		}
+		id, e = s.flowToken(racingPrompt{actor: actor, action: "standard:ticket", race: card.ID})
+		if e != nil {
+			return "", nil, e
+		}
+		if len(options) > 0 {
+			components = append(components, discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.SelectMenu{CustomID: id, Placeholder: "変更・取消する券", MaxValues: 1, Options: options}}})
+		}
+	}
+	if len(buttons) > 0 {
+		components = append(components, discordgo.ActionsRow{Components: buttons})
+	}
+	return b.String(), components, nil
+}
+
+func (s *RacingDiscord) standardFlow(ctx context.Context, p racingPrompt, value string) (string, []discordgo.MessageComponent, error) {
+	reader, ok := s.reader.(racingManagementReader)
+	if !ok {
+		return "", nil, usecase.ErrFinanceState
+	}
+	view, err := reader.TicketManagement(ctx, p.actor.User, p.race)
+	if err != nil {
+		return "", nil, err
+	}
+	card := view.Card
+	if p.action == "standard:page" {
+		return s.standardManagement(ctx, p.actor, p.race, int(p.cursor))
+	}
+	if card.State != usecase.BettingOpen || card.Cancelled {
+		return "", nil, usecase.ErrBettingClosed
+	}
+	mode := usecase.RacingActive
+	if s.mode != nil {
+		mode, err = s.mode(ctx)
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	if mode != usecase.RacingActive && mode != usecase.RacingSuspended {
+		return "", nil, usecase.ErrFinanceState
+	}
+	switch p.action {
+	case "standard:all":
+		p.tickets = nil
+		ids := make([]string, 0, len(view.Tickets))
+		for _, t := range view.Tickets {
+			p.tickets = append(p.tickets, t.ID)
+			ids = append(ids, strconv.FormatInt(t.ID, 10))
+		}
+		if len(p.tickets) == 0 {
+			return "", nil, usecase.ErrFinanceConflict
+		}
+		p.action = "standard:confirm-all"
+		buttons, e := s.prompt(s.now(), p, "全券を取消")
+		return fmt.Sprintf("%d券を全取消し、%d F$を返還します。\n対象券ID %s", len(p.tickets), view.Total, strings.Join(ids, ", ")), buttons, e
+	case "standard:ticket":
+		ticket, e := strconv.ParseInt(value, 10, 64)
+		if e != nil {
+			return "", nil, usecase.ErrInvalidBet
+		}
+		for _, t := range view.Tickets {
+			if t.ID == ticket {
+				p.ticket = t.ID
+				p.kind = string(t.Kind)
+				if p.kind == "" {
+					p.kind = "win"
+				}
+				p.selection = append([]int(nil), ticketSelection(t)...)
+				p.odds = t.OddsTenths
+				p.amount = t.Stake
+				p.oddsVersion = t.OddsVersion
+				p.ruleVersion = t.RuleVersion
+				options := []discordgo.SelectMenuOption{{Label: "取消", Value: "cancel"}}
+				if mode == usecase.RacingActive {
+					options = append(options, discordgo.SelectMenuOption{Label: "金額変更", Value: "change"})
+				}
+				p.action = "standard:ticket-action"
+				id, e := s.flowToken(p)
+				if e != nil {
+					return "", nil, e
+				}
+				return fmt.Sprintf("券%d｜%s %s｜%d F$", t.ID, standardName(p.kind), standardSelection(card, p.kind, p.selection), t.Stake), []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.SelectMenu{CustomID: id, Placeholder: "操作を選択", MaxValues: 1, Options: options}}}}, nil
+			}
+		}
+		return "", nil, usecase.ErrFinanceConflict
+	case "standard:ticket-action":
+		if value == "cancel" {
+			p.action = "standard:confirm-cancel"
+			buttons, e := s.prompt(s.now(), p, "取消を確定")
+			return fmt.Sprintf("券%d｜%s %s を取消し、%d F$を返還します。", p.ticket, standardName(p.kind), standardSelection(card, p.kind, p.selection), p.amount), buttons, e
+		}
+		if value != "change" || mode != usecase.RacingActive {
+			return "", nil, usecase.ErrFinanceState
+		}
+		p.alias = "change"
+		return s.standardStake(p, card.PurchaseLimit())
+	case "standard:buy":
+		if mode != usecase.RacingActive {
+			return "", nil, usecase.ErrFinanceState
+		}
+		p.alias = "buy"
+		if card.Standard != nil && len(card.Standard.Rules) == 0 {
+			return "", nil, usecase.ErrFinanceState
+		}
+		if card.Standard == nil || len(card.Standard.Rules) == 1 {
+			p.kind = "win"
+			return s.standardHorses(p, card)
+		}
+		options := make([]discordgo.SelectMenuOption, 0, len(card.Standard.Rules))
+		for _, rule := range card.Standard.Rules {
+			options = append(options, discordgo.SelectMenuOption{Label: standardName(string(rule.Kind)), Value: string(rule.Kind)})
+		}
+		p.action = "standard:kind"
+		id, e := s.flowToken(p)
+		if e != nil {
+			return "", nil, e
+		}
+		return "券種を選んでください。", []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.SelectMenu{CustomID: id, Placeholder: "券種", MaxValues: 1, Options: options}}}}, nil
+	case "standard:kind":
+		if mode != usecase.RacingActive {
+			return "", nil, usecase.ErrFinanceState
+		}
+		valid := false
+		if card.Standard != nil {
+			for _, rule := range card.Standard.Rules {
+				if string(rule.Kind) == value {
+					valid = true
+				}
+			}
+		}
+		if !valid {
+			return "", nil, usecase.ErrInvalidBet
+		}
+		p.kind = value
+		return s.standardHorses(p, card)
+	case "standard:horse":
+		if mode != usecase.RacingActive {
+			return "", nil, usecase.ErrFinanceState
+		}
+		number, e := strconv.Atoi(value)
+		if e != nil {
+			return "", nil, usecase.ErrInvalidBet
+		}
+		found := 0
+		for _, entry := range card.Entries {
+			if entry.Number == number {
+				found = entry.HorseID
+				break
+			}
+		}
+		if found == 0 || slices.Contains(p.selection, found) {
+			return "", nil, usecase.ErrInvalidBet
+		}
+		p.selection = append(p.selection, found)
+		if (p.kind == "exacta" || p.kind == "quinella") && len(p.selection) == 1 {
+			return s.standardHorses(p, card)
+		}
+		if p.kind == "quinella" {
+			slices.Sort(p.selection)
+		}
+		return s.standardStake(p, card.PurchaseLimit())
+	case "standard:stake", "flow-submit:standard":
+		if mode != usecase.RacingActive {
+			return "", nil, usecase.ErrFinanceState
+		}
+		stake, e := strconv.ParseInt(value, 10, 64)
+		if e != nil || !fgb.ValidStakeForLimit(stake, card.PurchaseLimit()) {
+			return "", nil, usecase.ErrInvalidBet
+		}
+		return s.standardPreview(view, p, stake)
+	}
+	return "", nil, errRacingPrompt
+}
+
+func (s *RacingDiscord) standardHorses(p racingPrompt, card usecase.PublicRacingCard) (string, []discordgo.MessageComponent, error) {
+	p.action = "standard:horse"
+	id, err := s.flowToken(p)
+	if err != nil {
+		return "", nil, err
+	}
+	var options []discordgo.SelectMenuOption
+	for _, e := range card.Entries {
+		if slices.Contains(p.selection, e.HorseID) {
+			continue
+		}
+		options = append(options, discordgo.SelectMenuOption{Label: limitRacingOption(fmt.Sprintf("%d番 %s", e.Number, e.Name)), Value: strconv.Itoa(e.Number)})
+	}
+	if len(options) == 0 || len(options) > 25 {
+		return "", nil, usecase.ErrFinanceState
+	}
+	label := "馬を選択"
+	if p.kind == "exacta" {
+		if len(p.selection) == 0 {
+			label = "1着馬を選択"
+		} else {
+			label = "2着馬を選択"
+		}
+	} else if p.kind == "quinella" {
+		label = "2頭を選択（順不同）"
+	}
+	return label, []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.SelectMenu{CustomID: id, Placeholder: label, MaxValues: 1, Options: options}}}}, nil
+}
+func (s *RacingDiscord) standardStake(p racingPrompt, limit int64) (string, []discordgo.MessageComponent, error) {
+	p.action = "standard:stake"
+	id, err := s.flowToken(p)
+	if err != nil {
+		return "", nil, err
+	}
+	p.action = "flow-modal:standard"
+	modal, err := s.flowToken(p)
+	if err != nil {
+		return "", nil, err
+	}
+	return "金額を選択または入力してください。金額変更は変更後の金額です。", []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.SelectMenu{CustomID: id, Placeholder: "金額", MaxValues: 1, Options: racingStakeOptions(limit)}}}, discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.Button{Label: "金額を入力", Style: discordgo.SecondaryButton, CustomID: racingModalOpenPrefix + modal}}}}, nil
+}
+func (s *RacingDiscord) standardPreview(view usecase.RacingTicketManagement, p racingPrompt, stake int64) (string, []discordgo.MessageComponent, error) {
+	card := view.Card
+	limit := card.PurchaseLimit()
+	if !fgb.ValidStakeForLimit(stake, limit) {
+		return "", nil, usecase.ErrInvalidBet
+	}
+	if p.kind == "" {
+		p.kind = "win"
+	}
+	if p.kind == "quinella" {
+		slices.Sort(p.selection)
+	}
+	odds, old := 0, int64(0)
+	if card.Standard == nil {
+		if p.kind != "win" || len(p.selection) != 1 {
+			return "", nil, usecase.ErrInvalidBet
+		}
+		for _, e := range card.Entries {
+			if e.HorseID == p.selection[0] {
+				odds = e.OddsTenths
+			}
+		}
+		p.oddsVersion, p.ruleVersion = "1", "1"
+	} else {
+		for _, rule := range card.Standard.Rules {
+			if string(rule.Kind) == p.kind {
+				p.oddsVersion = rule.ModelVersion
+				p.ruleVersion = rule.Version
+			}
+		}
+		for _, price := range card.Standard.Prices {
+			if string(price.Kind) == p.kind && slices.Equal(price.Selection, p.selection) {
+				odds = price.Tenths
+			}
+		}
+	}
+	if odds == 0 || p.oddsVersion == "" || p.ruleVersion == "" {
+		return "", nil, usecase.ErrFinanceState
+	}
+	for _, t := range view.Tickets {
+		kind := string(t.Kind)
+		if kind == "" {
+			kind = "win"
+		}
+		if kind == p.kind && slices.Equal(ticketSelection(t), p.selection) {
+			old = t.Stake
+			if p.alias == "buy" {
+				p.ticket = t.ID
+			}
+			if p.alias == "change" && p.ticket != t.ID {
+				return "", nil, usecase.ErrFinanceConflict
+			}
+		}
+	}
+	if p.alias == "change" && (p.ticket == 0 || old == 0) {
+		return "", nil, usecase.ErrFinanceConflict
+	}
+	total := stake
+	if p.alias == "buy" {
+		total += old
+	}
+	if total > limit || view.Total-old+total > limit {
+		return "", nil, usecase.ErrInvalidBet
+	}
+	p.amount = stake
+	p.odds = odds
+	p.action = "standard:confirm-" + p.alias
+	message := fmt.Sprintf("**%sの確認**\n%s｜%s｜既存 %d F$｜入力 %d F$｜変更後 %d F$\n競走合計 %d / %s F$｜的中時払戻 %d F$（元本込み）", standardName(p.kind), standardSelection(card, p.kind, p.selection), racingOddsLabel(odds, limit == fgb.StandardStakeLimit), old, stake, total, view.Total-old+total, racingLimitLabel(limit), total*int64(odds)/10)
+	if p.kind == "place" && card.Standard != nil {
+		for _, rule := range card.Standard.Rules {
+			if string(rule.Kind) == p.kind {
+				message += fmt.Sprintf("｜%d着以内", rule.Places)
+			}
+		}
+	}
+	buttons, err := s.prompt(s.now(), p, "確認して実行")
+	return message, buttons, err
+}
+
+func (s *RacingDiscord) standardConfirm(ctx context.Context, p racingPrompt, req string) (string, []discordgo.MessageComponent, error) {
+	finance, ok := s.finance.(racingStandardFinance)
+	if !ok {
+		return "", nil, usecase.ErrFinanceState
+	}
+	bet := usecase.FinanceBet{User: p.actor.User, RaceID: p.race, Interaction: req, Kind: racing.StandardKind(p.kind), Selection: p.selection, Stake: p.amount, ExpectedTicketID: p.ticket, ExpectedOddsTenths: p.odds, ExpectedOddsVersion: p.oddsVersion, ExpectedRuleVersion: p.ruleVersion}
+	var err error
+	switch p.action {
+	case "standard:confirm-buy":
+		_, err = finance.PurchaseStandard(ctx, bet)
+	case "standard:confirm-change":
+		_, err = finance.ChangeStandard(ctx, bet)
+	case "standard:confirm-cancel":
+		_, err = finance.CancelStandard(ctx, p.race, p.actor.User, req, p.ticket)
+	case "standard:confirm-all":
+		_, err = finance.CancelAll(ctx, p.race, p.actor.User, req, p.tickets)
+	default:
+		return "", nil, errRacingPrompt
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	message, buttons, err := s.standardManagement(ctx, p.actor, p.race, 1)
+	if err != nil {
+		return "操作は完了しました。最新一覧を開いてください。", nil, nil
+	}
+	return "操作を完了しました。\n" + message, buttons, nil
+}

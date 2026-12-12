@@ -178,3 +178,29 @@ func TestRoleWeeklyAndLeave(t *testing.T) {
 		t.Fatal("negative debt was accepted")
 	}
 }
+
+func TestPayoutForStandardContract(t *testing.T) {
+	for _, tc := range []struct {
+		stake              int64
+		tenths, floor, cap int
+		limit, want        int64
+		ok                 bool
+	}{
+		{1000, 10, 10, 10000, StandardStakeLimit, 1000, true},
+		{1000, 11, 10, 10000, StandardStakeLimit, 1100, true},
+		{1000, 10000, 10, 10000, StandardStakeLimit, 1000000, true},
+		{1010, 20, 10, 10000, StandardStakeLimit, 0, false},
+		{310, 20, 11, 1000, LegacyStakeLimit, 0, false},
+		{10, 10, 10, 1000, LegacyStakeLimit, 0, false},
+		{10, 9, 10, 1000, StandardStakeLimit, 0, false},
+		{10, 21, 10, 20, StandardStakeLimit, 0, false},
+	} {
+		got, err := PayoutForStandardContract(tc.stake, tc.tenths, tc.floor, tc.cap, tc.limit)
+		if got != tc.want || (err == nil) != tc.ok {
+			t.Errorf("%+v: payout %d, error %v", tc, got, err)
+		}
+	}
+	if _, err := Payout(10, 10); err == nil {
+		t.Fatal("old single-win contract accepted 1.0×")
+	}
+}

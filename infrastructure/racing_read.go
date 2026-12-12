@@ -107,11 +107,6 @@ func (t *racingFinanceTx) WalkRaces(p usecase.RacingPeriod, visit func(usecase.F
 	return rows.Err()
 }
 
-func (t *racingFinanceTx) LatestOwnTicketForRace(user, race string) (usecase.FinanceTicket, error) {
-	return scanFinanceTicket(t.tx.QueryRowContext(t.ctx, "SELECT "+financeTicketColumns+
-		" FROM racing_tickets WHERE discord_id=? AND race_id=? ORDER BY id DESC LIMIT 1", user, race))
-}
-
 func (t *racingFinanceTx) TicketPage(user string, before int64, limit int) ([]usecase.FinanceTicket, error) {
 	query := "SELECT " + financeTicketColumns + " FROM racing_tickets WHERE discord_id=?"
 	args := []any{user}
