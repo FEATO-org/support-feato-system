@@ -37,6 +37,9 @@ func TestStandardProfileApprovalMariaDB(t *testing.T) {
 	mustFinance(t, err)
 	store := NewRacingFinanceRepository(db)
 	store.fixtureUnmanaged = true
+	store.standardManifest = []racing.StandardRelease{{Profile: racing.StandardProfileR2C,
+		Digest: racing.StandardProfileDigest(racing.StandardProfileR2C), State: racing.StandardApproved,
+		Default: true, Place: true, Quinella: true, Exacta: true, PredictionEvidence: "isolated fixture"}}
 	actor := usecase.RacingAdminActor{GuildID: "100", UserID: "200", InteractionID: "301"}
 	profile := racing.StandardProfileR2C
 	digest := racing.StandardProfileDigest(profile)
@@ -104,4 +107,102 @@ func TestStandardProfileApprovalMariaDB(t *testing.T) {
 	if count != 8 {
 		t.Fatalf("profile approval or sales change audit missing: %d", count)
 	}
+}
+
+func TestStandardBatchMariaDB(t *testing.T) {
+	dsn := os.Getenv("SFS_RACING_BATCH_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set SFS_RACING_BATCH_TEST_DSN to an empty isolated schema")
+	}
+	cfg, err := mysql.ParseDSN(dsn)
+	if err != nil {
+		t.Fatal("invalid batch test DSN")
+	}
+	host, _, err := net.SplitHostPort(cfg.Addr)
+	if err != nil || (host != "127.0.0.1" && host != "::1" && host != "localhost") ||
+		!strings.HasPrefix(cfg.DBName, "sfs_racing_batch_") {
+		t.Fatal("batch test requires an isolated local sfs_racing_batch_ schema")
+	}
+	db, err := sql.Open("mysql", dsn)
+	mustFinance(t, err)
+	defer db.Close()
+	ctx := t.Context()
+	_, err = db.ExecContext(ctx, `INSERT INTO racing_settings
+		(id,guild_id,channel_id,role_id,notifications,role_sync,revision,notification_since_us,updated_us)
+		VALUES(1,'100','','',0,0,1,1,1)`)
+	mustFinance(t, err)
+	store := NewRacingFinanceRepository(db)
+	enable := usecase.RacingAdminActor{GuildID: "100", UserID: "200", InteractionID: "10001"}
+	_, err = store.PreviewStandardAdmin(ctx, "100", "enable")
+	expectFinance(t, err, usecase.ErrNoApprovedStandardProfile)
+	digest := racing.StandardProfileDigest(racing.StandardProfileR2C)
+	err = store.ApproveStandardProfile(ctx, StandardProfileApproval{racing.StandardProfileR2C, digest}, enable)
+	expectFinance(t, err, usecase.ErrFinanceState)
+	err = store.ChangeStandardSale(ctx, StandardSaleChange{Market: StandardContractOnly, Enabled: true, Profile: racing.StandardProfileR2C, ProfileDigest: digest}, enable)
+	expectFinance(t, err, usecase.ErrFinanceState)
+
+	store.standardManifest = []racing.StandardRelease{{
+		Profile: racing.StandardProfileR2C, Digest: digest, State: racing.StandardApproved,
+		Default: true, Place: true, Quinella: true,
+	}}
+	plan, err := store.PreviewStandardAdmin(ctx, "100", "enable")
+	mustFinance(t, err)
+	if !plan.After.MultiWin || !plan.After.Place || plan.After.Quinella || plan.After.Exacta {
+		t.Fatalf("wrong plan with missing preparation: %+v", plan)
+	}
+	_, err = store.PreviewStandardAdmin(ctx, "101", "enable")
+	expectFinance(t, err, usecase.ErrFinanceState)
+	changed := plan
+	changed.After.Exacta = true
+	_, err = store.ApplyStandardAdmin(ctx, changed, enable)
+	expectFinance(t, err, usecase.ErrFinanceConflict)
+
+	_, err = db.ExecContext(ctx, `CREATE TRIGGER fail_racing_batch BEFORE INSERT ON racing_management_audit
+		FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture batch audit failure'`)
+	mustFinance(t, err)
+	if _, err := store.ApplyStandardAdmin(ctx, plan, enable); err == nil {
+		t.Fatal("injected audit failure committed")
+	}
+	_, err = db.ExecContext(ctx, "DROP TRIGGER fail_racing_batch")
+	mustFinance(t, err)
+	retry, err := store.PreviewStandardAdmin(ctx, "100", "enable")
+	mustFinance(t, err)
+	if retry != plan {
+		t.Fatal("approval or settings survived rollback")
+	}
+	_, err = store.ApplyStandardAdmin(ctx, plan, enable)
+	mustFinance(t, err)
+	_, err = store.ApplyStandardAdmin(ctx, changed, enable)
+	expectFinance(t, err, usecase.ErrFinanceConflict)
+
+	disable := usecase.RacingAdminActor{GuildID: "100", UserID: "200", InteractionID: "10002"}
+	off, err := store.PreviewStandardAdmin(ctx, "100", "disable")
+	mustFinance(t, err)
+	_, err = store.ApplyStandardAdmin(ctx, off, disable)
+	mustFinance(t, err)
+	replay, err := store.ApplyStandardAdmin(ctx, plan, enable)
+	mustFinance(t, err)
+	if replay != plan {
+		t.Fatal("retry returned a different result")
+	}
+	status, err := store.PreviewStandardAdmin(ctx, "100", "status")
+	mustFinance(t, err)
+	if status.Before != (racing.StandardSales{}) {
+		t.Fatalf("old interaction re-enabled the contract: %+v", status)
+	}
+	enable.InteractionID = "10003"
+	_, err = store.ApplyStandardAdmin(ctx, plan, enable)
+	expectFinance(t, err, usecase.ErrFinanceConflict)
+	newPlan, err := store.PreviewStandardAdmin(ctx, "100", "enable")
+	mustFinance(t, err)
+	store.standardManifest[0].PredictionEvidence = "isolated fixture verified"
+	_, err = store.ApplyStandardAdmin(ctx, newPlan, enable)
+	expectFinance(t, err, usecase.ErrFinanceConflict)
+	newPlan, err = store.PreviewStandardAdmin(ctx, "100", "enable")
+	mustFinance(t, err)
+	if !newPlan.After.Quinella || newPlan.After.Exacta {
+		t.Fatalf("adoption and readiness boundaries differ: %+v", newPlan)
+	}
+	_, err = store.ApplyStandardAdmin(ctx, newPlan, enable)
+	mustFinance(t, err)
 }

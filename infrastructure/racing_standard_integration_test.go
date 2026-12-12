@@ -52,6 +52,9 @@ func TestStandardRacingSettlementMariaDB(t *testing.T) {
 	base := NewRacingRepository(db)
 	store := NewRacingFinanceRepository(db)
 	store.fixtureUnmanaged = true
+	store.standardManifest = []racing.StandardRelease{{Profile: racing.StandardProfileR2C,
+		Digest: racing.StandardProfileDigest(racing.StandardProfileR2C), State: racing.StandardApproved,
+		Default: true, Place: true, Quinella: true, Exacta: true, PredictionEvidence: "isolated fixture"}}
 	now := racing.WeekStart(time.Date(2027, 1, 4, 12, 0, 0, 0, time.UTC))
 	store.clock = func(context.Context, *sql.Tx) (time.Time, error) { return now.UTC(), nil }
 	readRepo := NewRacingReadRepository(db)
@@ -213,6 +216,48 @@ func TestStandardRacingSettlementMariaDB(t *testing.T) {
 	expectFinance(t, err, usecase.ErrInvalidBet)
 	_, err = service.CancelStandard(ctx, raceID, other, "886", one.Ticket.ID)
 	mustFinance(t, err)
+
+	for _, seats := range []int{1, 5, 20} {
+		type operation struct {
+			bet    usecase.FinanceBet
+			cancel string
+		}
+		ops := make([]operation, seats)
+		for i := range ops {
+			player := strconv.Itoa(50000 + 100*seats + i)
+			id := strconv.Itoa(60000 + 100*seats + i)
+			mustFinance(t, service.Join(ctx, player, id, usecase.FGBConsentVersion))
+			ops[i] = operation{bet(player, racing.TicketWin, 10, first), strconv.Itoa(70000 + 100*seats + i)}
+		}
+		type outcome struct {
+			duration time.Duration
+			err      error
+		}
+		start := make(chan struct{})
+		outcomes := make(chan outcome, seats)
+		for _, job := range ops {
+			go func() {
+				<-start
+				started := time.Now()
+				placed, err := service.PurchaseStandard(ctx, job.bet)
+				if err == nil {
+					_, err = service.CancelStandard(ctx, raceID, job.bet.User, job.cancel, placed.Ticket.ID)
+				}
+				outcomes <- outcome{time.Since(started), err}
+			}()
+		}
+		elapsed := time.Now()
+		close(start)
+		durations := make([]time.Duration, 0, seats)
+		for range seats {
+			result := <-outcomes
+			mustFinance(t, result.err)
+			durations = append(durations, result.duration)
+		}
+		slices.Sort(durations)
+		t.Logf("parallel purchase+cancel users=%d wall=%s p50=%s p95=%s p99=%s", seats, time.Since(elapsed),
+			durations[(seats*50+99)/100-1], durations[(seats*95+99)/100-1], durations[(seats*99+99)/100-1])
+	}
 
 	if len(card.Standard.Prices) != 100 {
 		t.Fatalf("8 starters should expose 100 combinations, got %d", len(card.Standard.Prices))

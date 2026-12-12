@@ -26,12 +26,11 @@ type StandardProfileApproval struct {
 // ApproveStandardProfile records an explicit administrative decision for one
 // exact compiled candidate. No profile has an approval row by default.
 func (r *RacingFinanceRepository) ApproveStandardProfile(ctx context.Context, approval StandardProfileApproval, actor usecase.RacingAdminActor) error {
-	if approval.Profile != racing.StandardProfileR2C || approval.Digest == "" ||
-		approval.Digest != racing.StandardProfileDigest(approval.Profile) {
-		return usecase.ErrFinanceState
-	}
 	return r.Transact(ctx, func(generic usecase.RacingFinanceTx) error {
 		t := generic.(*racingFinanceTx)
+		if profile := t.standardRelease(approval.Profile); !profile.CanLaunch() || profile.Digest != approval.Digest {
+			return usecase.ErrFinanceState
+		}
 		const operation = "standard_profile_approve"
 		_, replay, err := t.validateAdmin(actor, operation, false)
 		if err != nil {
@@ -71,13 +70,16 @@ func (r *RacingFinanceRepository) ChangeStandardSale(ctx context.Context, change
 	default:
 		return usecase.ErrInvalidBet
 	}
-	if change.Enabled && (change.Profile != racing.StandardProfileR2C || change.ProfileDigest == "" ||
-		change.ProfileDigest != racing.StandardProfileDigest(change.Profile) ||
-		(change.Market == racing.TicketQuinella || change.Market == racing.TicketExacta) && !change.PredictionReady) {
-		return usecase.ErrFinanceState
-	}
 	return r.Transact(ctx, func(generic usecase.RacingFinanceTx) error {
 		t := generic.(*racingFinanceTx)
+		if change.Enabled {
+			profile := t.standardRelease(change.Profile)
+			if !profile.CanLaunch() || profile.Digest != change.ProfileDigest ||
+				change.Market != StandardContractOnly && !profile.CanSell(change.Market) ||
+				(change.Market == racing.TicketQuinella || change.Market == racing.TicketExacta) && !change.PredictionReady {
+				return usecase.ErrFinanceState
+			}
+		}
 		const operation = "standard_sales"
 		_, replay, err := t.validateAdmin(actor, operation, false)
 		if err != nil {
@@ -132,17 +134,39 @@ func (r *RacingFinanceRepository) ChangeStandardSale(ctx context.Context, change
 		case racing.TicketExacta:
 			next.Exacta = change.Enabled
 		}
-		if _, err := t.tx.ExecContext(ctx, `INSERT INTO racing_standard_sales
-			(id,multi_win,place_enabled,quinella_enabled,exacta_enabled,profile_id,profile_digest) VALUES (1,?,?,?,?,?,?)
-			ON DUPLICATE KEY UPDATE multi_win=VALUES(multi_win),place_enabled=VALUES(place_enabled),
-			quinella_enabled=VALUES(quinella_enabled),exacta_enabled=VALUES(exacta_enabled),
-			profile_id=VALUES(profile_id),profile_digest=VALUES(profile_digest)`,
-			next.MultiWin, next.Place, next.Quinella, next.Exacta, next.Profile, next.ProfileDigest); err != nil {
+		if err := t.saveStandardSales(next); err != nil {
 			return err
 		}
+
 		return t.recordManagement(actor, operation, before, struct {
 			Change StandardSaleChange
 			Flags  racing.StandardSales
 		}{change, next})
 	})
+}
+
+func (t *racingFinanceTx) standardReleases() []racing.StandardRelease {
+	if t.standardManifest != nil {
+		return t.standardManifest
+	}
+	return racing.StandardReleaseManifest()
+}
+
+func (t *racingFinanceTx) standardRelease(id racing.StandardProfile) racing.StandardRelease {
+	for _, release := range t.standardReleases() {
+		if release.Profile == id {
+			return release
+		}
+	}
+	return racing.StandardRelease{Profile: id, State: racing.StandardCandidate}
+}
+
+func (t *racingFinanceTx) saveStandardSales(s racing.StandardSales) error {
+	_, err := t.tx.ExecContext(t.ctx, `INSERT INTO racing_standard_sales
+		(id,multi_win,place_enabled,quinella_enabled,exacta_enabled,profile_id,profile_digest) VALUES (1,?,?,?,?,?,?)
+		ON DUPLICATE KEY UPDATE multi_win=VALUES(multi_win),place_enabled=VALUES(place_enabled),
+			quinella_enabled=VALUES(quinella_enabled),exacta_enabled=VALUES(exacta_enabled),
+			profile_id=VALUES(profile_id),profile_digest=VALUES(profile_digest)`,
+		s.MultiWin, s.Place, s.Quinella, s.Exacta, s.Profile, s.ProfileDigest)
+	return err
 }

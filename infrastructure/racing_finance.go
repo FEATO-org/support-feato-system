@@ -15,6 +15,7 @@ import (
 )
 
 type RacingFinanceRepository struct {
+	standardManifest []racing.StandardRelease
 	db               *sql.DB
 	clock            func(context.Context, *sql.Tx) (time.Time, error)
 	fixtureUnmanaged bool
@@ -62,7 +63,7 @@ func (r *RacingFinanceRepository) Transact(ctx context.Context, work func(usecas
 	if err != nil {
 		return err
 	}
-	t := &racingFinanceTx{tx: tx, ctx: ctx, now: now, fixtureUnmanaged: r.fixtureUnmanaged}
+	t := &racingFinanceTx{tx: tx, ctx: ctx, now: now, fixtureUnmanaged: r.fixtureUnmanaged, standardManifest: r.standardManifest}
 	if _, err := tx.ExecContext(ctx, "SAVEPOINT racing_work"); err != nil {
 		return err
 	}
@@ -111,6 +112,7 @@ func ticketSchemaReady(ctx context.Context, tx *sql.Tx) error {
 }
 
 type racingFinanceTx struct {
+	standardManifest []racing.StandardRelease
 	tx               *sql.Tx
 	ctx              context.Context
 	now              time.Time
@@ -140,8 +142,7 @@ func (t *racingFinanceTx) StandardSales() (racing.StandardSales, error) {
 	if sales.Profile == "" && sales.ProfileDigest == "" && !(sales.MultiWin || sales.Place || sales.Quinella || sales.Exacta) {
 		return racing.StandardSales{}, nil
 	}
-	if sales.Profile != racing.StandardProfileR2C || sales.ProfileDigest == "" ||
-		sales.ProfileDigest != racing.StandardProfileDigest(sales.Profile) {
+	if !sales.PermittedBy(t.standardRelease(sales.Profile)) {
 		return racing.StandardSales{}, usecase.ErrFinanceState
 	}
 	var approved bool
