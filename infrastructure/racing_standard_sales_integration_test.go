@@ -133,6 +133,19 @@ func TestStandardBatchMariaDB(t *testing.T) {
 	mustFinance(t, err)
 	store := NewRacingFinanceRepository(db)
 	enable := usecase.RacingAdminActor{GuildID: "100", UserID: "200", InteractionID: "10001"}
+
+	// The production manifest must support the staged launch without an
+	// existing guild approval; preview itself must not change sales.
+	launch, err := store.PreviewStandardAdmin(ctx, "100", "enable")
+	mustFinance(t, err)
+	if launch.Release.Profile != "r4x1-b-v1" || launch.ApprovedForGuild ||
+		!launch.After.MultiWin || !launch.After.Place || launch.After.Quinella || launch.After.Exacta ||
+		launch.Before != (racing.StandardSales{}) {
+		t.Fatalf("unexpected production launch plan: %+v", launch)
+	}
+
+	// Keep the unapproved-profile regression independent of the live manifest.
+	store.standardManifest = []racing.StandardRelease{}
 	_, err = store.PreviewStandardAdmin(ctx, "100", "enable")
 	expectFinance(t, err, usecase.ErrNoApprovedStandardProfile)
 	digest := racing.StandardProfileDigest(racing.StandardProfileR2C)
