@@ -79,7 +79,7 @@ SFS共通の `DISCORD_TOKEN`、`GUILD_IDS`、`DBUSER`、`DBPASSWORD`、`DBHOST` 
 
 ### 発売設定
 
-運用者は対象profileの正式採用後にだけ `racing operations standard-profile-approve -profile … -digest … -guild … -actor … -request … -apply` で承認を記録します。候補のIDとパラメータdigestが一致する必要があり、承認はGuild、操作者、操作IDに結び付きます。既定では承認行はありません。`racing operations standard-profile-digest -profile …` でバイナリ内候補のdigestを確認できます。
+通常は後述のDiscord一括操作を使用します。保守CLIでは対象profileがリリースの正式採用レジストリに登録済みの場合だけ `racing operations standard-profile-approve -profile … -digest … -guild … -actor … -request … -apply` で承認を記録します。候補のIDとパラメータdigestが一致する必要があり、承認はGuild、操作者、操作IDに結び付きます。既定では承認行はありません。`racing operations standard-profile-digest -profile …` でバイナリ内候補のdigestを確認できます。
 
 発売の切替には別の操作IDで `racing operations standard-sales -market … -state on -profile … -digest … -guild … -actor … -request … -apply` を使います。`contract` は承認済みの新契約を単勝1券でも選択する切替です。`win` は複数単勝の切替です。新契約をOFFにする場合は個別の複数単勝・新3券種の設定を先にOFFにします。馬連・馬単は #94〜#97 の完了を確認して `-prediction-ready` を付けます。OFFにはprofile承認が不要です。価格・購入上限は新規発売時に凍結し、発売中の競走の倍率は変更しません。
 
@@ -100,3 +100,11 @@ Discord API障害時の保守には、`racing operations status`、`racing opera
 本人DMのCLI照合には `racing operations retry-dm -apply -race … -user … -guild … -actor … -request …` を使い、確認済みの `-message …` または `-confirmed-absent` を指定します。ほかの競走や宛先のDMは復旧できません。
 
 低レベルの競走遷移、版・seedを指定する開発用の再現、詳細な試験集計・シミュレーションはCLIに残ります。通常導入ではDiscordの管理コマンドを使用します。R03の競走命名・重賞固定、R04のマスター編集、R06のオッズ較正は後続です。
+
+### R4以降の標準馬券一括操作
+
+`/race-admin standard action:status` で次回発売設定を確認します。`action:enable` は採用済みデフォルトprofile、適用券種、購入上限1,000 F$、保留と理由を表示し、管理者本人の確定で一括適用します。`action:disable` は次回以降の新契約・複数単勝・新券種を一括でOFFにします。発売済み競走には既存の凍結契約を適用します。即時受付停止には既存の `SUSPENDED` を使います。
+
+正式採用には、価格profileを変更せずに正式採用レジストリへ同一ID・digest・採用対象券種を登録したリリースが必要です。デフォルトは1件を明示します。馬連・馬単は検証済みの #94〜#97 の根拠もリリースの採用記録に保持します。根拠が空の間は保留されるため、購入・精算からGitHubに接続する必要はありません。根拠を確認してリリースした後は、同じenableで未適用の券種を反映できます。今の正式採用レジストリは空で、enableと個別CLIの承認は拒否されます。
+
+配布workflowはイメージを公開します。ホスト上でwriter停止、バックアップ、段階移行、新版への全レプリカ切替、health check、金融auditを実施し、正常確認後に権限のある運用者が上記Discordコマンドを実行します。初期状態はOFF。起動・再起動、レプリカ増加、公開workflowの再送から発売設定を更新する経路は設けていません。実行失敗時は既存設定が残り、新しい確認で再試行できます。完了済み操作IDの再送で、その後の停止設定を上書きしません。
