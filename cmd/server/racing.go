@@ -209,6 +209,28 @@ func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB
 			return err
 		})
 	})
+	// 既存投稿の照合は、締切告知やロール同期と別のタイマーで実行する。
+	legacyWorker := interfaces.RacingLegacyResultWorker{Store: deliveryStore, Reader: reader, Verifier: client}
+	legacyTimer := interfaces.RacingTimer{Poll: 15 * time.Second, RetryMax: 5 * time.Minute, Timeout: 5 * time.Second}
+	workers.Go(func() {
+		legacyTimer.Run(ctx, func(task context.Context) error {
+			settings, err := store.RacingSettings(task)
+			if err != nil {
+				if ctx.Err() == nil {
+					log.Print("racing job=legacy_result_proof outcome=settings_unavailable")
+				}
+				return err
+			}
+			if !settings.Notifications || !slices.Contains(allowed, settings.GuildID) {
+				return nil
+			}
+			race, outcome, err := legacyWorker.RunOnce(task, settings.GuildID, settings.ChannelID)
+			if outcome != "" && ctx.Err() == nil {
+				log.Printf("racing job=legacy_result_proof race=%q outcome=%s", race, outcome)
+			}
+			return err
+		})
+	})
 	dmTimer := interfaces.RacingTimer{Poll: cfg.Poll, RetryMax: cfg.RetryMax, Timeout: cfg.DeliveryTimeout + 10*time.Second}
 	workers.Go(func() {
 		dmTimer.Run(ctx, func(task context.Context) error {
