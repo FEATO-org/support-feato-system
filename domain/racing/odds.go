@@ -12,9 +12,10 @@ const OddsVersion = "1"
 // OddsSnapshot contains private rating and probability values. Persist it as
 // part of the private race snapshot and use Public when publishing odds.
 type OddsSnapshot struct {
-	RaceID  string
-	Version string
-	Entries []OddsEntry
+	RaceID   string
+	Version  string
+	Entries  []OddsEntry
+	Standard *StandardOdds `json:",omitempty"`
 }
 
 type OddsEntry struct {

@@ -94,19 +94,45 @@ CREATE TABLE racing_finance_races (
   CONSTRAINT fk_finance_race_week FOREIGN KEY (week_start) REFERENCES racing_schedules(week_start)
 ) ENGINE=InnoDB;
 
+CREATE TABLE racing_standard_sales (
+  id TINYINT PRIMARY KEY CHECK (id = 1),
+  multi_win BOOLEAN NOT NULL DEFAULT FALSE,
+  place_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  quinella_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  exacta_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  profile_id VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+  profile_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT ''
+) ENGINE=InnoDB;
+
+CREATE TABLE racing_standard_profile_approvals (
+  profile_id VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  profile_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  guild_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  actor_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  interaction_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  approved_us BIGINT NOT NULL,
+  PRIMARY KEY (profile_id, profile_digest),
+  UNIQUE KEY uq_racing_profile_approval_interaction (interaction_id)
+) ENGINE=InnoDB;
+
 CREATE TABLE racing_tickets (
   id BIGINT PRIMARY KEY AUTO_INCREMENT,
   race_id CHAR(13) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   discord_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-  horse_id INT NOT NULL CHECK (horse_id > 0),
-  odds_tenths SMALLINT NOT NULL CHECK (odds_tenths BETWEEN 11 AND 1000),
-  stake BIGINT NOT NULL CHECK (stake BETWEEN 10 AND 300 AND stake % 10 = 0),
+  horse_id INT NULL CHECK (horse_id IS NULL OR horse_id > 0),
+  ticket_kind VARCHAR(12) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK (ticket_kind IN ('win','place','quinella','exacta')),
+  selection LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (JSON_VALID(selection)),
+  selection_key VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  odds_version VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  rule_version VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  odds_tenths SMALLINT NOT NULL CHECK (odds_tenths BETWEEN 10 AND 10000),
+  stake BIGINT NOT NULL CHECK (stake BETWEEN 10 AND 1000 AND stake % 10 = 0),
   ticket_state VARCHAR(12) NOT NULL CHECK (ticket_state IN ('open','cancelled','replaced','lost','won','refunded')),
   active TINYINT NULL CHECK ((ticket_state = 'open' AND active IS NOT NULL AND active = 1) OR (ticket_state <> 'open' AND active IS NULL)),
   payout BIGINT NOT NULL CHECK (payout >= 0),
   result_id VARCHAR(22) CHARACTER SET ascii COLLATE ascii_bin,
   created_us BIGINT NOT NULL,
-  UNIQUE KEY uq_racing_ticket_active (race_id, discord_id, active),
+  UNIQUE KEY uq_racing_ticket_selection_active (race_id, discord_id, ticket_kind, selection_key, active),
   KEY ix_racing_ticket_race (race_id, active, id),
   KEY ix_racing_ticket_owner (discord_id, id),
   CONSTRAINT fk_racing_ticket_race FOREIGN KEY (race_id) REFERENCES racing_finance_races(id),

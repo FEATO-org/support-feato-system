@@ -105,6 +105,7 @@ type RacingDeliveryJob struct {
 	MessageID     string
 	Stage         int32
 	SendUncertain bool
+	PublishedUs   int64
 	LastError     string
 	CreatedUs     int64
 	UpdatedUs     int64
@@ -118,6 +119,35 @@ type RacingDiscordPrompt struct {
 	Payload       string
 	ExpiresUs     int64
 	InteractionID sql.NullString
+}
+
+type RacingDmControl struct {
+	ID        int8
+	Enabled   bool
+	UpdatedUs int64
+}
+
+type RacingDmDeliveryJob struct {
+	RaceID        string
+	DiscordID     string
+	Status        string
+	Attempts      int32
+	DueUs         int64
+	LeaseToken    string
+	LeaseUntilUs  int64
+	ChannelID     string
+	MessageID     string
+	SendUncertain bool
+	LastError     string
+	CreatedUs     int64
+	UpdatedUs     int64
+}
+
+type RacingDmSetting struct {
+	DiscordID      string
+	Enabled        bool
+	EnabledSinceUs int64
+	UpdatedUs      int64
 }
 
 type RacingFinanceRace struct {
@@ -173,6 +203,21 @@ type RacingOperation struct {
 	FaultedUs        int64
 }
 
+type RacingPnlDeliveryPage struct {
+	JobKey    string
+	RootKey   string
+	PageNo    int32
+	PageCount int32
+	Content   string
+}
+
+type RacingPnlSetting struct {
+	ID             int8
+	Enabled        bool
+	EnabledSinceUs int64
+	UpdatedUs      int64
+}
+
 type RacingSchedule struct {
 	WeekStart         time.Time
 	MasterID          int8
@@ -194,18 +239,42 @@ type RacingSetting struct {
 	UpdatedUs           int64
 }
 
+type RacingStandardProfileApproval struct {
+	ProfileID     string
+	ProfileDigest string
+	GuildID       string
+	ActorID       string
+	InteractionID string
+	ApprovedUs    int64
+}
+
+type RacingStandardSale struct {
+	ID              int8
+	MultiWin        bool
+	PlaceEnabled    bool
+	QuinellaEnabled bool
+	ExactaEnabled   bool
+	ProfileID       string
+	ProfileDigest   string
+}
+
 type RacingTicket struct {
-	ID          int64
-	RaceID      string
-	DiscordID   string
-	HorseID     int32
-	OddsTenths  int16
-	Stake       int64
-	TicketState string
-	Active      sql.NullInt16
-	Payout      int64
-	ResultID    sql.NullString
-	CreatedUs   int64
+	ID           int64
+	RaceID       string
+	DiscordID    string
+	HorseID      sql.NullInt32
+	TicketKind   string
+	Selection    string
+	SelectionKey string
+	OddsVersion  string
+	RuleVersion  string
+	OddsTenths   int16
+	Stake        int64
+	TicketState  string
+	Active       sql.NullInt16
+	Payout       int64
+	ResultID     sql.NullString
+	CreatedUs    int64
 }
 
 type RacingWeeklyDeliveryPage struct {

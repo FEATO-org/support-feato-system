@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/FEATO-org/support-feato-system/domain/fgb"
@@ -13,6 +15,7 @@ import (
 )
 
 type RacingFinanceRepository struct {
+	standardManifest []racing.StandardRelease
 	db               *sql.DB
 	clock            func(context.Context, *sql.Tx) (time.Time, error)
 	fixtureUnmanaged bool
@@ -40,6 +43,12 @@ func (r *RacingFinanceRepository) Transact(ctx context.Context, work func(usecas
 		return err
 	}
 	defer tx.Rollback()
+	// Refuse finance work while a staged ticket migration is incomplete.
+	// MariaDB DDL commits independently, so table existence alone is not a
+	// reliable indication that the backfill and unique-key switch finished.
+	if err := ticketSchemaReady(ctx, tx); err != nil {
+		return err
+	}
 	if err := lockRacingManagement(ctx, tx); err != nil {
 		return err
 	}
@@ -54,7 +63,7 @@ func (r *RacingFinanceRepository) Transact(ctx context.Context, work func(usecas
 	if err != nil {
 		return err
 	}
-	t := &racingFinanceTx{tx: tx, ctx: ctx, now: now, fixtureUnmanaged: r.fixtureUnmanaged}
+	t := &racingFinanceTx{tx: tx, ctx: ctx, now: now, fixtureUnmanaged: r.fixtureUnmanaged, standardManifest: r.standardManifest}
 	if _, err := tx.ExecContext(ctx, "SAVEPOINT racing_work"); err != nil {
 		return err
 	}
@@ -75,7 +84,35 @@ func (r *RacingFinanceRepository) Transact(ctx context.Context, work func(usecas
 	return tx.Commit()
 }
 
+func ticketSchemaReady(ctx context.Context, tx *sql.Tx) error {
+	var columns, horseNullable, newIndex, oldIndex, salesTable, profiles, bounds int
+	err := tx.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='racing_tickets'
+		 AND column_name IN ('ticket_kind','selection','selection_key','odds_version','rule_version') AND is_nullable='NO'),
+		(SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='racing_tickets'
+		 AND column_name='horse_id' AND is_nullable='YES'),
+		(SELECT COUNT(*) FROM (SELECT index_name FROM information_schema.statistics WHERE table_schema=DATABASE()
+		 AND table_name='racing_tickets' AND non_unique=0 GROUP BY index_name
+		 HAVING GROUP_CONCAT(column_name ORDER BY seq_in_index SEPARATOR ',')='race_id,discord_id,ticket_kind,selection_key,active') ready_index),
+		(SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='racing_tickets'
+		 AND index_name='uq_racing_ticket_active'),
+		(SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='racing_standard_sales'
+		 AND column_name IN ('profile_id','profile_digest') AND is_nullable='NO'),
+		(SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='racing_standard_profile_approvals'),
+		(SELECT COUNT(*) FROM information_schema.check_constraints WHERE constraint_schema=DATABASE() AND table_name='racing_tickets'
+		 AND ((constraint_name='stake' AND LOWER(REPLACE(REPLACE(check_clause,CHAR(96),''),' ',''))='stakebetween10and1000andstakemod10=0')
+		 OR (constraint_name='odds_tenths' AND LOWER(REPLACE(REPLACE(check_clause,CHAR(96),''),' ',''))='odds_tenthsbetween10and10000')))`).Scan(&columns, &horseNullable, &newIndex, &oldIndex, &salesTable, &profiles, &bounds)
+	if err != nil {
+		return err
+	}
+	if columns != 5 || horseNullable != 1 || newIndex != 1 || oldIndex != 0 || salesTable != 2 || profiles != 1 || bounds != 2 {
+		return fmt.Errorf("%w: racing ticket schema migration is incomplete", usecase.ErrFinanceState)
+	}
+	return nil
+}
+
 type racingFinanceTx struct {
+	standardManifest []racing.StandardRelease
 	tx               *sql.Tx
 	ctx              context.Context
 	now              time.Time
@@ -83,6 +120,42 @@ type racingFinanceTx struct {
 }
 
 func (t *racingFinanceTx) Now() time.Time { return t.now }
+
+// standardSalesRaw permits administrators to disable legacy flags after an
+// upgrade even if their former profile has never been approved.
+func (t *racingFinanceTx) standardSalesRaw() (racing.StandardSales, error) {
+	var sales racing.StandardSales
+	err := t.tx.QueryRowContext(t.ctx, `SELECT multi_win,place_enabled,quinella_enabled,exacta_enabled,profile_id,profile_digest
+		FROM racing_standard_sales WHERE id=1`).Scan(&sales.MultiWin, &sales.Place, &sales.Quinella, &sales.Exacta, &sales.Profile, &sales.ProfileDigest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return sales, nil
+	}
+	return sales, err
+}
+
+// StandardSales is called while freezing a new race under the finance lock.
+func (t *racingFinanceTx) StandardSales() (racing.StandardSales, error) {
+	sales, err := t.standardSalesRaw()
+	if err != nil {
+		return racing.StandardSales{}, err
+	}
+	if sales.Profile == "" && sales.ProfileDigest == "" && !(sales.MultiWin || sales.Place || sales.Quinella || sales.Exacta) {
+		return racing.StandardSales{}, nil
+	}
+	if !sales.PermittedBy(t.standardRelease(sales.Profile)) {
+		return racing.StandardSales{}, usecase.ErrFinanceState
+	}
+	var approved bool
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS (
+		SELECT 1 FROM racing_standard_profile_approvals p JOIN racing_settings s ON s.id=1 AND p.guild_id=s.guild_id
+		WHERE p.profile_id=? AND p.profile_digest=?)`, sales.Profile, sales.ProfileDigest).Scan(&approved); err != nil {
+		return racing.StandardSales{}, err
+	}
+	if !approved {
+		return racing.StandardSales{}, usecase.ErrFinanceState
+	}
+	return sales, nil
+}
 
 func financeMicros(value time.Time) int64 {
 	if value.IsZero() {
@@ -311,24 +384,43 @@ func (t *racingFinanceTx) SaveRace(r usecase.FinanceRace) error {
 	return err
 }
 
-const financeTicketColumns = "id,race_id,discord_id,horse_id,odds_tenths,stake,payout,ticket_state,result_id,created_us"
+const financeTicketColumns = "id,race_id,discord_id,horse_id,ticket_kind,selection,selection_key,odds_version,rule_version,odds_tenths,stake,payout,ticket_state,result_id,created_us"
 
-func scanFinanceTicket(row financeScanner) (usecase.FinanceTicket, error) {
+func scanFinanceTicket(row financeScanner, extra ...any) (usecase.FinanceTicket, error) {
 	var ticket usecase.FinanceTicket
 	var created int64
 	var resultID sql.NullString
-	err := row.Scan(&ticket.ID, &ticket.RaceID, &ticket.User, &ticket.HorseID, &ticket.OddsTenths, &ticket.Stake,
-		&ticket.Payout, &ticket.Status, &resultID, &created)
+	var horseID sql.NullInt64
+	var selection []byte
+	columns := []any{&ticket.ID, &ticket.RaceID, &ticket.User, &horseID, &ticket.Kind, &selection, &ticket.SelectionKey,
+		&ticket.OddsVersion, &ticket.RuleVersion, &ticket.OddsTenths, &ticket.Stake, &ticket.Payout, &ticket.Status, &resultID, &created}
+	if err := row.Scan(append(columns, extra...)...); err != nil {
+		return ticket, financeRowError(err)
+	}
+	if err := json.Unmarshal(selection, &ticket.Selection); err != nil {
+		return ticket, fmt.Errorf("%w: invalid ticket selection", usecase.ErrFinanceInvariant)
+	}
+	ticket.HorseID = int(horseID.Int64)
 	ticket.Created, ticket.ResultID = financeTime(created), resultID.String
-	return ticket, financeRowError(err)
+	return ticket, nil
 }
 
 func (t *racingFinanceTx) CurrentTicket(raceID, user string) (usecase.FinanceTicket, error) {
-	return scanFinanceTicket(t.tx.QueryRowContext(t.ctx, "SELECT "+financeTicketColumns+" FROM racing_tickets WHERE race_id=? AND discord_id=? AND active=1", raceID, user))
+	tickets, err := t.CurrentTickets(raceID, user)
+	if err != nil {
+		return usecase.FinanceTicket{}, err
+	}
+	if len(tickets) == 0 {
+		return usecase.FinanceTicket{}, usecase.ErrFinanceMissing
+	}
+	if len(tickets) != 1 {
+		return usecase.FinanceTicket{}, usecase.ErrFinanceConflict
+	}
+	return tickets[0], nil
 }
 
-func (t *racingFinanceTx) RaceTickets(raceID string) ([]usecase.FinanceTicket, error) {
-	rows, err := t.tx.QueryContext(t.ctx, "SELECT "+financeTicketColumns+" FROM racing_tickets WHERE race_id=? AND active=1 ORDER BY id", raceID)
+func (t *racingFinanceTx) ticketList(query string, args ...any) ([]usecase.FinanceTicket, error) {
+	rows, err := t.tx.QueryContext(t.ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -344,10 +436,37 @@ func (t *racingFinanceTx) RaceTickets(raceID string) ([]usecase.FinanceTicket, e
 	return out, rows.Err()
 }
 
+func (t *racingFinanceTx) CurrentTickets(raceID, user string) ([]usecase.FinanceTicket, error) {
+	return t.ticketList("SELECT "+financeTicketColumns+" FROM racing_tickets WHERE race_id=? AND discord_id=? AND active=1 ORDER BY id", raceID, user)
+}
+
+func (t *racingFinanceTx) TicketsForRace(user, raceID string) ([]usecase.FinanceTicket, error) {
+	return t.ticketList("SELECT "+financeTicketColumns+" FROM racing_tickets WHERE race_id=? AND discord_id=? AND ticket_state IN ('open','won','lost','refunded') ORDER BY id", raceID, user)
+}
+
+func (t *racingFinanceTx) RaceTickets(raceID string) ([]usecase.FinanceTicket, error) {
+	return t.ticketList("SELECT "+financeTicketColumns+" FROM racing_tickets WHERE race_id=? AND active=1 ORDER BY id", raceID)
+}
+
 func (t *racingFinanceTx) InsertTicket(ticket usecase.FinanceTicket) (int64, error) {
+	// Legacy callers continue to write the v1 single-win contract.
+	if ticket.Kind == "" && ticket.HorseID > 0 {
+		ticket.Kind, ticket.Selection = "win", []int{ticket.HorseID}
+		ticket.SelectionKey = strconv.Itoa(ticket.HorseID)
+		ticket.OddsVersion, ticket.RuleVersion = "1", "1"
+	}
+	selection, err := json.Marshal(ticket.Selection)
+	if err != nil {
+		return 0, err
+	}
+	var horseID any
+	if ticket.HorseID > 0 {
+		horseID = ticket.HorseID
+	}
 	result, err := t.tx.ExecContext(t.ctx, `INSERT INTO racing_tickets
-		(race_id,discord_id,horse_id,odds_tenths,stake,ticket_state,active,payout,created_us) VALUES (?,?,?,?,?,'open',1,0,?)`,
-		ticket.RaceID, ticket.User, ticket.HorseID, ticket.OddsTenths, ticket.Stake, financeMicros(ticket.Created))
+		(race_id,discord_id,horse_id,ticket_kind,selection,selection_key,odds_version,rule_version,odds_tenths,stake,ticket_state,active,payout,created_us)
+		VALUES (?,?,?,?,?,?,?,?,?,?,'open',1,0,?)`, ticket.RaceID, ticket.User, horseID, ticket.Kind, selection,
+		ticket.SelectionKey, ticket.OddsVersion, ticket.RuleVersion, ticket.OddsTenths, ticket.Stake, financeMicros(ticket.Created))
 	if err != nil {
 		return 0, err
 	}

@@ -5,11 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"slices"
 	"sort"
 	"time"
 
+	"github.com/FEATO-org/support-feato-system/domain/fgb"
 	"github.com/FEATO-org/support-feato-system/domain/racing"
 )
 
@@ -183,15 +185,33 @@ func (s *RacingRead) RacingRanking(ctx context.Context, trainer bool) (out []Rac
 }
 
 type RacingTotals struct {
-	Bets          int64
+	Bets, Races   int64
 	Stake, Payout int64
 	ROI           *float64
+	raceIDs       map[string]struct{}
 }
 
-func (t *RacingTotals) add(ticket FinanceTicket) {
+const RacingROIMinTickets = 5
+
+func (t *RacingTotals) add(ticket FinanceTicket) error {
+	if ticket.Status != TicketWon && ticket.Status != TicketLost {
+		return nil
+	}
+	if !fgb.ValidStakeForLimit(ticket.Stake, fgb.StandardStakeLimit) || ticket.Payout < 0 ||
+		t.Stake > math.MaxInt64-ticket.Stake || t.Payout > math.MaxInt64-ticket.Payout || t.Bets == math.MaxInt64 {
+		return ErrFinanceInvariant
+	}
 	t.Bets++
 	t.Stake += ticket.Stake
 	t.Payout += ticket.Payout
+	if ticket.RaceID != "" {
+		if t.raceIDs == nil {
+			t.raceIDs = map[string]struct{}{}
+		}
+		t.raceIDs[ticket.RaceID] = struct{}{}
+		t.Races = int64(len(t.raceIDs))
+	}
+	return nil
 }
 
 func (t *RacingTotals) rate() {
@@ -216,7 +236,7 @@ func (s *RacingRead) FGRanking(ctx context.Context, roi bool) (out []RacingRank,
 						m = new(RacingTotals)
 						totals[t.User] = m
 					}
-					m.add(t)
+					return m.add(t)
 				}
 				return nil
 			})
@@ -231,7 +251,7 @@ func (s *RacingRead) FGRanking(ctx context.Context, roi bool) (out []RacingRank,
 			}
 			if roi {
 				m := totals[user]
-				if m == nil || m.Bets < 10 {
+				if m == nil || m.Bets < RacingROIMinTickets {
 					continue
 				}
 				m.rate()
@@ -465,7 +485,7 @@ func (s *RacingRead) weekly(ctx context.Context, user string, week *time.Time) (
 			}
 			out.OwnFinance = new(RacingTotals)
 			out.OwnBank = new(RacingBankDelta)
-			if err := tx.WalkSettledTickets(out.Period, user, func(t FinanceTicket) error { out.OwnFinance.add(t); return nil }); err != nil {
+			if err := tx.WalkSettledTickets(out.Period, user, func(t FinanceTicket) error { return out.OwnFinance.add(t) }); err != nil {
 				return err
 			}
 			out.OwnFinance.rate()
@@ -475,8 +495,7 @@ func (s *RacingRead) weekly(ctx context.Context, user string, week *time.Time) (
 		total := new(RacingTotals)
 		if err := tx.WalkSettledTickets(out.Period, "", func(t FinanceTicket) error {
 			bettors[t.User] = true
-			total.add(t)
-			return nil
+			return total.add(t)
 		}); err != nil {
 			return err
 		}

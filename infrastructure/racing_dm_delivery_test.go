@@ -18,7 +18,7 @@ func TestRacingDMDeliveryMariaDB(t *testing.T) {
 		`INSERT INTO racing_schedules(week_start,master_id,generation_version,generation_seed,snapshot) VALUES('2026-12-07',1,'test',1,'{}')`,
 		`INSERT INTO racing_finance_races(id,week_start,slot,scheduled_us,opened_us,result_ready_us,actual_start_us,settled_us,state,schedule_version,result_id,cancellation_reason) VALUES('2026-12-07/01','2026-12-07',1,150,110,200,150,210,'Settled','test','result:2026-12-07/01','')`,
 		`INSERT INTO fgb_accounts(discord_id,available,held,debt,opened_us,joined_us,last_purchase_us,joined,consent_version,desired_role,consecutive_weeks,maximum_weeks,total_weeks,granted_count,escaped_count,last_settlement_week) VALUES('22',0,0,0,100,100,0,1,'2',0,0,0,0,0,0,'')`,
-		`INSERT INTO racing_tickets(race_id,discord_id,horse_id,odds_tenths,stake,ticket_state,active,payout,result_id,created_us) VALUES('2026-12-07/01','22',1,20,100,'won',NULL,200,'result:2026-12-07/01',120)`,
+		`INSERT INTO racing_tickets(race_id,discord_id,horse_id,ticket_kind,selection,selection_key,odds_version,rule_version,odds_tenths,stake,ticket_state,active,payout,result_id,created_us) VALUES('2026-12-07/01','22',1,'win','[1]','1','1','1',20,100,'won',NULL,200,'result:2026-12-07/01',120)`,
 		`INSERT INTO fgb_ledger(discord_id,kind,reference_id,reason,actor,available_delta,held_delta,debt_delta,available_before,held_before,debt_before,available_after,held_after,debt_after,created_us) VALUES('22','payout','1','result:2026-12-07/01','',200,-100,0,0,100,0,200,0,0,210)`,
 		`INSERT INTO racing_settings(id,guild_id,channel_id,role_id,notifications,role_sync,revision,notification_since_us,updated_us) VALUES(1,'11','33','',1,0,1,100,100)`,
 		`INSERT INTO racing_dm_settings(discord_id,enabled,enabled_since_us,updated_us) VALUES('22',1,110,110)`,
@@ -30,11 +30,20 @@ func TestRacingDMDeliveryMariaDB(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	frozen, err := json.Marshal(financeFrozen{Input: &racing.EngineInput{RaceID: "2026-12-07/01", Entries: []racing.EngineEntry{{Number: 1, Horse: racing.Horse{ID: 1, Name: "保存時の馬名"}}}}, Odds: &racing.OddsSnapshot{}})
+	const raceID = "2026-12-07/01"
+	in := &racing.EngineInput{RaceID: raceID}
+	odds := &racing.OddsSnapshot{RaceID: raceID, Version: racing.OddsVersion}
+	out := racing.EngineResult{RaceID: raceID}
+	for i := 1; i <= 4; i++ {
+		in.Entries = append(in.Entries, racing.EngineEntry{Number: i, Horse: racing.Horse{ID: i, Name: "保存時の馬名"}})
+		odds.Entries = append(odds.Entries, racing.OddsEntry{HorseID: i, Tenths: 20, Probability: 0.25})
+		out.Finish = append(out.Finish, racing.EngineFinish{HorseID: i, Number: i, Rank: i})
+	}
+	frozen, err := json.Marshal(financeFrozen{Input: in, Odds: odds})
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := json.Marshal(racing.EngineResult{RaceID: "2026-12-07/01", Finish: []racing.EngineFinish{{HorseID: 1, Number: 1, Rank: 1}}})
+	result, err := json.Marshal(out)
 	if err != nil {
 		t.Fatal(err)
 	}

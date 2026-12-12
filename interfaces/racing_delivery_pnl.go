@@ -50,10 +50,11 @@ func (w *RacingDeliveryWorker) racePNLContent(ctx context.Context, j usecase.Rac
 		return settlement.Owners[i].User < settlement.Owners[k].User
 	})
 	lines := make([]string, 0, len(settlement.Owners))
-	unknown := 0
+	unknown, tickets := 0, 0
 	resolveCtx, stopResolving := context.WithTimeout(ctx, 5*time.Second)
 	defer stopResolving()
 	for _, owner := range settlement.Owners {
+		tickets += len(owner.Tickets)
 		name := ""
 		if resolveCtx.Err() == nil {
 			lookupCtx, cancel := context.WithTimeout(resolveCtx, 500*time.Millisecond)
@@ -79,12 +80,12 @@ func (w *RacingDeliveryWorker) racePNLContent(ctx context.Context, j usecase.Rac
 	if len(lines) == 0 {
 		lines = append(lines, "購入者なし")
 	}
-	return pages.PrepareRacePNLPages(ctx, j, racingPNLPages(j.Subject, len(settlement.Owners), lines))
+	return pages.PrepareRacePNLPages(ctx, j, racingPNLPages(j.Subject, len(settlement.Owners), tickets, lines))
 }
 
-func racingPNLPages(raceID string, buyers int, lines []string) []string {
+func racingPNLPages(raceID string, buyers, tickets int, lines []string) []string {
 	// Reserve room for a page label on each independently delivered message.
-	header := fmt.Sprintf("**競走別収支**\n競走ID %s｜購入者 %d人", raceID, buyers)
+	header := fmt.Sprintf("**競走別収支**\n競走ID %s｜購入者 %d人｜購入 %d券", raceID, buyers, tickets)
 	var bodies []string
 	var body strings.Builder
 	units := len(utf16.Encode([]rune(header)))

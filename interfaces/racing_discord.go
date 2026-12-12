@@ -196,9 +196,9 @@ func RacingDiscordCommands() []*discordgo.ApplicationCommand {
 				racingSlash("next", "次競走と発売状況"),
 				racingSlash("course", "競馬場ガイド", racingCourseOption()),
 				racingSlash("schedule", "確定番組", page(), racingTextOption("week", "対象週の月曜日 YYYY-MM-DD（既定は今週）", false)),
-				racingSlash("bet", "単勝券を確認する", racingTextOption("action", "購入・変更・取消", true, "buy", "change", "cancel"),
-					racingIntOption("number", "馬番（購入・変更）", false, 1, 8), racingIntOption("stake", "金額 F$（10単位）", false, 10, 300)),
-				racingSlash("tickets", "自分の馬券"),
+				racingSlash("bet", "馬券を管理する", racingTextOption("action", "旧単勝操作", false, "buy", "change", "cancel"),
+					racingIntOption("number", "馬番（購入・変更）", false, 1, 8), racingIntOption("stake", "金額 F$（10単位）", false, 10, 1000)),
+				racingSlash("tickets", "自分の馬券", racingTextOption("race-id", "競走ID", false)),
 				racingSlash("notifications", "馬券結果の本人DM設定", racingTextOption("action", "確認・有効・無効", true, "status", "on", "off")),
 				racingSlash("horse", "競走馬プロフィール", id()),
 				racingSlash("trainer", "調教師プロフィール", id()),
@@ -219,12 +219,15 @@ func RacingDiscordCommands() []*discordgo.ApplicationCommand {
 
 type racingActor struct{ Guild, Channel, User string }
 type racingPrompt struct {
-	actor                  racingActor
-	expires                time.Time
-	action, race, alias    string
-	horse, odds            int
-	amount, ticket, cursor int64
-	interaction            string
+	actor                          racingActor
+	expires                        time.Time
+	action, race, alias            string
+	horse, odds                    int
+	amount, ticket, cursor         int64
+	interaction                    string
+	kind, oddsVersion, ruleVersion string
+	selection                      []int
+	tickets                        []int64
 }
 type racingPromptRepository interface {
 	add(racingPrompt, time.Time) (string, error)
@@ -279,6 +282,7 @@ func (s *racingPromptStore) claim(id string, actor racingActor, req string, now 
 
 func (s *RacingDiscord) prompt(now time.Time, p racingPrompt, label string) ([]discordgo.MessageComponent, error) {
 	p.expires = now.Add(2 * time.Minute)
+	p.interaction = ""
 	id, err := s.tokens.add(p, now)
 	if err != nil {
 		return nil, err
@@ -482,7 +486,7 @@ func racingError(err error, call racingInvocation) string {
 	case errors.Is(err, usecase.ErrFinanceConflict):
 		return "既存の券や表示内容が変わったか、指定の公開名が使用中です。操作を開き直してください。"
 	case errors.Is(err, usecase.ErrInvalidBet):
-		return "馬番・金額・操作を確認してください。金額は10〜300 F$の10単位です。"
+		return "馬番・金額・操作を確認してください。金額は競走の購入上限以内で、10単位です。"
 	case errors.Is(err, usecase.ErrFinanceState):
 		return "指定の操作、競走ID、または開催状態を確認してください。"
 	case errors.Is(err, usecase.ErrFinanceMissing):
@@ -509,6 +513,12 @@ func (s *RacingDiscord) handlePrompt(ctx context.Context, custom string, actor r
 	}
 	if strings.HasPrefix(p.action, "page:") {
 		return s.handlePagePrompt(ctx, p)
+	}
+	if strings.HasPrefix(p.action, "standard:confirm-") {
+		return s.standardConfirm(ctx, p, req)
+	}
+	if strings.HasPrefix(p.action, "standard:") || p.action == "flow-submit:standard" {
+		return s.standardFlow(ctx, p, value)
 	}
 	if strings.HasPrefix(p.action, "flow-") {
 		return s.handleBetFlow(ctx, p, value)
@@ -557,5 +567,5 @@ func (s *RacingDiscord) handlePrompt(ctx context.Context, custom string, actor r
 		return "単勝券を取消し、拘束額を返還しました。", nil, nil
 	}
 	t := receipt.Ticket
-	return fmt.Sprintf("単勝券を確定しました。競走 %s、馬ID %d、%d F$、%s倍。", t.RaceID, t.HorseID, t.Stake, racingOdds(t.OddsTenths)), nil, nil
+	return fmt.Sprintf("単勝券を確定しました。競走 %s、馬ID %d、%d F$、%s。", t.RaceID, t.HorseID, t.Stake, racingOddsLabel(t.OddsTenths, t.RuleVersion == "2")), nil, nil
 }

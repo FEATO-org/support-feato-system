@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/FEATO-org/support-feato-system/domain/fgb"
 	"github.com/FEATO-org/support-feato-system/usecase"
 	"github.com/bwmarrin/discordgo"
 )
@@ -21,7 +22,7 @@ type racingModalClient interface {
 func (s RacingDiscordSession) OpenRacingStakeModal(ctx context.Context, i *discordgo.Interaction, id string) error {
 	return s.Session.InteractionRespond(i, &discordgo.InteractionResponse{Type: discordgo.InteractionResponseModal, Data: &discordgo.InteractionResponseData{
 		CustomID: id, Title: "金額を入力", Components: []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{
-			discordgo.TextInput{CustomID: "stake", Label: "10〜300 F$（10単位）", Style: discordgo.TextInputShort, Required: true, MinLength: 2, MaxLength: 3},
+			discordgo.TextInput{CustomID: "stake", Label: "金額（10 F$単位）", Style: discordgo.TextInputShort, Required: true, MinLength: 2, MaxLength: 4},
 		}}},
 	}}, discordgo.WithContext(ctx))
 }
@@ -117,20 +118,33 @@ func (s *RacingDiscord) handleBetFlow(ctx context.Context, p racingPrompt, value
 			return "", nil, err
 		}
 		return fmt.Sprintf("競走 `%s` の%d番。金額を選んでください。", p.race, number), []discordgo.MessageComponent{
-			discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.SelectMenu{CustomID: id, Placeholder: "金額を選択", MaxValues: 1, Options: []discordgo.SelectMenuOption{{Label: "10 F$", Value: "10"}, {Label: "50 F$", Value: "50"}, {Label: "100 F$", Value: "100"}, {Label: "300 F$", Value: "300"}}}}},
+			discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.SelectMenu{CustomID: id, Placeholder: "金額を選択", MaxValues: 1, Options: racingStakeOptions(card.PurchaseLimit())}}},
 			discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.Button{Label: "金額を入力", Style: discordgo.SecondaryButton, CustomID: racingModalOpenPrefix + modal}}},
 		}, nil
 	}
 	for _, prefix := range []string{"flow-stake:", "flow-submit:"} {
 		if strings.HasPrefix(p.action, prefix) {
 			stake, err := strconv.ParseInt(value, 10, 64)
-			if err != nil || stake < 10 || stake > 300 || stake%10 != 0 {
+			if err != nil || !fgb.ValidStakeForLimit(stake, card.PurchaseLimit()) {
 				return "", nil, usecase.ErrInvalidBet
 			}
 			return s.flowPreview(ctx, p, strings.TrimPrefix(p.action, prefix), stake)
 		}
 	}
 	return "", nil, errRacingPrompt
+}
+
+func racingStakeOptions(limit int64) []discordgo.SelectMenuOption {
+	amounts := []int64{10, 50, 100, fgb.LegacyStakeLimit}
+	if limit == fgb.StandardStakeLimit {
+		amounts = append(amounts, 500, limit)
+	}
+	options := make([]discordgo.SelectMenuOption, 0, len(amounts))
+	for _, amount := range amounts {
+		number := strconv.FormatInt(amount, 10)
+		options = append(options, discordgo.SelectMenuOption{Label: number + " F$", Value: number})
+	}
+	return options
 }
 
 func limitRacingOption(s string) string {
@@ -156,7 +170,7 @@ func (s *RacingDiscord) flowPreview(ctx context.Context, p racingPrompt, action 
 	if preview.Card.ID != p.race {
 		return "", nil, errRacingRaceChanged
 	}
-	message := fmt.Sprintf("**単勝券の確認**\n`%s`｜%d番 %s｜%d F$｜%s倍\n的中時の払戻見込 %d F$（元本込み）｜締切 %s", preview.Card.ID, preview.Entry.Number, preview.Entry.Name, preview.Stake, racingOdds(preview.Entry.OddsTenths), preview.Payout, racingTime(preview.Card.Cutoff))
+	message := fmt.Sprintf("**単勝券の確認**\n`%s`｜%d番 %s｜%d F$｜%s\n的中時の払戻見込 %d F$（元本込み）｜締切 %s", preview.Card.ID, preview.Entry.Number, preview.Entry.Name, preview.Stake, racingOddsLabel(preview.Entry.OddsTenths, preview.Card.PurchaseLimit() == fgb.StandardStakeLimit), preview.Payout, racingTime(preview.Card.Cutoff))
 	if action == "cancel" {
 		message += fmt.Sprintf("\n取消で拘束済みの%d F$が返還されます。", preview.Stake)
 	}

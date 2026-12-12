@@ -8,19 +8,18 @@ import (
 	"github.com/go-sql-driver/mysql"
 )
 
-var (
-	DB_USER     = os.Getenv("DBUSER")
-	DB_PASSWORD = os.Getenv("DBPASSWORD")
-	DB_HOST     = os.Getenv("DBHOST")
-)
-
 // NewDB opens the SFS database using the common bot settings.
-func NewDB() (*sql.DB, error) { return openSFSDB(DB_USER, DB_PASSWORD, DB_HOST) }
+func NewDB() (*sql.DB, error) { return NewDBWithEnv(os.Getenv) }
 
 // NewDBWithEnv uses the same SFS connection for tools with injected settings.
 func NewDBWithEnv(getenv func(string) string) (*sql.DB, error) {
-	return openSFSDB(getenv("DBUSER"), getenv("DBPASSWORD"), getenv("DBHOST"))
+	password, err := resolveDBPassword(getenv)
+	if err != nil {
+		return nil, err
+	}
+	return openSFSDB(getenv("DBUSER"), password, getenv("DBHOST"))
 }
+
 func openSFSDB(user, password, host string) (*sql.DB, error) {
 	cfg := mysql.NewConfig()
 	cfg.User = user

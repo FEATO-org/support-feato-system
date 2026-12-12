@@ -190,6 +190,9 @@ func run() error {
 	if err != nil { return err }
 	if mode == "plan" { return nil }
 	if mode == "apply" {
+		if err := requireStagedRacingMigration(ctx, conn); err != nil {
+			return err
+		}
 		if planHash(t,plan) != os.Getenv("MIGRATION_APPROVED_PLAN") { return errors.New("approved plan no longer matches") }
 		if statements != "" {
 			if _, err := conn.ExecContext(ctx, statements); err != nil {
@@ -204,6 +207,44 @@ func run() error {
 	}
 	if statements != "" { return errors.New("schema differences remain") }
 	fmt.Println("schema_diff=empty")
+	return nil
+}
+
+// requireStagedRacingMigration prevents the declarative migration runner from
+// adding NOT NULL ticket columns to populated legacy rows before backfill.
+// Existing installations must finish the staged scripts first. A genuinely new
+// schema can still be created by the normal declarative migration.
+func requireStagedRacingMigration(ctx context.Context, conn *sql.Conn) error {
+	var ticketTables int
+	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.tables
+		WHERE table_schema=DATABASE() AND table_name='racing_tickets'`).Scan(&ticketTables); err != nil {
+		return sqlError("racing migration preflight", err)
+	}
+	if ticketTables == 0 {
+		return nil
+	}
+	var cols, sales, approvals, indexes, legacyIndexes, checks int
+	err := conn.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='racing_tickets'
+		 AND column_name IN ('ticket_kind','selection','selection_key','odds_version','rule_version') AND is_nullable='NO'),
+		(SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='racing_standard_sales'
+		 AND column_name IN ('profile_id','profile_digest') AND is_nullable='NO'),
+		(SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='racing_standard_profile_approvals'),
+		(SELECT COUNT(*) FROM (SELECT index_name FROM information_schema.statistics WHERE table_schema=DATABASE()
+		 AND table_name='racing_tickets' AND non_unique=0 GROUP BY index_name
+		 HAVING GROUP_CONCAT(column_name ORDER BY seq_in_index SEPARATOR ',')='race_id,discord_id,ticket_kind,selection_key,active') ready_index),
+		(SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE()
+		 AND table_name='racing_tickets' AND index_name='uq_racing_ticket_active'),
+		(SELECT COUNT(*) FROM information_schema.check_constraints WHERE constraint_schema=DATABASE() AND table_name='racing_tickets'
+		 AND ((constraint_name='stake' AND LOWER(REPLACE(REPLACE(check_clause,CHAR(96),''),' ',''))='stakebetween10and1000andstakemod10=0')
+		 OR (constraint_name='odds_tenths' AND LOWER(REPLACE(REPLACE(check_clause,CHAR(96),''),' ',''))='odds_tenthsbetween10and10000')))`).
+		Scan(&cols, &sales, &approvals, &indexes, &legacyIndexes, &checks)
+	if err != nil {
+		return sqlError("racing migration preflight", err)
+	}
+	if cols != 5 || sales != 2 || approvals != 1 || indexes != 1 || legacyIndexes != 0 || checks != 2 {
+		return errors.New("racing ticket migration incomplete; stop writers and follow the staged racing migration procedure")
+	}
 	return nil
 }
 

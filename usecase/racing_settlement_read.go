@@ -71,29 +71,18 @@ func (s *RacingRead) SettlementForRace(ctx context.Context, id string) (out Raci
 
 func racingAggregateSettlement(r FinanceRace, rows []RacingSettlementTicket) (RacingSettlement, error) {
 	out := RacingSettlement{Race: r.public()}
-	if r.Input == nil || r.Odds == nil {
-		return out, ErrFinanceInvariant
+	if err := ValidateFinanceOdds(r); err != nil {
+		return RacingSettlement{}, err
 	}
-	winner := 0
+	var finish []int
 	if r.State == Settled {
-		if r.Result == nil || r.Result.RaceID != r.ID {
-			return out, ErrFinanceInvariant
+		var err error
+		finish, err = FinanceFinishOrder(r)
+		if err != nil {
+			return RacingSettlement{}, err
 		}
-		for _, finish := range r.Result.Finish {
-			if finish.Rank == 1 {
-				if winner != 0 {
-					return out, ErrFinanceInvariant
-				}
-				winner = finish.HorseID
-			}
-		}
-		if winner == 0 {
-			return out, ErrFinanceInvariant
-		}
-	}
-	horses := make(map[int]bool, len(r.Input.Entries))
-	for _, entry := range r.Input.Entries {
-		horses[entry.Horse.ID] = true
+	} else if r.Result != nil || r.ResultID != "cancel:"+r.ID {
+		return RacingSettlement{}, ErrFinanceInvariant
 	}
 	owners := make(map[string]*RacingSettlementOwner)
 	for _, row := range rows {
@@ -110,19 +99,23 @@ func racingAggregateSettlement(r FinanceRace, rows []RacingSettlementTicket) (Ra
 		if t.Status == TicketOpen {
 			return RacingSettlement{}, ErrFinanceInvariant
 		}
-		payout, err := fgb.Payout(t.Stake, t.OddsTenths)
-		if err != nil || !horses[t.HorseID] || t.ResultID != r.ResultID {
+		rule, err := ValidateFinanceTicket(t, r)
+		if err != nil {
+			return RacingSettlement{}, err
+		}
+		payout, err := fgb.PayoutForStandardContract(t.Stake, t.OddsTenths, rule.MinTenths, rule.MaxTenths, FinancePurchaseLimit(r))
+		if err != nil || t.ResultID != r.ResultID {
 			return RacingSettlement{}, ErrFinanceInvariant
 		}
 		kind := ""
 		switch t.Status {
 		case TicketWon:
-			if r.State != Settled || t.HorseID != winner || t.Payout != payout {
+			if r.State != Settled || !rule.Hit(t.Selection, finish) || t.Payout != payout {
 				return RacingSettlement{}, ErrFinanceInvariant
 			}
 			kind = "payout"
 		case TicketLost:
-			if r.State != Settled || t.HorseID == winner || t.Payout != 0 {
+			if r.State != Settled || rule.Hit(t.Selection, finish) || t.Payout != 0 {
 				return RacingSettlement{}, ErrFinanceInvariant
 			}
 			kind = "loss"

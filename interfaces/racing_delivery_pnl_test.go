@@ -12,7 +12,7 @@ func TestRacingPNLPagesKeepAllBuyersAndRaceID(t *testing.T) {
 	for i := range lines {
 		lines[i] = fmt.Sprintf("参加者%03d 🐎　%+d F$", i, i-80)
 	}
-	pages := racingPNLPages("2026-12-07/01", len(lines), lines)
+	pages := racingPNLPages("2026-12-07/01", len(lines), len(lines), lines)
 	if len(pages) < 2 {
 		t.Fatal("expected multiple pages")
 	}

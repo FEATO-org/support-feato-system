@@ -141,11 +141,15 @@ func (s *RacingRead) TrialReport(ctx context.Context, p RacingPeriod, lastWeek b
 				}
 				return cmp.Compare(a.HorseID, b.HorseID)
 			})
+			winOddsVersion := r.Odds.Version
+			if r.Odds.Standard != nil {
+				winOddsVersion = racing.OddsVersion
+			}
 			out.Completed++
 			out.Starts += len(odds)
 			race := r.Input.Race
 			for _, g := range []string{fmt.Sprintf("headcount/%d", len(odds)), fmt.Sprintf("div/%d", race.Division),
-				fmt.Sprintf("distance_m/%d", race.Distance), "odds_version/" + r.Odds.Version} {
+				fmt.Sprintf("distance_m/%d", race.Distance), "odds_version/" + winOddsVersion} {
 				out.RaceGroups[g]++
 			}
 			if odds[0].HorseID == r.Result.Finish[0].HorseID {
@@ -164,7 +168,7 @@ func (s *RacingRead) TrialReport(ctx context.Context, p RacingPeriod, lastWeek b
 				}
 				class.entries[e.HorseID] = []string{"popularity/" + strconv.Itoa(i+1), "odds_band/" + trialOddsBand(e.Tenths),
 					"horse_div/" + strconv.Itoa(div[e.HorseID]), fmt.Sprintf("challenge/%t", race.Division == 1 && div[e.HorseID] == 2),
-					"odds_version/" + r.Odds.Version}
+					"odds_version/" + winOddsVersion}
 			}
 			classes[r.ID] = class
 			return nil
@@ -177,11 +181,20 @@ func (s *RacingRead) TrialReport(ctx context.Context, p RacingPeriod, lastWeek b
 		out.FavoriteWinRate = probabilityRatio(float64(out.FavoriteWins), out.Completed)
 		stakes := map[string]int64{}
 		if err := tx.WalkSettledTickets(p, "", func(t FinanceTicket) error {
-			keys := classes[t.RaceID].entries[t.HorseID]
+			class, ok := classes[t.RaceID]
+			if !ok {
+				return ErrFinanceInvariant
+			}
+			keys := class.entries[t.HorseID]
+			if t.Kind != "" && t.Kind != racing.TicketWin {
+				keys = []string{"ticket_kind/" + string(t.Kind), "odds_version/" + t.OddsVersion, "odds_band/" + trialOddsBand(t.OddsTenths)}
+			}
 			if len(keys) == 0 {
 				return ErrFinanceInvariant
 			}
-			out.Trading["all"].add(t)
+			if err := out.Trading["all"].add(t); err != nil {
+				return err
+			}
 			stakes[t.User] += t.Stake
 			for _, key := range keys {
 				m := out.Trading[key]
@@ -189,7 +202,9 @@ func (s *RacingRead) TrialReport(ctx context.Context, p RacingPeriod, lastWeek b
 					m = new(RacingTotals)
 					out.Trading[key] = m
 				}
-				m.add(t)
+				if err := m.add(t); err != nil {
+					return err
+				}
 			}
 			return nil
 		}); err != nil {
