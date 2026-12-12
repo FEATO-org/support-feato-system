@@ -24,7 +24,7 @@ docker run -d --name "$db" --network "$network" --network-alias db \
   -e MARIADB_PASSWORD=isolated-app-password \
   "$db_image" --character-set-server=utf8mb4 --collation-server=utf8mb4_uca1400_ai_ci >/dev/null
 root_sql() {
-  docker exec -i "$db" sh -c 'export MYSQL_PWD="$MARIADB_ROOT_PASSWORD"; exec mariadb -u root "$@"' sh "$@"
+  docker exec -i "$db" sh -c 'export MYSQL_PWD="$MARIADB_ROOT_PASSWORD"; exec mariadb --protocol=TCP -h 127.0.0.1 -u root "$@"' sh "$@"
 }
 for attempt in $(seq 1 90); do
   if root_sql -N -e 'SELECT 1' >/dev/null 2>&1 &&
@@ -34,6 +34,8 @@ for attempt in $(seq 1 90); do
   sleep 2
 done
 root_sql -N -e 'SELECT VERSION(), @@collation_server'
+root_sql -N -e 'SELECT VERSION()' | grep -Eq '^13\.0\.2-MariaDB'
+root_sql -N -e 'SELECT @@collation_server' | grep -Fxq 'utf8mb4_uca1400_ai_ci'
 migrate() {
   local mode="$1"; shift
   docker run --rm --network "$network" \
@@ -84,6 +86,10 @@ grep -q '^stage=standard_tickets_contract_v3.sql ' <<< "$plan"
 if migrate apply -e "MIGRATION_APPROVED_PLAN=$(printf '%064d' 0)" \
     -e MIGRATION_BACKUP_ID=isolated-fixture -e MIGRATION_WRITERS_STOPPED=yes; then
   echo 'Incorrect approval accepted' >&2; exit 1
+fi
+if migrate apply -e "MIGRATION_APPROVED_PLAN=$(sed -n 's/^plan_sha256=//p' <<< "$plan")" \
+    -e MIGRATION_BACKUP_ID=isolated-fixture; then
+  echo 'Missing writer-stop confirmation accepted' >&2; exit 1
 fi
 snapshot > "$tmp/after-rejection"
 cmp "$tmp/before" "$tmp/after-rejection"
