@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"math"
 	"sort"
+	"strings"
 )
 
 const (
@@ -40,7 +41,7 @@ type StandardCertificate struct {
 	Outcomes    []CertifiedOutcome
 }
 
-type standardProfileSpec struct {
+type StandardProfileSpec struct {
 	ID                     StandardProfile
 	Temperatures           [3]float64
 	Ceilings               [3]int
@@ -52,35 +53,75 @@ type standardProfileSpec struct {
 	WinCoefficient         float64
 	PurchaseLimit          int64
 	PlaceMinimumField      int
+	RoundingVersion        string `json:",omitempty"`
 }
 
 // NewStandardProfile returns a fixed, versioned comparison candidate.
 func NewStandardProfile(model, caps string) (StandardProfile, error) {
-	if model != "R1" && model != "R2" && model != "R3" ||
-		caps != "A" && caps != "B" && caps != "C" && caps != "D" {
-		return "", ErrStandardTicket
+	id := StandardProfile(strings.ToLower(model + "-" + caps + "-v1"))
+	if _, err := StandardProfileSpecification(id); err != nil {
+		return "", err
 	}
-	return StandardProfile(string(model[0]+32) + string(model[1]) + "-" + string(caps[0]+32) + "-v1"), nil
+	return id, nil
 }
 
-func standardProfile(profile StandardProfile) (standardProfileSpec, error) {
-	var spec standardProfileSpec
+type r4Design struct {
+	temperatures [3]float64
+	coefficients [3]float64
+	fromForecast bool
+}
+
+var r4Designs = map[string]r4Design{
+	"r4t1": {[3]float64{5, 10, 10}, [3]float64{.90, .875, .85}, false},
+	"r4t2": {[3]float64{5, 7.5, 10}, [3]float64{.90, .875, .85}, false},
+	"r4t3": {[3]float64{7.5, 10, 12.5}, [3]float64{.90, .875, .85}, false},
+	"r4t4": {[3]float64{7.5, 5, 7.5}, [3]float64{.90, .875, .85}, false},
+	"r4t5": {[3]float64{10, 5, 7.5}, [3]float64{.90, .875, .85}, false},
+	"r4t6": {[3]float64{10, 15, 20}, [3]float64{.90, .875, .85}, false},
+	"r4m":  {[3]float64{7.5, 7.5, 7.5}, [3]float64{.925, .925, .90}, false},
+	"r4h":  {[3]float64{7.5, 7.5, 7.5}, [3]float64{.925, .95, .95}, false},
+	"r4hq": {[3]float64{7.5, 7.5, 7.5}, [3]float64{.925, .95, .95}, true},
+	"r4y":  {[3]float64{5, 7.5, 10}, [3]float64{.925, .925, .90}, false},
+	"r4yq": {[3]float64{5, 7.5, 10}, [3]float64{.925, .925, .90}, true},
+	"r4z":  {[3]float64{7.5, 5, 7.5}, [3]float64{.925, .925, .90}, false},
+	"r4zq": {[3]float64{7.5, 5, 7.5}, [3]float64{.925, .925, .90}, true},
+	"r4lq": {[3]float64{7.5, 7.5, 7.5}, [3]float64{.925, .925, .90}, true},
+	"r4x1": {[3]float64{8.5, 6.5, 7.5}, [3]float64{.925, .925, .90}, true},
+	"r4x2": {[3]float64{8.5, 7, 7.5}, [3]float64{.925, .925, .90}, true},
+	"r4x3": {[3]float64{9.5, 6.5, 7.5}, [3]float64{.90, .90, .875}, true},
+	"r4x4": {[3]float64{8, 6.75, 7.5}, [3]float64{.925, .925, .90}, true},
+}
+
+func StandardProfileSpecification(profile StandardProfile) (StandardProfileSpec, error) {
+	var spec StandardProfileSpec
+	model, suffix, ok := strings.Cut(string(profile), "-")
+	if !ok || len(suffix) != 4 || suffix[1:] != "-v1" {
+		return spec, ErrStandardTicket
+	}
 	spec.ID = profile
 	spec.Coefficients = [3]float64{0.90, 0.875, 0.85}
 	spec.SafetyVersion, spec.CertificateDenominator = "q1-proportional-cap", certificateDenominator
 	spec.RuleVersion, spec.WinModelVersion = CertifiedRuleVersion, CertifiedWinModelVersion
 	spec.WinCoefficient, spec.PurchaseLimit, spec.PlaceMinimumField = 0.90, 1000, 5
-	switch profile {
-	case "r1-a-v1", "r1-b-v1", "r1-c-v1", "r1-d-v1":
+	switch model {
+	case "r1":
 		spec.Temperatures = [3]float64{15, 15, 15}
-	case "r2-a-v1", "r2-b-v1", "r2-c-v1", "r2-d-v1":
+	case "r2":
 		spec.Temperatures = [3]float64{15, 7.5, 7.5}
-	case "r3-a-v1", "r3-b-v1", "r3-c-v1", "r3-d-v1":
+	case "r3":
 		spec.Temperatures = [3]float64{7.5, 7.5, 7.5}
 	default:
-		return spec, ErrStandardTicket
+		design, ok := r4Designs[model]
+		if !ok || suffix[0] != 'b' && suffix[0] != 'c' {
+			return spec, ErrStandardTicket
+		}
+		spec.Temperatures, spec.Coefficients = design.temperatures, design.coefficients
+		spec.RoundingVersion = "tenths-floor-v1"
+		if design.fromForecast {
+			spec.SafetyVersion = "q2-forecast-proportional-cap"
+		}
 	}
-	switch profile[3] {
+	switch suffix[0] {
 	case 'a':
 		spec.Ceilings = [3]int{500, 1500, 2500}
 	case 'b':
@@ -89,12 +130,29 @@ func standardProfile(profile StandardProfile) (standardProfileSpec, error) {
 		spec.Ceilings = [3]int{1000, 2500, 5000}
 	case 'd':
 		spec.Ceilings = [3]int{1000, 5000, 10000}
+	default:
+		return spec, ErrStandardTicket
 	}
 	return spec, nil
 }
 
+func (s StandardProfileSpec) PriceCoefficient(kind StandardKind) float64 {
+	switch kind {
+	case TicketWin:
+		return s.WinCoefficient
+	case TicketPlace:
+		return s.Coefficients[0]
+	case TicketQuinella:
+		return s.Coefficients[1]
+	case TicketExacta:
+		return s.Coefficients[2]
+	default:
+		return 0
+	}
+}
+
 func StandardProfileDigest(profile StandardProfile) string {
-	spec, err := standardProfile(profile)
+	spec, err := StandardProfileSpecification(profile)
 	if err != nil {
 		return ""
 	}
@@ -120,7 +178,7 @@ func FreezeCertifiedOdds(snapshot *OddsSnapshot, sales StandardSales, profile St
 	if snapshot == nil || snapshot.Version != OddsVersion || snapshot.Standard != nil {
 		return ErrStandardTicket
 	}
-	spec, err := standardProfile(profile)
+	spec, err := StandardProfileSpecification(profile)
 	if err != nil {
 		return err
 	}
@@ -129,7 +187,10 @@ func FreezeCertifiedOdds(snapshot *OddsSnapshot, sales StandardSales, profile St
 		return err
 	}
 	forecast, forecastErr := NewDepthRankDistribution(snapshot.Entries, spec.Temperatures)
-	safety, err := NewDepthRankDistribution(snapshot.Entries, [3]float64{15, 7.5, 7.5})
+	safety, err := forecast, forecastErr
+	if spec.SafetyVersion != "q2-forecast-proportional-cap" {
+		safety, err = NewDepthRankDistribution(snapshot.Entries, [3]float64{15, 7.5, 7.5})
+	}
 	if err != nil {
 		// A common numeric failure may still permit a provable win-only
 		// contract. Use independent equal conditional weights, then enforce
@@ -411,7 +472,7 @@ func (s OddsSnapshot) validateCertifiedOdds(horseIDs []int) error {
 		snap.Temperature != 0 || snap.Coefficient != 0 {
 		return ErrStandardTicket
 	}
-	spec, err := standardProfile(snap.Profile)
+	spec, err := StandardProfileSpecification(snap.Profile)
 	if err != nil || snap.ProfileDigest != StandardProfileDigest(snap.Profile) {
 		return ErrStandardTicket
 	}

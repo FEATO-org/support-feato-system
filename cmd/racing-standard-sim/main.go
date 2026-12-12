@@ -21,12 +21,13 @@ func main() {
 }
 
 func run() error {
-	mode := flag.String("mode", "generate", "generate, analyze, structure or economy")
+	mode := flag.String("mode", "generate", "generate, analyze, structure, candidate, economy or candidate-economy")
 	path := flag.String("dataset", "", "dataset path")
 	seed := flag.Int64("seed", 25001, "master seed")
 	weeks := flag.Int("weeks", 52, "weeks")
 	budget := flag.Int64("budget", 100, "per-race budget for economy replay")
 	model := flag.String("model", "R2", "certified candidate R1, R2 or R3")
+	strategy := flag.String("strategy", "uniform", "uniform, favorite, middle, longshot, all, or balance")
 	caps := flag.String("caps", "C", "candidate caps A, B, C or D")
 	source := flag.String("source", "", "source commit SHA and dirty state")
 	temperature := flag.Float64("temperature", 15, "candidate model temperature")
@@ -91,7 +92,7 @@ func run() error {
 			return err
 		}
 		defer file.Close()
-		report, err := usecase.AnalyzeCertifiedEconomy(file, *model, *caps, *budget)
+		report, err := usecase.AnalyzeCertifiedEconomyStrategy(file, *model, *caps, *budget, *strategy)
 		if err != nil {
 			return err
 		}

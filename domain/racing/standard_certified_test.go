@@ -13,7 +13,7 @@ func TestCertifiedOddsEveryMarketAndFieldSize(t *testing.T) {
 			odds := standardOddsFixture(n)
 			original := append([]OddsEntry(nil), odds.Entries...)
 			sales := StandardSales{MultiWin: mask&1 != 0, Place: mask&2 != 0, Quinella: mask&4 != 0, Exacta: mask&8 != 0}
-			for _, model := range []string{"R1", "R2", "R3"} {
+			for _, model := range []string{"R1", "R2", "R3", "R4X1"} {
 				profile, err := NewStandardProfile(model, "C")
 				if err != nil {
 					t.Fatal(err)
@@ -245,6 +245,31 @@ func BenchmarkCertifiedFreeze(b *testing.B) {
 		odds := base
 		if err := FreezeCertifiedOdds(&odds, sales, StandardProfileR2C); err != nil {
 			b.Fatal(err)
+		}
+	}
+}
+
+func TestR4DoesNotChangeFeasibleLegacyWinOrPreviousDigest(t *testing.T) {
+	if got := StandardProfileDigest(StandardProfileR2C); got != "8d0df6f2bf62f78222a1a4df14d7a41da4b0bd5e62337630bd5553afec0dacbc" {
+		t.Fatalf("R2/C contract identity changed: %s", got)
+	}
+	base := standardOddsFixture(8)
+	for i := range base.Entries {
+		base.Entries[i].Tenths = 20
+	}
+	for _, id := range []StandardProfile{"r4x1-b-v1", "r4x1-c-v1", "r4t1-c-v1"} {
+		out := base
+		sales := StandardSales{MultiWin: true, Place: true, Quinella: true, Exacta: true}
+		if err := FreezeCertifiedOdds(&out, sales, id); err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range out.Entries {
+			if entry.Tenths != 20 {
+				t.Fatalf("%s modified feasible legacy win: %+v", id, entry)
+			}
+		}
+		if (StandardRelease{Profile: id, Digest: StandardProfileDigest(id), State: StandardCandidate, Default: true}).CanLaunch() {
+			t.Fatalf("candidate is launchable: %s", id)
 		}
 	}
 }

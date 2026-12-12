@@ -41,15 +41,12 @@ func AnalyzeCertifiedCandidates(in io.Reader, model, caps string) (CandidateRepo
 	if err != nil {
 		return report, err
 	}
+	spec, err := racing.StandardProfileSpecification(profile)
+	if err != nil {
+		return report, err
+	}
 	header, count, err := ReadStandardDataset(in, func(race StandardDatasetRace) error {
-		temps := [3]float64{15, 15, 15}
-		switch model {
-		case "R2":
-			temps = [3]float64{15, 7.5, 7.5}
-		case "R3":
-			temps = [3]float64{7.5, 7.5, 7.5}
-		}
-		distribution, err := racing.NewDepthRankDistribution(race.Entries, temps)
+		distribution, err := racing.NewDepthRankDistribution(race.Entries, spec.Temperatures)
 		if err != nil {
 			return err
 		}
@@ -105,7 +102,7 @@ func AnalyzeCertifiedCandidates(in io.Reader, model, caps string) (CandidateRepo
 				}
 				return prices[i].Tenths < prices[j].Tenths
 			})
-			coefficient := map[racing.StandardKind]float64{racing.TicketWin: .9, racing.TicketPlace: .9, racing.TicketQuinella: .875, racing.TicketExacta: .85}[kind]
+			coefficient := spec.PriceCoefficient(kind)
 			for rank, price := range prices {
 				p, err := distribution.Probability(kind, price.Selection, rule.Places)
 				if err != nil {
@@ -129,10 +126,14 @@ func AnalyzeCertifiedCandidates(in io.Reader, model, caps string) (CandidateRepo
 				}
 				keys := []string{fmt.Sprintf("%s/all", kind), fmt.Sprintf("%s/field/%d", kind, len(ids)),
 					fmt.Sprintf("%s/division/%d", kind, race.Division), fmt.Sprintf("%s/probability/%d", kind, min(int(p*10), 9)), fmt.Sprintf("%s/rank/%s", kind, band)}
-				raw := 10 * coefficient / p
-				nominal := max(11, min(rule.MaxTenths, int(math.Floor(raw))))
+				nominal := oldWin[price.Selection[0]]
+				if kind != racing.TicketWin {
+					nominal, err = racing.PriceTenths(p, coefficient, 11, rule.MaxTenths)
+					if err != nil {
+						return err
+					}
+				}
 				if kind == racing.TicketWin {
-					nominal = oldWin[price.Selection[0]]
 					reduction := nominal - price.Tenths
 					if reduction != 0 {
 						report.WinChanged++

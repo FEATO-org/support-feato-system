@@ -48,22 +48,31 @@ func AnalyzeLegacyStandardEconomy(in io.Reader, temperature float64, budget int6
 	if !fgb.ValidStake(budget) {
 		return StandardEconomicReport{}, fmt.Errorf("invalid legacy economic budget")
 	}
-	return analyzeStandardEconomy(in, temperature, "", "", budget)
+	return analyzeStandardEconomy(in, temperature, "", "", budget, "uniform")
 }
 
 // AnalyzeCertifiedEconomy runs separate account state for each V0–V4 plan
 // using the same participation and selection randomness, and frozen prices.
 func AnalyzeCertifiedEconomy(in io.Reader, model, caps string, budget int64) (StandardEconomicReport, error) {
+	return AnalyzeCertifiedEconomyStrategy(in, model, caps, budget, "uniform")
+}
+
+func AnalyzeCertifiedEconomyStrategy(in io.Reader, model, caps string, budget int64, strategy string) (StandardEconomicReport, error) {
+	switch strategy {
+	case "uniform", "favorite", "middle", "longshot", "all", "balance":
+	default:
+		return StandardEconomicReport{}, fmt.Errorf("unknown economic strategy")
+	}
 	if budget != 0 && (budget < 10 || budget > 1000 || budget%10 != 0) {
 		return StandardEconomicReport{}, fmt.Errorf("invalid economic budget")
 	}
 	if _, err := racing.NewStandardProfile(model, caps); err != nil {
 		return StandardEconomicReport{}, err
 	}
-	return analyzeStandardEconomy(in, 0, model, caps, budget)
+	return analyzeStandardEconomy(in, 0, model, caps, budget, strategy)
 }
 
-func analyzeStandardEconomy(in io.Reader, temperature float64, model, caps string, requestedBudget int64) (StandardEconomicReport, error) {
+func analyzeStandardEconomy(in io.Reader, temperature float64, model, caps string, requestedBudget int64, strategy string) (StandardEconomicReport, error) {
 	var report StandardEconomicReport
 	plans := [][]racing.StandardKind{
 		{racing.TicketWin},
@@ -73,8 +82,15 @@ func analyzeStandardEconomy(in io.Reader, temperature float64, model, caps strin
 		{racing.TicketWin, racing.TicketExacta, racing.TicketWin, racing.TicketExacta, racing.TicketWin},
 		{racing.TicketWin, racing.TicketPlace, racing.TicketQuinella, racing.TicketExacta, racing.TicketWin},
 	}
+	names := []string{"V0", "V1", "V2", "V3a", "V3b", "V4"}
+	if strategy != "uniform" {
+		for _, kind := range []racing.StandardKind{racing.TicketPlace, racing.TicketQuinella, racing.TicketExacta} {
+			names = append(names, string(kind))
+			plans = append(plans, []racing.StandardKind{kind})
+		}
+	}
 	for i := range plans {
-		scenario := StandardEconomicScenario{Name: []string{"V0", "V1", "V2", "V3a", "V3b", "V4"}[i], Agents: make([]StandardEconomicAgent, 20), WinningPayouts: make(map[int64]int64)}
+		scenario := StandardEconomicScenario{Name: names[i], Agents: make([]StandardEconomicAgent, 20), WinningPayouts: make(map[int64]int64)}
 		for j := range scenario.Agents {
 			scenario.Agents[j].Balance.Available = fgb.InitialGrant().Available
 		}
@@ -183,7 +199,21 @@ func analyzeStandardEconomy(in io.Reader, temperature float64, model, caps strin
 			shuffled := make(map[racing.StandardKind][]standardStructureTicket)
 			for _, kind := range []racing.StandardKind{racing.TicketWin, racing.TicketPlace, racing.TicketQuinella, racing.TicketExacta} {
 				options := append([]standardStructureTicket(nil), markets[kind]...)
-				random.Shuffle(len(options), func(i, j int) { options[i], options[j] = options[j], options[i] })
+				switch strategy {
+				case "favorite", "middle", "longshot":
+					sort.SliceStable(options, func(i, j int) bool {
+						if strategy == "longshot" {
+							return options[i].price > options[j].price
+						}
+						return options[i].price < options[j].price
+					})
+					if strategy == "middle" && len(options) > 0 {
+						mid := len(options) / 2
+						options = append(append([]standardStructureTicket(nil), options[mid:]...), options[:mid]...)
+					}
+				default:
+					random.Shuffle(len(options), func(i, j int) { options[i], options[j] = options[j], options[i] })
+				}
 				shuffled[kind] = options
 			}
 			for scenarioIndex, plan := range plans {
@@ -197,10 +227,32 @@ func analyzeStandardEconomy(in io.Reader, temperature float64, model, caps strin
 				if agentBudget == 0 {
 					agentBudget = []int64{100, 300, 500, 1000}[agentIndex%4]
 				}
+				if strategy == "balance" {
+					agentBudget = 1000
+				}
 				budget := min(agentBudget, a.Balance.Available/10*10)
 				if budget < 10 {
 					a.Insufficient++
 					continue
+				}
+				if strategy == "all" {
+					counts := make(map[racing.StandardKind]bool)
+					var spread []racing.StandardKind
+					for _, kind := range plan {
+						if !counts[kind] {
+							for range shuffled[kind] {
+								spread = append(spread, kind)
+							}
+							counts[kind] = true
+						}
+					}
+					// Buy the entire set only when every selection can be
+					// covered with the required 10 F$ minimum.
+					if int64(len(spread))*10 > budget {
+						a.Insufficient++
+						continue
+					}
+					plan = spread
 				}
 				points := min(len(plan), int(budget/10))
 				selected := make([]standardStructureTicket, 0, points)
