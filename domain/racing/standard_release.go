@@ -41,10 +41,18 @@ func (r StandardRelease) CanSell(kind StandardKind) bool {
 	}
 }
 
-// No candidates have been formally adopted. A later release must pin the
-// approved digest and explicit markets here, along with reviewed #94–#97
-// evidence before pair markets may be enabled.
-var standardReleases = []StandardRelease{}
+// R4X1/B is adopted for trial operation (PR #118, standard-r4.md).
+// Pair markets remain unavailable until the #94–#97 release evidence is reviewed.
+// The pinned digest must not be regenerated automatically at startup.
+var standardReleases = []StandardRelease{
+	{
+		Profile: "r4x1-b-v1",
+		Digest:  "23cde9d5f1440299507269873999fae31b8f4d2038f12520f58cb9c2fd00df13",
+		State:   StandardApproved,
+		Default: true,
+		Place:   true,
+	},
+}
 
 func StandardReleaseManifest() []StandardRelease {
 	return append([]StandardRelease(nil), standardReleases...)

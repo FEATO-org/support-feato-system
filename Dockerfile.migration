@@ -18,6 +18,7 @@ LABEL org.opencontainers.image.source="https://github.com/FEATO-org/support-feat
       org.opencontainers.image.revision="$SOURCE_REVISION"
 COPY --from=build /out/migration /out/mysqldef /out/revision /opt/migration/
 COPY db/schema.sql /opt/migration/schema.sql
+COPY db/migrations/standard_tickets_*.sql /opt/migration/
 USER nonroot
 ENTRYPOINT ["/opt/migration/migration"]
 CMD ["preflight"]
