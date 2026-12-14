@@ -255,27 +255,12 @@ func (s *RacingDiscord) standardFlow(ctx context.Context, p racingPrompt, value 
 		p.alias = "change"
 		return s.standardStake(p, card.PurchaseLimit())
 	case "standard:buy":
-		if mode != usecase.RacingActive {
+		if mode != usecase.RacingActive || card.Standard == nil && len(view.Tickets) != 0 {
 			return "", nil, usecase.ErrFinanceState
 		}
 		p.alias = "buy"
-		if card.Standard != nil && len(card.Standard.Rules) == 0 {
-			return "", nil, usecase.ErrFinanceState
-		}
-		if card.Standard == nil || len(card.Standard.Rules) == 1 {
-			p.kind = "win"
-			return s.standardHorses(p, card)
-		}
-		options := make([]discordgo.SelectMenuOption, 0, len(card.Standard.Rules))
-		for _, rule := range card.Standard.Rules {
-			options = append(options, discordgo.SelectMenuOption{Label: standardName(string(rule.Kind)), Value: string(rule.Kind)})
-		}
-		p.action = "standard:kind"
-		id, e := s.flowToken(p)
-		if e != nil {
-			return "", nil, e
-		}
-		return "券種を選んでください。", []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.SelectMenu{CustomID: id, Placeholder: "券種", MaxValues: 1, Options: options}}}}, nil
+		p.kind, p.selection, p.amount = "", nil, 0
+		return s.standardEditor(view, p)
 	case "standard:kind":
 		if mode != usecase.RacingActive {
 			return "", nil, usecase.ErrFinanceState
@@ -338,13 +323,11 @@ func (s *RacingDiscord) standardHorses(p racingPrompt, card usecase.PublicRacing
 	if err != nil {
 		return "", nil, err
 	}
-	var options []discordgo.SelectMenuOption
-	for _, e := range card.Entries {
-		if slices.Contains(p.selection, e.HorseID) {
-			continue
-		}
-		options = append(options, discordgo.SelectMenuOption{Label: limitRacingOption(fmt.Sprintf("%d番 %s", e.Number, e.Name)), Value: strconv.Itoa(e.Number)})
+	first := 0
+	if standardPairKind(p.kind) && len(p.selection) == 1 {
+		first = p.selection[0]
 	}
+	options := standardEditorHorseOptions(card, p.kind, first, 0)
 	if len(options) == 0 || len(options) > 25 {
 		return "", nil, usecase.ErrFinanceState
 	}
@@ -382,33 +365,10 @@ func (s *RacingDiscord) standardPreview(view usecase.RacingTicketManagement, p r
 	if p.kind == "" {
 		p.kind = "win"
 	}
-	if p.kind == "quinella" {
-		slices.Sort(p.selection)
-	}
-	odds, old := 0, int64(0)
-	if card.Standard == nil {
-		if p.kind != "win" || len(p.selection) != 1 {
-			return "", nil, usecase.ErrInvalidBet
-		}
-		for _, e := range card.Entries {
-			if e.HorseID == p.selection[0] {
-				odds = e.OddsTenths
-			}
-		}
-		p.oddsVersion, p.ruleVersion = "1", "1"
-	} else {
-		for _, rule := range card.Standard.Rules {
-			if string(rule.Kind) == p.kind {
-				p.oddsVersion = rule.ModelVersion
-				p.ruleVersion = rule.Version
-			}
-		}
-		for _, price := range card.Standard.Prices {
-			if string(price.Kind) == p.kind && slices.Equal(price.Selection, p.selection) {
-				odds = price.Tenths
-			}
-		}
-	}
+	p.selection = standardCanonicalSelection(p.kind, p.selection)
+	odds, model, version := standardPublicQuote(card, p.kind, p.selection)
+	p.oddsVersion, p.ruleVersion = model, version
+	old := int64(0)
 	if odds == 0 || p.oddsVersion == "" || p.ruleVersion == "" {
 		return "", nil, usecase.ErrFinanceState
 	}
