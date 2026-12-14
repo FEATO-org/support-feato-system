@@ -381,6 +381,16 @@ func (s *RacingDiscord) Handle(ctx context.Context, client RacingInteractionClie
 	if id, action, ok := splitStandardEditorID(custom); ok {
 		return true, s.handleStandardEditorInteraction(ctx, client, i.Interaction, id, action, value, modalOpen, scopeOK)
 	}
+	// Only private prompt buttons may update their source message. Claim the
+	// token before acknowledging so expired or foreign clicks cannot overwrite it.
+	if !modalOpen && custom != "" && i.Type == discordgo.InteractionMessageComponent &&
+		i.Message != nil && i.Message.Flags&discordgo.MessageFlagsEphemeral != 0 {
+		if d, ok := i.Data.(discordgo.MessageComponentInteractionData); ok && d.ComponentType == discordgo.ButtonComponent {
+			if updater, ok := client.(racingUpdateClient); ok {
+				return true, s.handlePrivatePromptButton(ctx, client, updater, i.Interaction, custom, value, scopeOK)
+			}
+		}
+	}
 	if modalOpen && scopeOK {
 		actor := racingActor{i.GuildID, i.ChannelID, i.Member.User.ID}
 		if opener, ok := client.(racingModalClient); ok {
@@ -511,6 +521,12 @@ func (s *RacingDiscord) handlePrompt(ctx context.Context, custom string, actor r
 	if err != nil {
 		return "", nil, err
 	}
+	return s.handleClaimedPrompt(ctx, p, req, value)
+}
+
+func (s *RacingDiscord) handleClaimedPrompt(ctx context.Context, p racingPrompt, req, value string) (string, []discordgo.MessageComponent, error) {
+	actor := p.actor
+	var err error
 	if strings.HasPrefix(p.action, "course:") {
 		return s.handleCoursePrompt(ctx, p, value)
 	}
@@ -566,9 +582,6 @@ func (s *RacingDiscord) handlePrompt(ctx context.Context, custom string, actor r
 		}
 		return "", nil, err
 	}
-	if p.action == "cancel" {
-		return "単勝券を取消し、拘束額を返還しました。", nil, nil
-	}
-	t := receipt.Ticket
-	return fmt.Sprintf("単勝券を確定しました。競走 %s、馬ID %d、%d F$、%s。", t.RaceID, t.HorseID, t.Stake, racingOddsLabel(t.OddsTenths, t.RuleVersion == "2")), nil, nil
+	card, _ := s.reader.Card(ctx, p.race)
+	return racingTicketCompletion(p, receipt.Ticket, card), nil, nil
 }
