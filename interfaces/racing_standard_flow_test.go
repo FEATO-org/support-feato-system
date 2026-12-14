@@ -14,7 +14,7 @@ import (
 
 type standardFakeReader struct {
 	*racingFakeReader
-	view usecase.RacingTicketManagement
+	view    usecase.RacingTicketManagement
 	readErr error
 }
 
@@ -100,12 +100,12 @@ func TestStandardManagementPaginatesAndSuspendedAllowsOnlyCancellation(t *testin
 
 type standardFakeFinance struct {
 	racingFakeFinance
-	bet       usecase.FinanceBet
-	cancelled []int64
-	receipt usecase.FinanceBetReceipt
+	bet           usecase.FinanceBet
+	cancelled     []int64
+	receipt       usecase.FinanceBetReceipt
 	cancelReceipt usecase.FinanceCancelReceipt
-	err error
-	calls int
+	err           error
+	calls         int
 }
 
 func (f *standardFakeFinance) PurchaseStandard(_ context.Context, bet usecase.FinanceBet) (usecase.FinanceBetReceipt, error) {
