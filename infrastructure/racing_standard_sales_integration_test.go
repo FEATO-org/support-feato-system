@@ -39,7 +39,7 @@ func TestStandardProfileApprovalMariaDB(t *testing.T) {
 	store.fixtureUnmanaged = true
 	store.standardManifest = []racing.StandardRelease{{Profile: racing.StandardProfileR2C,
 		Digest: racing.StandardProfileDigest(racing.StandardProfileR2C), State: racing.StandardApproved,
-		Default: true, Place: true, Quinella: true, Exacta: true, PredictionEvidence: "isolated fixture"}}
+		Default: true, Place: true, Quinella: true, Exacta: true}}
 	actor := usecase.RacingAdminActor{GuildID: "100", UserID: "200", InteractionID: "301"}
 	profile := racing.StandardProfileR2C
 	digest := racing.StandardProfileDigest(profile)
@@ -78,10 +78,6 @@ func TestStandardProfileApprovalMariaDB(t *testing.T) {
 	}))
 	actor.InteractionID = "303"
 	place := StandardSaleChange{Market: racing.TicketQuinella, Enabled: true, Profile: profile, ProfileDigest: digest}
-	if err := store.ChangeStandardSale(ctx, place, actor); !errors.Is(err, usecase.ErrFinanceState) {
-		t.Fatalf("prediction gate bypassed: %v", err)
-	}
-	place.PredictionReady = true
 	mustFinance(t, store.ChangeStandardSale(ctx, place, actor))
 	_, err = db.ExecContext(ctx, "DELETE FROM racing_standard_profile_approvals WHERE profile_id=?", profile)
 	mustFinance(t, err)
@@ -134,15 +130,54 @@ func TestStandardBatchMariaDB(t *testing.T) {
 	store := NewRacingFinanceRepository(db)
 	enable := usecase.RacingAdminActor{GuildID: "100", UserID: "200", InteractionID: "10001"}
 
-	// The production manifest must support the staged launch without an
+	// The production manifest supports all approved markets without an
 	// existing guild approval; preview itself must not change sales.
 	launch, err := store.PreviewStandardAdmin(ctx, "100", "enable")
 	mustFinance(t, err)
 	if launch.Release.Profile != "r4x1-b-v1" || launch.ApprovedForGuild ||
-		!launch.After.MultiWin || !launch.After.Place || launch.After.Quinella || launch.After.Exacta ||
+		!launch.After.MultiWin || !launch.After.Place || !launch.After.Quinella || !launch.After.Exacta ||
 		launch.Before != (racing.StandardSales{}) {
 		t.Fatalf("unexpected production launch plan: %+v", launch)
 	}
+
+	// Simulate an already enabled staged release, then upgrade its sales
+	// with the same profile/digest and the existing guild approval.
+	staged := launch.Release
+	staged.Quinella, staged.Exacta = false, false
+	store.standardManifest = []racing.StandardRelease{staged}
+	stageActor := enable
+	stageActor.InteractionID = "10010"
+	stagePlan, err := store.PreviewStandardAdmin(ctx, "100", "enable")
+	mustFinance(t, err)
+	if stagePlan.After.Quinella || stagePlan.After.Exacta {
+		t.Fatalf("staged markets unexpectedly enabled: %+v", stagePlan)
+	}
+	_, err = store.ApplyStandardAdmin(ctx, stagePlan, stageActor)
+	mustFinance(t, err)
+	store.standardManifest = nil
+	upgradeActor := enable
+	upgradeActor.InteractionID = "10011"
+	upgrade, err := store.PreviewStandardAdmin(ctx, "100", "enable")
+	mustFinance(t, err)
+	if !upgrade.ApprovedForGuild || upgrade.Before != stagePlan.After ||
+		upgrade.After != launch.After {
+		t.Fatalf("unexpected upgrade plan: %+v", upgrade)
+	}
+	_, err = store.ApplyStandardAdmin(ctx, upgrade, upgradeActor)
+	mustFinance(t, err)
+	mustFinance(t, store.Transact(ctx, func(tx usecase.RacingFinanceTx) error {
+		sales, err := tx.(*racingFinanceTx).StandardSales()
+		if err == nil && sales != launch.After {
+			t.Fatalf("upgraded sales differ: %+v", sales)
+		}
+		return err
+	}))
+	offActor := enable
+	offActor.InteractionID = "10012"
+	offPlan, err := store.PreviewStandardAdmin(ctx, "100", "disable")
+	mustFinance(t, err)
+	_, err = store.ApplyStandardAdmin(ctx, offPlan, offActor)
+	mustFinance(t, err)
 
 	// Keep the unapproved-profile regression independent of the live manifest.
 	store.standardManifest = []racing.StandardRelease{}
@@ -160,8 +195,8 @@ func TestStandardBatchMariaDB(t *testing.T) {
 	}}
 	plan, err := store.PreviewStandardAdmin(ctx, "100", "enable")
 	mustFinance(t, err)
-	if !plan.After.MultiWin || !plan.After.Place || plan.After.Quinella || plan.After.Exacta {
-		t.Fatalf("wrong plan with missing preparation: %+v", plan)
+	if !plan.After.MultiWin || !plan.After.Place || !plan.After.Quinella || plan.After.Exacta {
+		t.Fatalf("wrong plan with unapproved exacta: %+v", plan)
 	}
 	_, err = store.PreviewStandardAdmin(ctx, "101", "enable")
 	expectFinance(t, err, usecase.ErrFinanceState)
@@ -208,13 +243,13 @@ func TestStandardBatchMariaDB(t *testing.T) {
 	expectFinance(t, err, usecase.ErrFinanceConflict)
 	newPlan, err := store.PreviewStandardAdmin(ctx, "100", "enable")
 	mustFinance(t, err)
-	store.standardManifest[0].PredictionEvidence = "isolated fixture verified"
+	store.standardManifest[0].Exacta = true
 	_, err = store.ApplyStandardAdmin(ctx, newPlan, enable)
 	expectFinance(t, err, usecase.ErrFinanceConflict)
 	newPlan, err = store.PreviewStandardAdmin(ctx, "100", "enable")
 	mustFinance(t, err)
-	if !newPlan.After.Quinella || newPlan.After.Exacta {
-		t.Fatalf("adoption and readiness boundaries differ: %+v", newPlan)
+	if !newPlan.After.Quinella || !newPlan.After.Exacta {
+		t.Fatalf("updated adoption boundaries differ: %+v", newPlan)
 	}
 	_, err = store.ApplyStandardAdmin(ctx, newPlan, enable)
 	mustFinance(t, err)
