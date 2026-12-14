@@ -101,7 +101,7 @@ func (s *RacingDiscord) handlePublic(ctx context.Context, action, race string, a
 		return text, nil, nil
 	case "bet":
 		if _, ok := s.reader.(racingManagementReader); ok {
-			return s.standardManagement(ctx, actor, race, 1)
+			return s.startStandardPurchase(ctx, actor, race)
 		}
 		return s.startBetFlow(ctx, race, actor)
 	default:

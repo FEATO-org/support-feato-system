@@ -378,6 +378,9 @@ func (s *RacingDiscord) Handle(ctx context.Context, client RacingInteractionClie
 		return false, nil
 	}
 	scopeOK := s.guild != "" && i.GuildID == s.guild && i.Member != nil && i.Member.User != nil && !i.Member.User.Bot && validRacingDiscordID(i.Member.User.ID)
+	if id, action, ok := splitStandardEditorID(custom); ok {
+		return true, s.handleStandardEditorInteraction(ctx, client, i.Interaction, id, action, value, modalOpen, scopeOK)
+	}
 	if modalOpen && scopeOK {
 		actor := racingActor{i.GuildID, i.ChannelID, i.Member.User.ID}
 		if opener, ok := client.(racingModalClient); ok {

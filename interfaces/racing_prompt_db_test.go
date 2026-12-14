@@ -89,3 +89,61 @@ func TestRacingPromptMariaDB(t *testing.T) {
 		t.Fatalf("expired confirmation accepted: %v", err)
 	}
 }
+
+// The editor's modal lookup must be read-only, and all controls from a
+// generation must compete for the same durable claim across replicas.
+func TestStandardEditorPromptMariaDB(t *testing.T) {
+	dsn := os.Getenv("SFS_RACING_PROMPT_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set SFS_RACING_PROMPT_TEST_DSN to a pre-migrated local test schema")
+	}
+	cfg, err := mysql.ParseDSN(dsn)
+	if err != nil || cfg.Net != "tcp" || !strings.HasPrefix(cfg.DBName, "sfs_racing_p5_") {
+		t.Fatal("prompt DB must be a disposable local racing schema")
+	}
+	host, _, err := net.SplitHostPort(cfg.Addr)
+	if err != nil || !net.ParseIP(host).IsLoopback() {
+		t.Fatal("prompt DB must use a loopback address")
+	}
+	first, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	second, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	ctx := t.Context()
+	now := time.Now()
+	actor := racingActor{"101", "102", "103"}
+	writer, peer := &racingDBPromptStore{db: first}, &racingDBPromptStore{db: second}
+	adapter := &RacingDiscord{tokens: peer, now: func() time.Time { return now }}
+	want := racingPrompt{actor: actor, action: standardEditorAction, race: "2026-12-07/01",
+		kind: "exacta", alias: "buy", selection: []int{25, 12}, amount: 70}
+	id, err := writer.addContext(ctx, want, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Exec("DELETE FROM racing_discord_prompts WHERE id=?", id)
+	if err := adapter.standardEditorModalReady(ctx, id, racingActor{"101", "102", "104"}); !errors.Is(err, errRacingPrompt) {
+		t.Fatalf("foreign modal: %v", err)
+	}
+	for range 2 {
+		if err := adapter.standardEditorModalReady(ctx, id, actor); err != nil {
+			t.Fatalf("modal opening consumed token: %v", err)
+		}
+	}
+	got, err := peer.claimContext(ctx, id, actor, "3001", now)
+	if err != nil || got.kind != want.kind || got.amount != want.amount || len(got.selection) != 2 ||
+		got.selection[0] != 25 || got.selection[1] != 12 {
+		t.Fatalf("editor selection not persisted: %+v, %v", got, err)
+	}
+	if err := adapter.standardEditorModalReady(ctx, id, actor); !errors.Is(err, errRacingPrompt) {
+		t.Fatalf("stale modal allowed: %v", err)
+	}
+	if _, err := writer.claimContext(ctx, id, actor, "3002", now); !errors.Is(err, errRacingPrompt) {
+		t.Fatalf("stale generation claimed: %v", err)
+	}
+}
