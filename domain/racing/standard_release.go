@@ -16,7 +16,7 @@ type StandardRelease struct {
 	State                   StandardProfileState
 	Default                 bool
 	Place, Quinella, Exacta bool
-	PredictionEvidence      string
+	PredictionEvidence      string // Optional historical metadata; not a sale gate.
 }
 
 func (r StandardRelease) CanLaunch() bool {
@@ -33,24 +33,27 @@ func (r StandardRelease) CanSell(kind StandardKind) bool {
 	case TicketPlace:
 		return r.Place
 	case TicketQuinella:
-		return r.Quinella && r.PredictionEvidence != ""
+		return r.Quinella
 	case TicketExacta:
-		return r.Exacta && r.PredictionEvidence != ""
+		return r.Exacta
 	default:
 		return false
 	}
 }
 
 // R4X1/B is adopted for trial operation (PR #118, standard-r4.md).
-// Pair markets remain unavailable until the #94–#97 release evidence is reviewed.
+// All four markets are approved for trial operation. Prediction information
+// (#94–#97) is a separate UX improvement, not a sale prerequisite.
 // The pinned digest must not be regenerated automatically at startup.
 var standardReleases = []StandardRelease{
 	{
-		Profile: "r4x1-b-v1",
-		Digest:  "23cde9d5f1440299507269873999fae31b8f4d2038f12520f58cb9c2fd00df13",
-		State:   StandardApproved,
-		Default: true,
-		Place:   true,
+		Profile:  "r4x1-b-v1",
+		Digest:   "23cde9d5f1440299507269873999fae31b8f4d2038f12520f58cb9c2fd00df13",
+		State:    StandardApproved,
+		Default:  true,
+		Place:    true,
+		Quinella: true,
+		Exacta:   true,
 	},
 }
 
