@@ -15,7 +15,7 @@ type StandardSaleChange struct {
 	Enabled         bool
 	Profile         racing.StandardProfile
 	ProfileDigest   string
-	PredictionReady bool
+	PredictionReady bool // Deprecated: retained for old CLI requests and audit replay.
 }
 
 type StandardProfileApproval struct {
@@ -75,8 +75,7 @@ func (r *RacingFinanceRepository) ChangeStandardSale(ctx context.Context, change
 		if change.Enabled {
 			profile := t.standardRelease(change.Profile)
 			if !profile.CanLaunch() || profile.Digest != change.ProfileDigest ||
-				change.Market != StandardContractOnly && !profile.CanSell(change.Market) ||
-				(change.Market == racing.TicketQuinella || change.Market == racing.TicketExacta) && !change.PredictionReady {
+				change.Market != StandardContractOnly && !profile.CanSell(change.Market) {
 				return usecase.ErrFinanceState
 			}
 		}
