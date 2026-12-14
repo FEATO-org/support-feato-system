@@ -38,14 +38,14 @@ func TestRacingConfirmationReadFailureKeepsCommittedReceipt(t *testing.T) {
 	ticket := usecase.FinanceTicket{Kind: racing.TicketQuinella, Selection: []int{12, 25}, Stake: 150, OddsTenths: 250}
 	finance := &standardFakeFinance{receipt: usecase.FinanceBetReceipt{Ticket: ticket}}
 	a := NewRacingDiscord(reader, finance, "100")
-	p := racingPrompt{actor: racingActor{"100", "200", "300"}, race: view.Card.ID, action: "standard:confirm-buy", kind: "quinella", selection: []int{12,25}, amount: 50, ticket: 4}
+	p := racingPrompt{actor: racingActor{"100", "200", "300"}, race: view.Card.ID, action: "standard:confirm-buy", kind: "quinella", selection: []int{12, 25}, amount: 50, ticket: 4}
 	got, components, err := a.standardConfirm(t.Context(), p, "901")
 	if err != nil || len(components) != 0 || !strings.Contains(got, "馬ID 12－25") ||
 		!strings.Contains(got, "50 F$追加購入しました。（計150 F$）") || !strings.Contains(got, "/race tickets") {
 		t.Fatalf("committed purchase: %q %v", got, err)
 	}
 	finance.cancelReceipt.Tickets = []usecase.FinanceTicket{{Stake: 70}, {Stake: 130}}
-	p.action, p.tickets = "standard:confirm-all", []int64{4,9}
+	p.action, p.tickets = "standard:confirm-all", []int64{4, 9}
 	got, _, err = a.standardConfirm(t.Context(), p, "902")
 	if err != nil || !strings.Contains(got, "2枚の馬券を取り消し、200 F$を返還しました") {
 		t.Fatalf("cancel all receipt: %s %v", got, err)
@@ -57,7 +57,7 @@ func TestRacingConfirmationFailureAndForeignClick(t *testing.T) {
 	reader := &standardFakeReader{view: view}
 	finance := &standardFakeFinance{err: usecase.ErrInsufficientFunds}
 	a := NewRacingDiscord(reader, finance, "100")
-	p := racingPrompt{actor: racingActor{"100", "200", "300"}, race: view.Card.ID, action: "standard:confirm-buy", kind: "quinella", selection: []int{12,25}, amount: 50, odds: 250}
+	p := racingPrompt{actor: racingActor{"100", "200", "300"}, race: view.Card.ID, action: "standard:confirm-buy", kind: "quinella", selection: []int{12, 25}, amount: 50, odds: 250}
 	buttons, err := a.prompt(a.now(), p, "確認して実行")
 	if err != nil {
 		t.Fatal(err)
