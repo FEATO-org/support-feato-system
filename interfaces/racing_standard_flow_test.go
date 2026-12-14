@@ -161,7 +161,7 @@ func TestStandardDiscordPurchaseFlow(t *testing.T) {
 	finance := new(standardFakeFinance)
 	a := NewRacingDiscord(reader, finance, "100")
 	a.now = func() time.Time { return view.Card.Cutoff.Add(-time.Hour) }
-	client := new(racingFlowDiscord)
+	client := new(standardEditorFakeClient)
 	interact := func(i *discordgo.InteractionCreate) {
 		t.Helper()
 		ok, err := a.Handle(context.Background(), client, i)
@@ -171,21 +171,37 @@ func TestStandardDiscordPurchaseFlow(t *testing.T) {
 	}
 	public := RacingPublicButtons(view.Card.ID)[0].(discordgo.ActionsRow).Components[2].(discordgo.Button).CustomID
 	interact(racingClick("300", "901", public))
-	row := client.buttons[0].(discordgo.ActionsRow)
-	buy := row.Components[0].(discordgo.Button).CustomID
-	interact(racingClick("300", "902", buy))
-	selectValue := func(id, value, interaction string) {
+	click := func(action, interaction string) {
 		t.Helper()
-		click := racingSelect(id, value)
-		click.ID = interaction
-		interact(click)
+		i := racingClick("300", interaction, editorComponentID(t, client.buttons, action))
+		i.Message = &discordgo.Message{Flags: discordgo.MessageFlagsEphemeral}
+		interact(i)
 	}
-	selectValue(flowSelectID(t, client), "quinella", "903")
-	selectValue(flowSelectID(t, client), "4", "904")
-	selectValue(flowSelectID(t, client), "3", "905")
-	selectValue(flowSelectID(t, client), "50", "906")
-	if !strings.Contains(client.text, "25.0倍") || !strings.Contains(client.text, "3番 三号馬－4番 四号馬") {
-		t.Fatalf("confirmation %s", client.text)
+	selectValue := func(action, value, interaction string) {
+		t.Helper()
+		i := racingSelect(editorComponentID(t, client.buttons, action), value)
+		i.ID = interaction
+		i.Message = &discordgo.Message{Flags: discordgo.MessageFlagsEphemeral}
+		interact(i)
+	}
+	click("kind-quinella", "902")
+	selectValue("amount", "50", "903") // amount before horses
+	selectValue("first", "4", "904")
+	options := editorSelect(t, client.buttons, "second").Options
+	if len(options) != 1 || options[0].Value != "3" || options[0].Description != "25.0倍" {
+		t.Fatalf("pair prices: %+v", options)
+	}
+	selectValue("second", "3", "905")
+	if !strings.Contains(client.text, "25.0倍") || !strings.Contains(client.text, "3番 三号馬－4番 四号馬") ||
+		!strings.Contains(client.text, "1250 F$") || client.updates != 4 {
+		t.Fatalf("editor %s, updates=%d", client.text, client.updates)
+	}
+	if finance.bet.Stake != 0 {
+		t.Fatal("editor purchased without confirmation")
+	}
+	click("review", "906")
+	if !strings.Contains(client.text, "の確認") {
+		t.Fatalf("confirmation: %s", client.text)
 	}
 	confirm := racingButton(t, &client.racingFakeDiscord)
 	interact(racingClick("300", "907", confirm))
