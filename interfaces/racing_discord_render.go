@@ -333,7 +333,7 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 	case "race/bet":
 		action := call.text("action")
 		if action == "" {
-			return s.standardManagement(ctx, actor, "", 1)
+			return s.startStandardPurchase(ctx, actor, "")
 		}
 		preview, err := s.reader.BetPreview(ctx, actor.User, action, call.integer("number"), int64(call.integer("stake")))
 		if err != nil {
