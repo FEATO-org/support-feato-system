@@ -174,9 +174,9 @@ func TestStandardAdminRequiresAdoptionAndBoundConfirmation(t *testing.T) {
 		t.Fatalf("unapproved profile: %q %v", client.text, err)
 	}
 	store.err = nil
-	store.plan.After = racing.StandardSales{Profile: racing.StandardProfileR2C, MultiWin: true, Place: true}
-	store.plan.Release = racing.StandardRelease{Profile: racing.StandardProfileR2C, Place: true, Quinella: true}
-	if _, err := admin.Handle(t.Context(), client, cmd); err != nil || len(client.buttons) != 1 || !strings.Contains(client.text, "#94〜#97") {
+	store.plan.After = racing.StandardSales{Profile: racing.StandardProfileR2C, MultiWin: true, Place: true, Quinella: true, Exacta: true}
+	store.plan.Release = racing.StandardRelease{Profile: racing.StandardProfileR2C, Place: true, Quinella: true, Exacta: true}
+	if _, err := admin.Handle(t.Context(), client, cmd); err != nil || len(client.buttons) != 1 || !strings.Contains(client.text, "馬連 true｜馬単 true") || strings.Contains(client.text, "確認待ち") {
 		t.Fatalf("confirmation: %q %v", client.text, err)
 	}
 	token := racingButton(t, client)

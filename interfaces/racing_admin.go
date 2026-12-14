@@ -577,8 +577,6 @@ func standardAdminText(p usecase.StandardAdminPlan) string {
 		switch {
 		case !p.Release.Quinella && !p.Release.Exacta:
 			text += "\n馬連・馬単は採用範囲外です。"
-		case p.Release.PredictionEvidence == "":
-			text += "\n採用対象の馬連・馬単は予想情報（#94〜#97）の確認待ちです。"
 		case !p.Release.Quinella:
 			text += "\n馬連は採用範囲外です。"
 		case !p.Release.Exacta:

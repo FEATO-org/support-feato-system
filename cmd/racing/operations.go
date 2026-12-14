@@ -48,7 +48,7 @@ func runOperations(ctx context.Context, args []string, getenv func(string) strin
 		target = flags.String("state", "", "on or off")
 		profile = flags.String("profile", "", "previously approved versioned price profile")
 		profileDigest = flags.String("digest", "", "exact approved price profile digest")
-		predictionReady = flags.Bool("prediction-ready", false, "record completion of prediction information issues #94–#97")
+		predictionReady = flags.Bool("prediction-ready", false, "deprecated compatibility flag; prediction information is no longer a sale prerequisite")
 		guild = flags.String("guild", "", "installed guild ID")
 		actor = flags.String("actor", "", "administrator Discord ID")
 		request = flags.String("request", "", "unique maintenance interaction ID")

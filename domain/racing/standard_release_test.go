@@ -17,29 +17,36 @@ func TestStandardTrialReleaseManifest(t *testing.T) {
 		t.Fatalf("invalid default release: %d %+v", defaults, launch)
 	}
 	if !launch.CanSell(TicketWin) || !launch.CanSell(TicketPlace) ||
-		launch.CanSell(TicketQuinella) || launch.CanSell(TicketExacta) {
+		!launch.CanSell(TicketQuinella) || !launch.CanSell(TicketExacta) {
 		t.Fatalf("unexpected trial markets: %+v", launch)
 	}
-	sales := StandardSales{Profile: profile, ProfileDigest: digest, MultiWin: true, Place: true}
+	sales := StandardSales{Profile: profile, ProfileDigest: digest, MultiWin: true, Place: true, Quinella: true, Exacta: true}
 	if !sales.PermittedBy(launch) {
 		t.Fatal("trial launch must be permitted")
 	}
 	for _, pair := range []StandardKind{TicketQuinella, TicketExacta} {
-		invalid := sales
-		invalid.Quinella = pair == TicketQuinella
-		invalid.Exacta = pair == TicketExacta
-		if invalid.PermittedBy(launch) {
-			t.Fatalf("unprepared market permitted: %s", pair)
+		restricted := launch
+		if pair == TicketQuinella {
+			restricted.Quinella = false
+		} else {
+			restricted.Exacta = false
+		}
+		if sales.PermittedBy(restricted) {
+			t.Fatalf("unapproved market permitted: %s", pair)
 		}
 	}
 	out := standardOddsFixture(8)
 	if err := FreezeCertifiedOdds(&out, sales, profile); err != nil {
 		t.Fatal(err)
 	}
+	ids, _ := out.winPrices()
+	if err := out.ValidateStandardOdds(ids); err != nil {
+		t.Fatal(err)
+	}
 	if out.PurchaseLimit() != 1000 {
 		t.Fatalf("unexpected purchase limit: %d", out.PurchaseLimit())
 	}
-	if len(out.Standard.Rules) != 2 || len(out.Standard.Prices) != 16 {
-		t.Fatalf("unexpected staged price table: %+v", out.Standard.Rules)
+	if len(out.Standard.Rules) != 4 || len(out.Standard.Prices) != 100 {
+		t.Fatalf("unexpected all-market price table: %+v", out.Standard.Rules)
 	}
 }
