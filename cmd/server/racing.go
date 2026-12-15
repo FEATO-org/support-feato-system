@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -82,29 +81,26 @@ func startRacingFinance(ctx context.Context, workers *sync.WaitGroup, ops *useca
 	})
 }
 
-func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB, dg *discordgo.Session, guilds []string, cfg config.RacingOperationsConfig, store *infrastructure.RacingFinanceRepository, ops *usecase.RacingOperations, finance *usecase.RacingFinance) {
-	allowed := make([]string, 0, len(guilds))
-	for _, guild := range guilds {
-		if guild = strings.TrimSpace(guild); guild != "" && !slices.Contains(allowed, guild) {
-			allowed = append(allowed, guild)
-		}
-	}
+func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB, dg *discordgo.Session, id botIdentity, begin interfaces.BeginDiscordRequest, allowed []string, cfg config.RacingOperationsConfig, store *infrastructure.RacingFinanceRepository, ops *usecase.RacingOperations, finance *usecase.RacingFinance) racingRegistration {
 	reader := usecase.NewRacingRead(infrastructure.NewRacingReadRepository(db))
-	client := interfaces.RacingDiscordSession{Session: dg, ApplicationID: dg.State.User.ID}
+	client := interfaces.RacingDiscordSession{Session: dg, ApplicationID: id.application}
 	jobsRepo := infrastructure.NewRacingAdminJobRepository(db)
 	jobs := usecase.NewRacingAdminJobs(jobsRepo, usecase.NewRacing(infrastructure.NewRacingRepository(db)), finance)
 	jobs.SetOperations(ops)
 	jobs.SetRead(reader)
-	admin := interfaces.NewRacingAdminDiscord(store, jobs, jobsRepo, ops, allowed, interfaces.NewRacingAdminValidator(client, client.ApplicationID))
+	admin := interfaces.NewRacingAdminDiscord(store, jobs, jobsRepo, ops, allowed, interfaces.NewRacingAdminValidator(client, id.user))
 	admin.SetFinance(finance)
 	deliveryStore := infrastructure.NewRacingDeliveryRepository(db)
 	admin.SetDeliveryDiagnostics(deliveryStore)
 	fallback := interfaces.NewRacingDiscord(reader, finance, "")
 	var ordinary atomic.Pointer[interfaces.RacingDiscord]
 	ordinary.Store(fallback)
-	remove := dg.AddHandler(func(_ *discordgo.Session, i *discordgo.InteractionCreate) {
-		request, cancel := context.WithTimeout(ctx, config.RacingInteractionTimeout)
-		defer cancel()
+	dg.AddHandler(func(_ *discordgo.Session, i *discordgo.InteractionCreate) {
+		request, finish, ok := begin()
+		if !ok {
+			return
+		}
+		defer finish()
 		handled, err := admin.Handle(request, client, i)
 		if !handled {
 			handled, err = ordinary.Load().Handle(request, client, i)
@@ -113,9 +109,7 @@ func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB
 			log.Printf("racing job=interaction_response %s", racingFailureFields(err))
 		}
 	})
-	workers.Go(func() { <-ctx.Done(); remove() })
 
-	registerTimer := interfaces.RacingTimer{Poll: cfg.Poll, RetryMax: cfg.RetryMax, Timeout: cfg.FinanceTimeout}
 	registration := racingRegistration{
 		client: client, admin: admin, allowed: allowed, settings: store.RacingSettings, ordinary: &ordinary,
 		newAdapter: func(guild string) *interfaces.RacingDiscord {
@@ -126,7 +120,6 @@ func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB
 			return adapter
 		},
 	}
-	workers.Go(func() { registration.run(ctx, registerTimer) })
 
 	jobTimer := interfaces.RacingTimer{Poll: cfg.Poll, RetryMax: cfg.RetryMax, Timeout: usecase.RacingAdminJobLease - time.Minute}
 	workers.Go(func() {
@@ -155,7 +148,7 @@ func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB
 			var roles *interfaces.RacingRoleSync
 			if settings.RoleSync {
 				roles = &interfaces.RacingRoleSync{Accounts: reader, Client: client, GuildID: settings.GuildID,
-					RoleID: settings.RoleID, BotID: client.ApplicationID, BeforeWrite: func(ctx context.Context) error {
+					RoleID: settings.RoleID, BotID: id.user, BeforeWrite: func(ctx context.Context) error {
 						current, err := store.RacingSettings(ctx)
 						if err != nil {
 							return err
@@ -168,7 +161,7 @@ func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB
 			}
 			delivery := &interfaces.RacingDeliveryWorker{Store: deliveryStore, Reader: reader, Client: client,
 				Roles: roles, Channel: settings.ChannelID, Guild: settings.GuildID,
-				ValidateMessage: interfaces.NewRacingMessageValidator(client, client.ApplicationID),
+				ValidateMessage: interfaces.NewRacingMessageValidator(client, id.user),
 				Messages:        settings.Notifications, RoleEnabled: settings.RoleSync, Timeout: cfg.DeliveryTimeout}
 			err = delivery.RunOnce(task)
 			if err != nil && ctx.Err() == nil {
@@ -209,8 +202,9 @@ func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB
 			if !slices.Contains(allowed, settings.GuildID) {
 				return nil
 			}
-			worker := interfaces.RacingDMWorker{Store: deliveryStore, Reader: reader, Client: client, Guild: settings.GuildID, BotID: client.ApplicationID}
+			worker := interfaces.RacingDMWorker{Store: deliveryStore, Reader: reader, Client: client, Guild: settings.GuildID, BotID: id.user}
 			return worker.RunOnce(task)
 		})
 	})
+	return registration
 }

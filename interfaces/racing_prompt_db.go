@@ -12,7 +12,19 @@ import (
 // racingDBPromptStore atomically binds a confirmation to the first interaction.
 // Replaying that interaction is allowed so finance's own idempotency can recover
 // a committed transaction whose Discord response was lost.
-type racingDBPromptStore struct{ db *sql.DB }
+type racingDBPromptStore struct {
+	db      *sql.DB
+	request context.Context
+}
+
+// 呼出し元に context 引数がない既存の短期トークン処理でも、要求の取消を尊重する。
+func (s *racingDBPromptStore) timeout() (context.Context, context.CancelFunc) {
+	parent := s.request
+	if parent == nil {
+		parent = context.Background()
+	}
+	return context.WithTimeout(parent, 5*time.Second)
+}
 
 type racingPromptData struct {
 	Action, Race, Alias            string
@@ -24,7 +36,7 @@ type racingPromptData struct {
 }
 
 func (s *racingDBPromptStore) add(p racingPrompt, now time.Time) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := s.timeout()
 	defer cancel()
 	return s.addContext(ctx, p, now)
 }
@@ -49,7 +61,7 @@ func (s *racingDBPromptStore) addContext(ctx context.Context, p racingPrompt, no
 }
 
 func (s *racingDBPromptStore) claim(id string, actor racingActor, req string, now time.Time) (racingPrompt, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := s.timeout()
 	defer cancel()
 	return s.claimContext(ctx, id, actor, req, now)
 }

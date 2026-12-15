@@ -12,6 +12,7 @@ import (
 )
 
 type DiscordCommandInterfaces interface {
+	WithContext(context.Context) DiscordCommandInterfaces
 	BuildCommands() []*discordgo.ApplicationCommand
 	BuildCommandHandlers() map[string]func(s *discordgo.Session, i *discordgo.InteractionCreate)
 	BuildMessageComponentHandlers() map[string]func(s *discordgo.Session, i *discordgo.InteractionCreate)

@@ -56,13 +56,14 @@ func (p *p2pEarthquakeInterfaces) ReceiveEEW() error {
 		conn, _, err := websocket.Dial(p.ctx, p.config.WebSocketURL, &websocket.DialOptions{HTTPClient: p.config.Client})
 		if err == nil {
 			delay = time.Second
-			err = p.read(p.ctx, conn)
-			conn.Close(websocket.StatusNormalClosure, "")
+			_ = p.read(p.ctx, conn)
+			// 接続断・停止後には相手からの close 応答を待たない。
+			_ = conn.CloseNow()
 		}
 		if p.ctx.Err() != nil {
 			return nil
 		}
-		log.Printf("EEW WebSocket disconnected: %v", err)
+		log.Print("eew job=websocket failure=disconnected")
 		timer := time.NewTimer(delay)
 		select {
 		case <-p.ctx.Done():
@@ -89,7 +90,7 @@ func (p *p2pEarthquakeInterfaces) read(ctx context.Context, conn *websocket.Conn
 			Code int `json:"code"`
 		}
 		if err = json.Unmarshal(data, &header); err != nil {
-			log.Printf("Invalid WebSocket message: %v", err)
+			log.Print("eew job=websocket failure=invalid_message")
 			continue
 		}
 		if header.Code != 556 {
@@ -97,11 +98,15 @@ func (p *p2pEarthquakeInterfaces) read(ctx context.Context, conn *websocket.Conn
 		}
 		var m eew
 		if err = json.Unmarshal(data, &m); err != nil {
-			log.Printf("Invalid EEW message: %v", err)
+			log.Print("eew job=websocket failure=invalid_event")
 			continue
 		}
-		if err = p.processor.Handle(toEEWEvent(m), time.Now()); err != nil {
-			log.Printf("EEW processing failed: %v", err)
+		// 1報の送信・編集（消失した投稿の再作成を含む）に共通の期限を設ける。
+		request, cancel := context.WithTimeout(ctx, 20*time.Second)
+		err = p.processor.Handle(request, toEEWEvent(m), time.Now())
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			log.Printf("eew job=notification %s", discordCommandFailureFields(err))
 		}
 	}
 }

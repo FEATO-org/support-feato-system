@@ -56,7 +56,7 @@ func TestEEWLifecycle(t *testing.T) {
 	processor := usecase.NewEEW(infrastructure.NewEEWDiscordNotifier(f, "channel"))
 	run := func() {
 		t.Helper()
-		if err := processor.Handle(toEEWEvent(m), now); err != nil {
+		if err := processor.Handle(t.Context(), toEEWEvent(m), now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -100,7 +100,7 @@ func TestEEWLifecycle(t *testing.T) {
 	if f.edits != 2 {
 		t.Fatal("update after cancellation")
 	}
-	if err := processor.Handle(toEEWEvent(m), now.Add(25*time.Hour)); err != nil {
+	if err := processor.Handle(t.Context(), toEEWEvent(m), now.Add(25*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 }
