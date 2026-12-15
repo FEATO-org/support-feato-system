@@ -46,7 +46,7 @@ func run() error {
 	character := usecase.NewCharacter(infrastructure.NewCharacterGenerator())
 	systemUser := usecase.NewSystemUser(infrastructure.NewSystemUserRepository(dbtx))
 
-	discordCommandInterfaces := interfaces.NewDiscordCommandInterfaces(ctx, dice, character, systemUser)
+	discordCommandInterfaces := interfaces.NewDiscordCommandInterfaces(ctx, dice, character, systemUser, guildIDList...)
 
 	discordInterfaces := interfaces.NewDiscordInterfaces(discordCommandInterfaces, guildIDList, *discordConfig)
 

@@ -28,8 +28,12 @@ type discordInterfaces struct {
 func (di *discordInterfaces) AddComponentHandler(s *discordgo.Session) {
 	componentHandlers := di.discordCommandInterfaces.BuildMessageComponentHandlers()
 	s.AddHandler(func(s *discordgo.Session, i *discordgo.InteractionCreate) {
-		if i.Type == discordgo.InteractionMessageComponent {
-			if h, ok := componentHandlers[i.MessageComponentData().CustomID]; ok {
+		if i == nil || i.Interaction == nil || i.Type != discordgo.InteractionMessageComponent {
+			return
+		}
+		data, ok := i.Data.(discordgo.MessageComponentInteractionData)
+		if ok {
+			if h := componentHandlers[data.CustomID]; h != nil {
 				h(s, i)
 			}
 		}
@@ -102,8 +106,8 @@ func (di *discordInterfaces) CreateApplicationCommand(s *discordgo.Session) {
 func (di *discordInterfaces) AddCommandHandler(s *discordgo.Session) {
 	commandHandlers := di.discordCommandInterfaces.BuildCommandHandlers()
 	s.AddHandler(func(s *discordgo.Session, i *discordgo.InteractionCreate) {
-		if i.Type == discordgo.InteractionApplicationCommand {
-			if h, ok := commandHandlers[i.ApplicationCommandData().Name]; ok {
+		if data, ok := slashCommandData(i); ok {
+			if h := commandHandlers[data.Name]; h != nil {
 				h(s, i)
 			}
 		}
