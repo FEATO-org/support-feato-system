@@ -79,6 +79,8 @@ P3.1の既存集計を再利用。Goのテスト・競合検出、隔離MariaDB�
 
 開発・独立試験の経済ROIはP3.1の結果を参照する。P5の採用判断は現行の番組・金融とスケジューラを接続した試験、隔離MariaDBの移行・競合・復旧、fake Discordの配送試験による。[P5検証と初期リリース判定](validation/p05-integration.md)・[運用手順](operations.md)
 
+予想Tipsの送信不明と前競走の公開未確認が重なったときの切り分けと再現方法は、[Discord 配送の統合試験](validation/discord-delivery.md)を参照。
+
 ## R01/R02 管理とDiscord運用
 
 DB設定の移行、週途中からの初回開催、金融・配送・管理ジョブの回帰と残るリリース条件は [R01/R02検証](validation/r01-r02.md) を参照。
