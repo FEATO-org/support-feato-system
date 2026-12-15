@@ -41,6 +41,15 @@ var ErrRacingOpeningUnknown = errors.New("race opening time unavailable")
 // HorseProfiles returns current profiles in ID order or, with a race ID, only
 // that field in saddlecloth order. One read-only snapshot, one history walk.
 func (s *RacingRead) HorseProfiles(ctx context.Context, raceID string) (RacingHorseProfiles, error) {
+	return s.horseProfiles(ctx, raceID, false)
+}
+
+// 現在の馬詳細だけ父母を追加。過去の発売時点を扱う経路や新聞の集計には混ぜない。
+func (s *RacingRead) CurrentHorseProfiles(ctx context.Context) (RacingHorseProfiles, error) {
+	return s.horseProfiles(ctx, "", true)
+}
+
+func (s *RacingRead) horseProfiles(ctx context.Context, raceID string, parents bool) (RacingHorseProfiles, error) {
 	var batch RacingHorseProfiles
 	err := s.store.View(ctx, func(tx RacingReadSnapshot) error {
 		batch.RaceID, batch.AsOf = raceID, tx.Now()
@@ -50,6 +59,11 @@ func (s *RacingRead) HorseProfiles(ctx context.Context, raceID string) (RacingHo
 		}
 		if err := profileOwnerNames(tx, batch.RacingAsOf, profiles); err != nil {
 			return err
+		}
+		if parents {
+			if err := profileParents(tx, profiles); err != nil {
+				return err
+			}
 		}
 		batch.Horses = sortedRacingHorses(profiles, raceID)
 		return nil

@@ -84,8 +84,8 @@ func TestOwnerPreviewAllPagesBeforeConfirmation(t *testing.T) {
 		t.Fatal("preview was not paged")
 	}
 	actor := racingActor{Guild: "100", Channel: "200", User: "300"}
-	cache := new(ownerPromptCache)
-	key, err := cache.add(actor, c, pages)
+	cache := new(masterPromptCache[usecase.RacingOwnerConfirmation])
+	key, err := cache.add(actor, c, pages, ownerHasChange(c))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestOwnerPreviewAllPagesBeforeConfirmation(t *testing.T) {
 		if _, page, err := cache.claim(key, strconv.Itoa(i), actor, "17"); err != nil || page != i {
 			t.Fatal(page, err)
 		}
-		text, rows, err := ownerPreviewPage(pages, key, i, true)
+		text, rows, err := masterPreviewPage(ownerPromptPrefix, pages, key, i, true)
 		if err != nil || len(utf16.Encode([]rune(text))) > 1990 || len(rows) != 1 {
 			t.Fatal("preview overflow", i, err)
 		}

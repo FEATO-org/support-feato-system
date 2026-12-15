@@ -260,6 +260,8 @@ Usecase：週間番組生成、投票開始、購入・取消、締切、レー�
 
 非金融の[馬主名義・期間履歴（#127）](ownership.md)は安定した馬IDで競走マスターから分離する。出走表は発売時、結果と馬主戦績は実発走時の記録を使う。導入前には遡及しない。ユーザー所有・経済機能（#98）の有効化を含まない。
 
+[血統管理（#128）](pedigree.md)は現在の登録情報として独立に保持する。競走馬以外の祖先は出走・所有・履歴生成の対象外とし、能力・調子・オッズ・成績や金融処理の入力にしない。親設定は手動のみで、繁殖・遺伝は扱わない。
+
 論理テーブル案：racing\_horses/trainers/trainer\_traits/courses/schedules/races/entries/results/events、racing\_tickets、fgb\_accounts/ledger/settlements/role\_history、scheduled\_jobs、notification\_outbox。入力・オッズ・調子・版・シードを保存。統計は当初クエリ集計、性能計測後にキャッシュ検討。詳細スキーマ・索引・バックアップはP0。FGBは独立ドメイン。
 
 ## 13.3 実行順序・状態遷移・障害復旧

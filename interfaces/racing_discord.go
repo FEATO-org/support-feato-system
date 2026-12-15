@@ -196,6 +196,9 @@ func RacingDiscordCommands() []*discordgo.ApplicationCommand {
 				racingSlash("course", "競馬場ガイド", racingCourseOption()),
 				racingSlash("owners", "馬主一覧・検索", ownerSearchOption(), ownerPageOption()),
 				racingSlash("owner", "馬主の戦績と現在の所有馬", id(), ownerPageOption()),
+				racingSlash("pedigree", "現在の3代血統表と直接産駒（ID省略で一覧）",
+					racingTextOption("id", "血統ID（P41 など）。馬IDと同時指定不可", false),
+					racingIntOption("horse-id", "競走馬ID。血統IDと同時指定不可", false, 1, 10000)),
 				racingSlash("schedule", "確定番組", page(), racingTextOption("week", "対象週の月曜日 YYYY-MM-DD（既定は今週）", false)),
 				racingSlash("bet", "馬券を管理する", racingTextOption("action", "旧単勝操作", false, "buy", "change", "cancel"),
 					racingIntOption("number", "馬番（購入・変更）", false, 1, 8), racingIntOption("stake", "金額 F$（10単位）", false, 10, 1000)),
@@ -448,6 +451,9 @@ func (s *RacingDiscord) Handle(ctx context.Context, client RacingInteractionClie
 	var err error
 	if scopeOK {
 		if err := s.ready(ctx); err != nil {
+			if call.root == "race" && call.name == "pedigree" && errors.Is(err, usecase.ErrFinanceState) {
+				return true, client.Edit(ctx, i.Interaction, "競馬は初期設定中です。血統情報は初週番組の準備後に表示します。", nil)
+			}
 			if call.root == "race" && (call.name == "owner" || call.name == "owners") && errors.Is(err, usecase.ErrFinanceState) {
 				return true, client.Edit(ctx, i.Interaction, "競馬は初期設定中です。馬主情報は初週番組の準備後に表示します。", nil)
 			}
@@ -545,6 +551,9 @@ func (s *RacingDiscord) handleClaimedPrompt(ctx context.Context, p racingPrompt,
 	}
 	if strings.HasPrefix(p.action, "trainer:") {
 		return s.showTrainer(ctx, p)
+	}
+	if strings.HasPrefix(p.action, "pedigree:") {
+		return s.pedigreePrompt(ctx, p, value)
 	}
 	if strings.HasPrefix(p.action, "owner:") {
 		return s.ownerPrompt(ctx, p, value)

@@ -40,9 +40,9 @@ type RacingOperationsStore interface {
 }
 
 type RacingOperations struct {
-	ownersReady atomic.Bool
-	store       RacingOperationsStore
-	finance     *RacingFinance
+	masterDataReady atomic.Bool
+	store           RacingOperationsStore
+	finance         *RacingFinance
 }
 
 // NewRacingOperations uses the same finance transaction path for ordinary runs and recovery.
@@ -72,11 +72,11 @@ func (o *RacingOperations) Reconcile(ctx context.Context, admissions bool) (stat
 		}
 	}()
 	// サーバー起動とCLIの再照合で共通。初回失敗時は次のポーリングで再試行。
-	if !o.ownersReady.Load() {
-		if err := prepareRacingOwners(ctx, o.store); err != nil {
+	if !o.masterDataReady.Load() {
+		if err := prepareRacingMasterData(ctx, o.store); err != nil {
 			return status, err
 		}
-		o.ownersReady.Store(true)
+		o.masterDataReady.Store(true)
 	}
 	return o.reconcile(ctx, admissions)
 }

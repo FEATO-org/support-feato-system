@@ -161,6 +161,7 @@ type RacingStart struct {
 }
 
 type RacingProfile struct {
+	Parents             RacingParents
 	Owner               RacingOwnerRef
 	ID                  int
 	Name, Sex, Trainer  string

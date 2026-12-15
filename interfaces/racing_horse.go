@@ -30,7 +30,15 @@ func (s *RacingDiscord) showHorse(ctx context.Context, p racingPrompt) (string, 
 		p.alias != horseAll && p.alias != horseRecent {
 		return "", nil, usecase.ErrFinanceState
 	}
-	batch, err := reader.HorseProfiles(ctx, p.race)
+	var batch usecase.RacingHorseProfiles
+	var err error
+	if current, ok := reader.(interface {
+		CurrentHorseProfiles(context.Context) (usecase.RacingHorseProfiles, error)
+	}); ok && p.race == "" {
+		batch, err = current.CurrentHorseProfiles(ctx)
+	} else {
+		batch, err = reader.HorseProfiles(ctx, p.race)
+	}
 	if err != nil {
 		return "", nil, err
 	}
@@ -63,7 +71,11 @@ func (s *RacingDiscord) renderHorse(scope usecase.RacingAsOf, h usecase.RacingPr
 	for _, tab := range []struct{ action, label, period string }{
 		{horseSummary, "近走・脚質", p.alias}, {horseTrack, "距離・馬場", p.alias},
 		{horseRest, "競馬場・間隔", p.alias}, {p.action, other + "に切替", other},
+		{pedigreeByRaceHorse, "血統表（現在）", ""},
 	} {
+		if _, ok := s.reader.(pedigreeReader); tab.action == pedigreeByRaceHorse && !ok {
+			continue
+		}
 		if tab.action == p.action && tab.period == p.alias {
 			continue
 		}
@@ -188,6 +200,9 @@ func racingHorseText(scope usecase.RacingAsOf, h usecase.RacingProfile, tab, per
 		fmt.Fprintf(&b, "馬主（%s）：%s（ID %d）\n", when, h.Owner.Name, h.Owner.ID)
 	} else if when == "発売時" {
 		b.WriteString("馬主（発売時）：記録なし\n")
+	}
+	if scope.RaceID == "" && h.Parents.ID != 0 {
+		fmt.Fprintf(&b, "血統（現在 P%d）：父 %s｜母 %s\n", h.Parents.ID, pedigreeLabel(h.Parents.Sire), pedigreeLabel(h.Parents.Dam))
 	}
 	boundary := "現在のプロフィール"
 	if scope.RaceID != "" {

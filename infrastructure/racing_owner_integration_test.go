@@ -102,7 +102,7 @@ func (x *ownerDB) parallelPrepare() {
 	x.t.Helper()
 	results := make(chan error, 4)
 	for range 4 {
-		go func() { results <- x.repo.PrepareRacingOwners(x.ctx) }()
+		go func() { results <- x.repo.PrepareRacingMasterData(x.ctx) }()
 	}
 	for range 4 {
 		mustFinance(x.t, <-results)
@@ -337,7 +337,7 @@ func TestRacingOwnersFreshMariaDB(t *testing.T) {
 	expectFinance(t, err, racing.ErrOwnerIntegrity)
 	_, err = x.reads.HorseProfiles(ctx, id)
 	expectFinance(t, err, racing.ErrOwnerIntegrity)
-	expectFinance(t, x.repo.PrepareRacingOwners(ctx), racing.ErrOwnerIntegrity)
+	expectFinance(t, x.repo.PrepareRacingMasterData(ctx), racing.ErrOwnerIntegrity)
 }
 
 // 旧バイナリが保存していた読取可能なJSON。名義の型・テーブルは参照しない。
@@ -525,7 +525,7 @@ func TestRacingOwnerConflictMariaDB(t *testing.T) {
 	x.parallelPrepare()
 	x.noMoney()
 	x.exec("DELETE FROM racing_horse_ownerships WHERE horse_id=? AND active=1", first)
-	expectFinance(t, x.repo.PrepareRacingOwners(ctx), racing.ErrOwnerIntegrity)
+	expectFinance(t, x.repo.PrepareRacingMasterData(ctx), racing.ErrOwnerIntegrity)
 	_, err = x.reads.RacingOwners(ctx, false)
 	expectFinance(t, err, racing.ErrOwnerIntegrity)
 	x.wantCount(0, "SELECT COUNT(*) FROM racing_horse_ownerships WHERE horse_id=? AND active=1", first)
