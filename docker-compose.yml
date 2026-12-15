@@ -6,8 +6,6 @@ services:
     container_name: app
     working_dir: /opt/app
     env_file: .env
-    secrets:
-      - google_secrets
     volumes:
       - .:/opt/app
       - golang-data:/go
@@ -36,7 +34,3 @@ volumes:
 
 networks:
   sfs-network:
-
-secrets:
-  google_secret:
-    file: secrets/credentials.json
