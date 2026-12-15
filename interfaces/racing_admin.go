@@ -105,14 +105,6 @@ func RacingAdminCommand() *discordgo.ApplicationCommand {
 			&discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionInteger, Name: "debt", Description: "債務の増減", Required: true}, racingTextOption("reason", "訂正理由", true)),
 	}}
 }
-func (a *RacingAdminDiscord) Register(ctx context.Context, c RacingCommandRegistrar) error {
-	for g := range a.allowed {
-		if err := c.RegisterRacingCommand(ctx, g, RacingAdminCommand()); err != nil {
-			return err
-		}
-	}
-	return nil
-}
 
 const adminPromptPrefix = "sfs-racing-admin:"
 

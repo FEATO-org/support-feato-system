@@ -18,6 +18,8 @@ type DiscordSettings struct {
 	DiscordConfig
 	AppMode                  string
 	DeleteCommandsOnShutdown bool
+	DevelopmentApplicationID string
+	SingleProcess            bool
 }
 
 func ValidDiscordID(id string) bool {
@@ -31,6 +33,8 @@ func LoadDiscordSettings(getenv func(string) string) (DiscordSettings, error) {
 		DiscordConfig:            DiscordConfig{NotifyChannelID: strings.TrimSpace(getenv("NOTIFY_CHANNEL_ID"))},
 		AppMode:                  getenv("APP_MODE"),
 		DeleteCommandsOnShutdown: getenv("DISCORD_DELETE_COMMANDS_ON_SHUTDOWN") == "true",
+		DevelopmentApplicationID: getenv("DISCORD_DEVELOPMENT_APPLICATION_ID"),
+		SingleProcess:            getenv("DISCORD_SINGLE_PROCESS") == "true",
 	}
 	if cfg.Token == "" || strings.ContainsAny(cfg.Token, " \t\n\r") {
 		return DiscordSettings{}, errors.New("missing or invalid DISCORD_TOKEN")

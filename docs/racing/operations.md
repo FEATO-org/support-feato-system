@@ -19,30 +19,16 @@ SFS共通の `DISCORD_TOKEN`、`GUILD_IDS`、`DBUSER`、`DBPASSWORD`、`DBHOST` 
 - `GUILD_IDS` は正の10進IDのカンマ区切りです。前後の空白と重複を除き、途中の空要素・末尾のカンマを含む不正値は設定エラーにします。リスト全体が空なら登録しません。Global 登録には切り替えません。`NOTIFY_CHANNEL_ID` が空なら EEW と退室通知は無効です。現行の Swarm 配備スクリプトでは両方とも必須です。
 - `discord job=gateway status=ready` は受付開始です。コマンド登録の成否とは別に確認します。接続失敗時は15秒後に再試行します。`retry=false` の場合、[認証・Intent・Shard 等](https://docs.discord.com/developers/topics/opcodes-and-status-codes#gateway-gateway-close-event-codes)と設定を確認し、修正後に再起動します。Gateway に接続できなくても金融処理は継続します。
 - SIGTERM / SIGINT からの停止上限は **合計8秒** です。確認した[インフラの開発ブランチ](https://github.com/FEATO-org/it-infrastructure-server/blob/develop/deploys/app/compose.yml)の SFS は1レプリカ・stop-first、停止猶予の指定なしです。[Swarm 既定10秒](https://docs.docker.com/reference/cli/docker/service/create/)を前提にしています。稼働中のサービス設定は未確認のため、配備前に `stop_grace_period` が10秒以上あることを確認してください。
-- 現行版では `APP_MODE` や `DISCORD_DELETE_COMMANDS_ON_SHUTDOWN` の値によらず終了時の削除 API は呼びません。開発用の正式なモード値は未確認です。後続の専用同期責任者が安全条件を確認した場合だけ、明示的な `true` を要求し、残り時間の半分か3秒の短い方を上限に後処理できます。本番・共有 Application で有効にしないでください。
+- 本番・共有環境は `DISCORD_DELETE_COMMANDS_ON_SHUTDOWN=false` を維持します。開発専用の単独稼働に限り、[明示設定と Application ID の照合](../discord-command-sync.md#開発専用の終了時削除)で終了時削除を許可できます。
 - SDK 内の待機等が長引き `shutdown deadline exceeded` になれば異常終了します。強制終了も含め、次回の起動時 reconcile と保存済み receipt、台帳、配送リースを照合します。未確定の取引を新しい ID で再投入したり、送信不明のリースを手動解除して再送したりしないでください。[障害復旧とCLI](#障害復旧とcli)を参照してください。
 
 ### Discordコマンド登録の確認
 
-通常コマンドの `discord job=command_registration status=ok` は、Racingの登録完了を示しません。Racingは次の順で確認します。
+最初の起動前に [専用 Application・既存登録・単一プロセスの確認](../discord-command-sync.md)を行います。通常・管理・公開の登録は同じ同期処理です。完了は `discord job=command_sync status=ok` で確認します。Gateway の READY だけでは同期完了を意味しません。
 
-1. `job=admin_registration` は許可ギルドごとの `/race-admin`、`job=registration_settings` はDBからの設定取得です。導入先が未設定または許可リスト外の場合、公開登録は行いません。
-2. `job=discord_registration operation=create` の `command=race` と `command=fgb` は個別の登録結果です。`elapsed` はSDK内の待機・再試行を含む呼び出し時間です。
-3. `job=discord_scope_cleanup` の `operation=list command=race,fgb` は導入先以外の許可ギルドの一覧取得、`operation=delete` は該当する旧コマンドの削除です。他の許可ギルドがなければこのログは出ません。
-4. `racing job=discord_registration status=ok`（`operation` なし）が公開2件と必要な旧スコープ整理の完了を示します。変更のないポーリングでは登録ログを繰り返しません。
-
-例えば次は `/race` のみ成功し、`/fgb` で停止した例です。過去の障害原因を示すものではありません。
-
-```text
-racing job=discord_registration operation=create command=race status=ok elapsed=80ms
-racing job=discord_registration operation=create command=fgb failure=bad_request http_status=400 discord_code=50035 elapsed=120ms
-```
-
-`failure` は `bad_request`（400）、`unauthorized`（401）、`forbidden`（403）、`not_found`（404）、`rate_limit`（レート制限）、`server`（5xx）、その他の `discord`、`timeout`、`canceled`、`network`、`unknown` を区別します。400/50035なら該当コマンドの定義、401/403なら認証やBotの導入・権限を確認します。秘密値、API本文、リクエストやギルドIDは診断に使わず、SDKのデバッグ出力も有効にしないでください。
-
-`http_status` と `discord_code` は型付き情報を取得できた場合だけ記録します。discordgo v0.29.0 が内部で再試行した429はログに出ないことがあり、`RateLimitError` にも数値は残りません。502の再試行上限で本文を含む文字列エラーだけが返る場合は `unknown` です。数値がなくても該当障害を否定できません。
-
-Racingは失敗後に既定5秒から上限1分まで待機幅を倍増し、その半分から全幅の間で再試行します。旧スコープ整理の失敗時にも公開2件の登録からやり直します。同一プロセスの後続ログで失敗箇所の `status=ok` と完了行を確認してください。通常コマンドは最初に失敗した登録で処理を止めますが、Bot 全体は停止しません。通常の登録は現行では起動時の1回だけです。原因解消後に計画再起動し、完了行を確認してください。
+- `operation=list` は既存定義の確認、`operation=overwrite command=core` は通常3件と管理1件、`command=all` はさらに公開2件を含む一括更新です。
+- `operation=settings` の失敗時は未設定とみなさず、登録済みコマンドを変更しません。導入先の移動では新 Guild の公開2件が揃う前に旧 Guild の公開コマンドを消しません。
+- `retry=false` なら権限・所有範囲などを確認し、修正後に計画再起動します。運用ログの見方・復旧・切り戻しは[コマンド同期の手順](../discord-command-sync.md#同期と障害対応)を参照してください。
 
 ## 競走案内と結果通知
 

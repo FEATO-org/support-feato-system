@@ -8,7 +8,6 @@ import (
 	"log"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/FEATO-org/support-feato-system/config"
@@ -81,7 +80,7 @@ func startRacingFinance(ctx context.Context, workers *sync.WaitGroup, ops *useca
 	})
 }
 
-func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB, dg *discordgo.Session, id botIdentity, begin interfaces.BeginDiscordRequest, allowed []string, cfg config.RacingOperationsConfig, store *infrastructure.RacingFinanceRepository, ops *usecase.RacingOperations, finance *usecase.RacingFinance) racingRegistration {
+func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB, dg *discordgo.Session, id botIdentity, allowed []string, cfg config.RacingOperationsConfig, store *infrastructure.RacingFinanceRepository, ops *usecase.RacingOperations, finance *usecase.RacingFinance) racingCommands {
 	reader := usecase.NewRacingRead(infrastructure.NewRacingReadRepository(db))
 	client := interfaces.RacingDiscordSession{Session: dg, ApplicationID: id.application}
 	jobsRepo := infrastructure.NewRacingAdminJobRepository(db)
@@ -92,26 +91,8 @@ func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB
 	admin.SetFinance(finance)
 	deliveryStore := infrastructure.NewRacingDeliveryRepository(db)
 	admin.SetDeliveryDiagnostics(deliveryStore)
-	fallback := interfaces.NewRacingDiscord(reader, finance, "")
-	var ordinary atomic.Pointer[interfaces.RacingDiscord]
-	ordinary.Store(fallback)
-	dg.AddHandler(func(_ *discordgo.Session, i *discordgo.InteractionCreate) {
-		request, finish, ok := begin()
-		if !ok {
-			return
-		}
-		defer finish()
-		handled, err := admin.Handle(request, client, i)
-		if !handled {
-			handled, err = ordinary.Load().Handle(request, client, i)
-		}
-		if handled && err != nil && ctx.Err() == nil {
-			log.Printf("racing job=interaction_response %s", racingFailureFields(err))
-		}
-	})
-
-	registration := racingRegistration{
-		client: client, admin: admin, allowed: allowed, settings: store.RacingSettings, ordinary: &ordinary,
+	routes := racingCommands{
+		client: client, admin: admin, allowed: allowed, settings: store.RacingSettings,
 		newAdapter: func(guild string) *interfaces.RacingDiscord {
 			adapter := interfaces.NewRacingDiscord(reader, finance, guild)
 			adapter.SetPromptDB(db)
@@ -206,5 +187,5 @@ func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB
 			return worker.RunOnce(task)
 		})
 	})
-	return registration
+	return routes
 }

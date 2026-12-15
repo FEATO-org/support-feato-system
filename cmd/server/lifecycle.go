@@ -27,7 +27,7 @@ type server struct {
 	cleanupEnabled            bool
 }
 
-// #60 の同期責任者との境界。run は全ての同期・再試行の終了を待って戻る。
+// run は全ての同期・再試行の終了を待って戻る。
 // cleanup は専用 Application・単一プロセス等の条件を所有者が確認できる時だけ提供する。
 type commandOwner struct {
 	run     func(context.Context)

@@ -11,11 +11,15 @@ import (
 	"github.com/go-sql-driver/mysql"
 )
 
+// DiscordCommand は登録用の定義と、その定義に対応する処理を一組にする。
+// ハンドラーは同時実行されるので、個々の要求の期限を共有状態に保存しない。
+type DiscordCommand struct {
+	Definition *discordgo.ApplicationCommand
+	Handle     func(context.Context, *discordgo.Session, *discordgo.InteractionCreate)
+}
+
 type DiscordCommandInterfaces interface {
-	WithContext(context.Context) DiscordCommandInterfaces
-	BuildCommands() []*discordgo.ApplicationCommand
-	BuildCommandHandlers() map[string]func(s *discordgo.Session, i *discordgo.InteractionCreate)
-	BuildMessageComponentHandlers() map[string]func(s *discordgo.Session, i *discordgo.InteractionCreate)
+	Commands() []DiscordCommand
 }
 
 type systemUserCreator interface {
@@ -23,24 +27,34 @@ type systemUserCreator interface {
 }
 
 type discordCommandInterfaces struct {
-	ctx           context.Context
 	dice          *usecase.Dice
 	character     *usecase.Character
 	systemUser    systemUserCreator
 	allowedGuilds map[string]bool
 }
 
-// BuildMessageHandlers implements DiscordCommandInterfaces.
-func (di *discordCommandInterfaces) BuildMessageComponentHandlers() map[string]func(s *discordgo.Session, i *discordgo.InteractionCreate) {
-	return map[string]func(s *discordgo.Session, i *discordgo.InteractionCreate){}
-}
-
-// BuildCommands implements DiscordCommandInterfaces.
-func (di *discordCommandInterfaces) BuildCommands() []*discordgo.ApplicationCommand {
+func (di *discordCommandInterfaces) Commands() []DiscordCommand {
+	bind := func(command *discordgo.ApplicationCommand, run func(*commandRequest)) DiscordCommand {
+		if run == nil {
+			return DiscordCommand{Definition: command}
+		}
+		return DiscordCommand{Definition: command, Handle: func(ctx context.Context, s *discordgo.Session, i *discordgo.InteractionCreate) {
+			data, ok := slashCommandData(i)
+			if !ok || data.Name != command.Name || s == nil {
+				return
+			}
+			r := &commandRequest{ctx: ctx, session: s, interaction: i.Interaction, data: data}
+			if !validRacingDiscordID(i.ID) || !validRacingDiscordID(i.AppID) || i.Token == "" {
+				r.logFailure("interaction")
+				return
+			}
+			run(r)
+		}}
+	}
 	admin := int64(discordgo.PermissionAdministrator)
 	dm := false
-	return []*discordgo.ApplicationCommand{
-		{
+	return []DiscordCommand{
+		bind(&discordgo.ApplicationCommand{
 			Type:        discordgo.ChatApplicationCommand,
 			Name:        "dice",
 			Description: "dice roll",
@@ -52,8 +66,8 @@ func (di *discordCommandInterfaces) BuildCommands() []*discordgo.ApplicationComm
 					Required:    true,
 				},
 			},
-		},
-		{
+		}, di.rollDice),
+		bind(&discordgo.ApplicationCommand{
 			Type:        discordgo.ChatApplicationCommand,
 			Name:        "generate-character",
 			Description: "Generate character",
@@ -75,25 +89,25 @@ func (di *discordCommandInterfaces) BuildCommands() []*discordgo.ApplicationComm
 					},
 				},
 			},
-		},
-		{
+		}, di.generateCharacter),
+		bind(&discordgo.ApplicationCommand{
 			Type:                     discordgo.ChatApplicationCommand,
 			Name:                     "create-system-user",
 			Description:              "管理者ユーザーを登録する",
 			DefaultMemberPermissions: &admin,
 			DMPermission:             &dm,
-		},
+		}, di.createSystemUser),
 	}
 }
 
-func NewDiscordCommandInterfaces(ctx context.Context, dice *usecase.Dice, character *usecase.Character, systemUser systemUserCreator, guildIDs ...string) DiscordCommandInterfaces {
+func NewDiscordCommandInterfaces(dice *usecase.Dice, character *usecase.Character, systemUser systemUserCreator, guildIDs ...string) DiscordCommandInterfaces {
 	allowed := make(map[string]bool, len(guildIDs))
 	for _, id := range guildIDs {
 		if id = strings.TrimSpace(id); validRacingDiscordID(id) {
 			allowed[id] = true
 		}
 	}
-	return &discordCommandInterfaces{ctx: ctx, dice: dice, character: character, systemUser: systemUser, allowedGuilds: allowed}
+	return &discordCommandInterfaces{dice: dice, character: character, systemUser: systemUser, allowedGuilds: allowed}
 }
 
 func slashCommandData(i *discordgo.InteractionCreate) (discordgo.ApplicationCommandInteractionData, bool) {
@@ -102,28 +116,6 @@ func slashCommandData(i *discordgo.InteractionCreate) (discordgo.ApplicationComm
 	}
 	d, ok := i.Data.(discordgo.ApplicationCommandInteractionData)
 	return d, ok && d.CommandType == discordgo.ChatApplicationCommand
-}
-
-func (di *discordCommandInterfaces) BuildCommandHandlers() map[string]func(*discordgo.Session, *discordgo.InteractionCreate) {
-	handlers := make(map[string]func(*discordgo.Session, *discordgo.InteractionCreate))
-	bind := func(name string, run func(*commandRequest)) {
-		handlers[name] = func(s *discordgo.Session, i *discordgo.InteractionCreate) {
-			data, ok := slashCommandData(i)
-			if !ok || data.Name != name || s == nil {
-				return
-			}
-			r := &commandRequest{ctx: di.ctx, session: s, interaction: i.Interaction, data: data}
-			if !validRacingDiscordID(i.ID) || !validRacingDiscordID(i.AppID) || i.Token == "" {
-				r.logFailure("interaction")
-				return
-			}
-			run(r)
-		}
-	}
-	bind("dice", di.rollDice)
-	bind("generate-character", di.generateCharacter)
-	bind("create-system-user", di.createSystemUser)
-	return handlers
 }
 
 // SDK の StringValue は型が異なると panic するため、選択肢の名前・型・個数も確認する。

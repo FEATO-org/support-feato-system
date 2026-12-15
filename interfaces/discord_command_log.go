@@ -11,16 +11,16 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
-// DiscordCommandFields はコマンド登録・旧スコープ整理の安全な診断項目だけを返す。
+// DiscordCommandFields はコマンド同期・終了時削除の安全な診断項目だけを返す。
 // Discordから取得した名前やエラー文字列、URL、応答本文をそのまま出力しない。
 func DiscordCommandFields(operation, command string, elapsed time.Duration, err error) string {
 	switch operation {
-	case "create", "list", "delete":
+	case "create", "list", "overwrite", "delete":
 	default:
 		operation = "unknown"
 	}
 	switch command {
-	case "race", "fgb", "race-admin", "dice", "generate-character", "create-system-user", "race,fgb":
+	case "all", "core", "race", "fgb", "race-admin", "dice", "generate-character", "create-system-user", "race,fgb":
 	default:
 		command = "unknown"
 	}
