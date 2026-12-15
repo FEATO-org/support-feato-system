@@ -30,6 +30,8 @@ func racingLimitLabel(limit int64) string {
 	return strconv.FormatInt(limit, 10)
 }
 
+const quinellaCondition = "選んだ2頭が1・2着なら的中（順不同）"
+
 func standardName(kind string) string {
 	switch kind {
 	case "win", "":
@@ -70,8 +72,8 @@ func standardSelection(card usecase.PublicRacingCard, kind string, selection []i
 		separator = "→"
 	}
 	label := strings.Join(entries, separator)
-	// 長い馬名で選択欄から3頭目の馬番が欠落する場合だけ、馬番に絞る。
-	if len(entries) == 3 && limitRacingOption(standardName(kind)+" "+label) != standardName(kind)+" "+label {
+	// 長い馬名で選択欄から相手の馬番が欠落する場合だけ、馬番に絞る。
+	if (len(entries) == 3 || kind == "quinella" && len(entries) == 2) && limitRacingOption(standardName(kind)+" "+label) != standardName(kind)+" "+label {
 		for i, entry := range selected {
 			entries[i] = fmt.Sprintf("%d番", entry.Number)
 		}
@@ -423,6 +425,12 @@ func (s *RacingDiscord) standardPreview(view usecase.RacingTicketManagement, p r
 			return "", nil, usecase.ErrFinanceState
 		}
 		message += fmt.Sprintf("｜%d着以内", places)
+	}
+	if p.kind == "quinella" {
+		message += "\n" + quinellaCondition + "。"
+		if old > 0 && p.alias == "buy" {
+			message += fmt.Sprintf("逆順でも同じ買い目です。券%dを増額します。", p.ticket)
+		}
 	}
 	buttons, err := s.prompt(s.now(), p, "確認して実行")
 	return message, buttons, err

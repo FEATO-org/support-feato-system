@@ -357,17 +357,32 @@ func (s *RacingRead) Tickets(ctx context.Context, user string, before int64) (ou
 		if err != nil {
 			return err
 		}
-		names := map[int]string{}
-		if len(rows) > 0 {
-			master, err := tx.Master()
-			if err != nil {
-				return err
-			}
-			for _, horse := range master.Horses {
-				names[horse.ID] = horse.Name
-			}
-		}
+		// 先読み用の9枚目は表示・競走参照の対象にしない。
+		cache := ticketHistoryCache{}
+		var names map[int]string
 		for _, t := range rows[:min(len(rows), RacingPageSize)] {
+			item := RacingOwnTicket{
+				ID: t.ID, RaceID: t.RaceID, Kind: string(t.Kind), RuleVersion: t.RuleVersion, Status: t.Status,
+				OddsTenths: t.OddsTenths, Stake: t.Stake, Payout: t.Payout, Created: t.Created,
+			}
+			if t.Kind == racing.TicketQuinella {
+				item.Horse, err = cache.label(tx, t)
+				if err != nil {
+					return err
+				}
+				out.Rows = append(out.Rows, item)
+				continue
+			}
+			if names == nil {
+				master, err := tx.Master()
+				if err != nil {
+					return err
+				}
+				names = make(map[int]string, len(master.Horses))
+				for _, horse := range master.Horses {
+					names[horse.ID] = horse.Name
+				}
+			}
 			ids := t.Selection
 			if len(ids) == 0 && t.HorseID != 0 {
 				ids = []int{t.HorseID}
@@ -380,10 +395,8 @@ func (s *RacingRead) Tickets(ctx context.Context, user string, before int64) (ou
 			if t.Kind.Ordered() {
 				separator = "→"
 			}
-			out.Rows = append(out.Rows, RacingOwnTicket{
-				ID: t.ID, RaceID: t.RaceID, Horse: strings.Join(horses, separator), Kind: string(t.Kind), RuleVersion: t.RuleVersion, Status: t.Status,
-				OddsTenths: t.OddsTenths, Stake: t.Stake, Payout: t.Payout, Created: t.Created,
-			})
+			item.Horse = strings.Join(horses, separator)
+			out.Rows = append(out.Rows, item)
 		}
 		if len(rows) > RacingPageSize {
 			out.Next = rows[RacingPageSize-1].ID

@@ -19,6 +19,11 @@ type LinkedPriceBin struct {
 	Events, Hits, AtCap, SafetyClips int64
 	Probability, ExpectedTenths      float64
 	ReturnedTenths                   int64
+	// 馬連の比較専用。従来の三連単レポートの形式・ハッシュを維持する。
+	Base90Tenths    int64   `json:",omitempty"`
+	UnroundedTenths float64 `json:",omitempty"`
+	Even            int64   `json:",omitempty"`
+	PlusOne         int64   `json:",omitempty"`
 }
 
 type LinkedAccountSample struct {
@@ -26,6 +31,7 @@ type LinkedAccountSample struct {
 	Loan, Repaid, Debt, Available, RoleWeeks   int64
 	Weeks, Low, High                           int64
 	Gross                                      map[int64]int64
+	AccountROI                                 []float64 `json:",omitempty"`
 }
 
 type LinkedSample struct {
@@ -47,6 +53,7 @@ type linkedQuote struct {
 }
 
 type linkedStrategy struct {
+	budget           int64
 	accounts         [20]StandardEconomicAgent
 	previous         [20]int64
 	weeks, low, high int64
@@ -54,15 +61,26 @@ type linkedStrategy struct {
 }
 
 type linkedCap struct {
+	market  racing.StandardKind
 	ceiling int
 	bins    map[string]LinkedPriceBin
 	plans   map[string]*linkedStrategy
 }
 
-func newLinkedCap(ceiling int) *linkedCap {
-	c := &linkedCap{ceiling: ceiling, bins: map[string]LinkedPriceBin{}, plans: map[string]*linkedStrategy{}}
-	for _, name := range []string{"random", "top", "tail", "winPlace", "mixed", "four", "five", "topMixed"} {
-		p := &linkedStrategy{gross: map[int64]int64{}}
+func newLinkedCap(market racing.StandardKind, ceiling int) *linkedCap {
+	c := &linkedCap{market: market, ceiling: ceiling, bins: map[string]LinkedPriceBin{}, plans: map[string]*linkedStrategy{}}
+	names := []string{"random", "top", "tail", "winPlace", "mixed", "four", "topMixed"}
+	if market == racing.TicketTrifecta {
+		names = append(names, "five")
+	} else {
+		names = append(names, "random300", "four300")
+	}
+	for _, name := range names {
+		p := &linkedStrategy{gross: map[int64]int64{}, budget: fgb.StandardStakeLimit}
+		if name == "random300" || name == "four300" {
+			// 金額枠だけの感度分析。形式2の過去価格を再計算しない。
+			p.budget = fgb.LegacyStakeLimit
+		}
 		for i := range p.accounts {
 			p.accounts[i].Balance.Available = fgb.InitialGrant().Available
 		}
@@ -86,6 +104,9 @@ func (c *linkedCap) sample() LinkedSample {
 			row.Debt += a.Balance.Debt
 			row.Available += a.Balance.Available
 			row.RoleWeeks += a.Role.Total
+			if c.market != racing.TicketTrifecta && a.Stake > 0 {
+				row.AccountROI = append(row.AccountROI, 100*float64(a.Payout)/float64(a.Stake))
+			}
 		}
 		s.Strategies[name] = row
 	}
@@ -113,7 +134,7 @@ func (c *linkedCap) observe(keys []string, prob float64, q linkedQuote, raw int)
 	}
 }
 
-func (p *linkedStrategy) play(i int, at time.Time, opening time.Time, cap int, plan []linkedQuote) error {
+func (p *linkedStrategy) play(i int, at time.Time, opening time.Time, cap *linkedCap, plan []linkedQuote) error {
 	a := &p.accounts[i]
 	apply := func(d fgb.Delta) error {
 		var err error
@@ -131,13 +152,13 @@ func (p *linkedStrategy) play(i int, at time.Time, opening time.Time, cap int, p
 	}
 	if len(plan) > 0 {
 		// 不足時は末尾の点数を減らし、全額を同じ枠内で10単位均等配分。
-		budget := min(fgb.StandardStakeLimit, a.Balance.Available)
+		budget := min(p.budget, a.Balance.Available)
 		n := min(len(plan), int(budget/fgb.StakeUnit))
 		if n == 0 {
 			a.Insufficient++
 		} else {
 			per := budget / int64(n) / fgb.StakeUnit * fgb.StakeUnit
-			if !fgb.ValidStakeForLimit(per, fgb.StandardStakeLimit) || per*int64(n) > fgb.StandardStakeLimit {
+			if !fgb.ValidStakeForLimit(per, fgb.StandardStakeLimit) || per*int64(n) > p.budget {
 				return ErrFinanceInvariant
 			}
 			for range n {
@@ -152,8 +173,8 @@ func (p *linkedStrategy) play(i int, at time.Time, opening time.Time, cap int, p
 				d := fgb.Forfeit(per)
 				if q.hit {
 					maximum := q.rule.MaxTenths
-					if q.rule.Kind == racing.TicketTrifecta {
-						maximum = cap
+					if q.rule.Kind == cap.market {
+						maximum = cap.ceiling
 					}
 					payout, err := fgb.PayoutForStandardContract(per, min(maximum, q.tenths), q.rule.MinTenths, maximum, fgb.StandardStakeLimit)
 					if err != nil {
@@ -226,8 +247,13 @@ func AnalyzeTrifecta(in io.Reader) (LinkedStudy, error) {
 			return report, err
 		}
 		report.Digests[id] = racing.StandardProfileDigest(id)
-		caps = append(caps, newLinkedCap(spec.TrifectaCeiling))
+		caps = append(caps, newLinkedCap(racing.TicketTrifecta, spec.TrifectaCeiling))
 	}
+	return analyzeLinked(in, report, profile, racing.TicketTrifecta, caps)
+}
+
+// 同じ14枠・実着順・口座系列で比較する。価格の上限変更は対象券種の試算に限定する。
+func analyzeLinked(in io.Reader, report LinkedStudy, profile racing.StandardProfile, focus racing.StandardKind, caps []*linkedCap) (LinkedStudy, error) {
 	spec, err := racing.StandardProfileSpecification(profile)
 	if err != nil {
 		return report, err
@@ -248,7 +274,7 @@ func AnalyzeTrifecta(in io.Reader) (LinkedStudy, error) {
 			return fmt.Errorf("expected consecutive 14-slot schedule at race %d", index)
 		}
 		snapshot := racing.OddsSnapshot{Version: racing.OddsVersion, RaceID: "study", Entries: race.Entries}
-		sales := racing.StandardSales{MultiWin: true, Place: true, Quinella: true, Exacta: true, Trifecta: true}
+		sales := racing.StandardSales{MultiWin: true, Place: true, Quinella: true, Exacta: true, Trifecta: focus == racing.TicketTrifecta}
 		if err := racing.FreezeCertifiedOdds(&snapshot, sales, profile); err != nil {
 			return err
 		}
@@ -282,12 +308,35 @@ func AnalyzeTrifecta(in io.Reader) (LinkedStudy, error) {
 		for _, price := range snapshot.Standard.Prices {
 			rule := rules[price.Kind]
 			q := linkedQuote{rule, price.Tenths, rule.Hit(price.Selection, race.Finish)}
-			if price.Kind == racing.TicketTrifecta {
-				i := len(markets[price.Kind])
-				if i >= len(d.Third) || d.Third[i].Horses != [3]int(price.Selection) {
-					return ErrFinanceInvariant
+			if price.Kind == focus {
+				var p float64
+				keys := []string{"all", field, division}
+				if focus == racing.TicketTrifecta {
+					i := len(markets[price.Kind])
+					if i >= len(d.Third) || d.Third[i].Horses != [3]int(price.Selection) {
+						return ErrFinanceInvariant
+					}
+					p = d.Third[i].Probability
+					pop := "other"
+					if d.Third[i].Horses == top3 {
+						pop = "favorite123"
+					} else if price.Selection[0] == top3[0] {
+						pop = "favoriteFirst"
+					}
+					raw, err := racing.PriceTenths(p, spec.TrifectaCoefficient, 11, spec.TrifectaCeiling)
+					if err != nil {
+						return err
+					}
+					keys = append(keys, pop, linkedBand(p))
+					for _, cap := range caps {
+						cap.observe(keys, p, q, raw)
+					}
+				} else {
+					p, err = observeQuinella(d, spec, snapshot.Standard.Certificate, price, &q, top3, keys, caps)
+					if err != nil {
+						return err
+					}
 				}
-				p := d.Third[i].Probability
 				sum += p
 				if q.hit {
 					hits++
@@ -298,24 +347,14 @@ func AnalyzeTrifecta(in io.Reader) (LinkedStudy, error) {
 				if p < lowest {
 					lowest, worst = p, q
 				}
-				pop := "other"
-				if d.Third[i].Horses == top3 {
-					pop = "favorite123"
-				} else if price.Selection[0] == top3[0] {
-					pop = "favoriteFirst"
-				}
-				raw, err := racing.PriceTenths(p, spec.TrifectaCoefficient, 11, spec.TrifectaCeiling)
-				if err != nil {
-					return err
-				}
-				keys := []string{"all", field, division, pop, linkedBand(p)}
-				for _, cap := range caps {
-					cap.observe(keys, p, q, raw)
-				}
 			}
 			markets[price.Kind] = append(markets[price.Kind], q)
 		}
-		if hits != 1 || math.Abs(sum-1) > 1e-12 || len(markets[racing.TicketTrifecta]) != len(d.Third) {
+		expected := len(d.Third)
+		if focus == racing.TicketQuinella {
+			expected = len(d.Second) / 2
+		}
+		if hits != 1 || math.Abs(sum-1) > 1e-12 || len(markets[focus]) != expected {
 			return ErrFinanceInvariant
 		}
 		if len(markets[racing.TicketWin]) == 0 || len(markets[racing.TicketQuinella]) == 0 || len(markets[racing.TicketExacta]) == 0 ||
@@ -328,18 +367,30 @@ func AnalyzeTrifecta(in io.Reader) (LinkedStudy, error) {
 		}
 		for i := range 20 {
 			participate := rng.IntN(10) != 0
-			win, tri := draw(racing.TicketWin), draw(racing.TicketTrifecta)
+			win := draw(racing.TicketWin)
+			// 三連単を発売しない比較でも同じ乱数位置から複勝・馬連・馬単を抽選。
+			third := rng.IntN(len(d.Third))
 			wp := []linkedQuote{win}
 			if len(markets[racing.TicketPlace]) > 0 {
 				wp = append(wp, draw(racing.TicketPlace))
 			}
 			// 追加した券が他の混合条件の同じ配列を上書きしないようにする。
 			wp = wp[:len(wp):len(wp)]
-			four := append(wp, draw(racing.TicketQuinella), draw(racing.TicketExacta))
+			pair, ordered := draw(racing.TicketQuinella), draw(racing.TicketExacta)
+			four := append(wp, pair, ordered)
+			selected := pair
+			if focus == racing.TicketTrifecta {
+				selected = markets[focus][third]
+			}
 			plans := map[string][]linkedQuote{
-				"random": {tri}, "top": {best}, "tail": {worst},
-				"winPlace": wp, "mixed": append(wp, tri), "topMixed": append(wp, best),
-				"four": four, "five": append(four, tri),
+				"random": {selected}, "top": {best}, "tail": {worst},
+				"winPlace": wp, "mixed": append(wp, selected), "topMixed": append(wp, best),
+				"four": four,
+			}
+			if focus == racing.TicketTrifecta {
+				plans["five"] = append(four, selected)
+			} else {
+				plans["random300"], plans["four300"] = plans["random"], four
 			}
 			for _, cap := range caps {
 				for name, p := range cap.plans {
@@ -347,7 +398,7 @@ func AnalyzeTrifecta(in io.Reader) (LinkedStudy, error) {
 					if !participate {
 						plan = nil
 					}
-					if err := p.play(i, at, opening, cap.ceiling, plan); err != nil {
+					if err := p.play(i, at, opening, cap, plan); err != nil {
 						return err
 					}
 				}
