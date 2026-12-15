@@ -66,7 +66,7 @@ func TestPaperMariaDB(t *testing.T) {
 			Type: discordgo.InteractionMessageComponent, Data: data,
 			Message: &discordgo.Message{ChannelID: "200", GuildID: "100", Components: rows},
 		}}
-		want := 3 // DB時刻・対象競走・履歴。頭数・担当者数に依存しない。
+		want := 4 // DB時刻・対象競走・通常履歴・生成履歴。頭数・担当者数に依存しない。
 		if !public {
 			event.Message.Flags = discordgo.MessageFlagsEphemeral
 			want++ // 期限・本人・競走固定の永続トークン照合

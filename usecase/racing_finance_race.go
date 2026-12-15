@@ -198,26 +198,9 @@ func (s *RacingFinance) freezeRace(tx RacingFinanceTx, r *FinanceRace, planned r
 		return err
 	}
 	r.MasterVersion = master.Version
-	in := racing.EngineInput{
-		RaceID: r.ID, Race: planned, EngineVersion: racing.EngineVersion, ConfigVersion: racing.EngineConfigVersion2,
-	}
-	in.Seed, err = s.raceSeed()
+	engineSeed, err := s.raceSeed()
 	if err != nil {
 		return err
-	}
-	for _, c := range master.Courses {
-		if c.ID == planned.CourseID {
-			in.Course = c
-			break
-		}
-	}
-	horses := make(map[int]racing.Horse, len(master.Horses))
-	for _, h := range master.Horses {
-		horses[h.ID] = h
-	}
-	trainers := make(map[int]racing.Trainer, len(master.Trainers))
-	for _, t := range master.Trainers {
-		trainers[t.ID] = t
 	}
 	ids := make([]int, 0, len(planned.Entries))
 	for _, e := range planned.Entries {
@@ -227,31 +210,14 @@ func (s *RacingFinance) freezeRace(tx RacingFinanceTx, r *FinanceRace, planned r
 	if err != nil {
 		return err
 	}
-	for _, e := range planned.Entries {
-		h, ok := horses[e.HorseID]
-		t, knownTrainer := trainers[h.TrainerID]
-		if !ok || !knownTrainer {
-			return ErrFinanceInvariant
-		}
-		var prior *time.Time
-		if value, exists := previous[h.ID]; exists {
-			prior = &value
-		}
-		seed, err := s.raceSeed()
-		if err != nil {
-			return err
-		}
-		snapshot, err := racing.DrawSlotCondition(planned.Start, prior, t.Traits, seed)
-		if err != nil {
-			return err
-		}
-		in.Entries = append(in.Entries, racing.EngineEntry{Horse: h, Trainer: t, Number: e.Number, Condition: snapshot.Condition})
-		r.Conditions = append(r.Conditions, FinanceCondition{HorseID: h.ID, PreviousStart: previous[h.ID], Seed: seed, Snapshot: snapshot})
-	}
-	odds, err := racing.CalculateOdds(in)
+	// 従来通りエンジン用を先に、調子用は出走表の順に取得。発売設定は通常開催だけに適用する。
+	frozen, err := freezeRacingInput(master, r.ID, planned, engineSeed, previous, func(int) (int64, error) {
+		return s.raceSeed()
+	})
 	if err != nil {
 		return err
 	}
+	odds := frozen.Odds
 	if settings, ok := tx.(interface {
 		StandardSales() (racing.StandardSales, error)
 	}); ok {
@@ -270,7 +236,7 @@ func (s *RacingFinance) freezeRace(tx RacingFinanceTx, r *FinanceRace, planned r
 			return ErrFinanceState
 		}
 	}
-	r.Input, r.Odds = &in, &odds
+	r.Input, r.Conditions, r.Odds = &frozen.Input, frozen.Conditions, &odds
 	return nil
 }
 
