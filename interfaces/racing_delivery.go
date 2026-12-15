@@ -17,6 +17,8 @@ import (
 
 var errRacingWeeklyTooLong = errors.New("weekly report exceeds one message; pagination required")
 
+const racingReminderHeading = "**締切30分前のご案内**\n"
+
 type racingDeliveryReader interface {
 	Card(context.Context, string) (usecase.PublicRacingCard, error)
 	WeeklyFor(context.Context, string) (usecase.RacingWeekly, error)
@@ -262,7 +264,7 @@ func (w *RacingDeliveryWorker) deliver(ctx context.Context, j usecase.RacingDeli
 			}
 			content = racingCard(card)
 			if j.Kind == "reminder" {
-				content = "**締切30分前のご案内**\n" + content
+				content = racingReminderHeading + content
 			}
 		}
 	case "race_pnl", "race_pnl_page":

@@ -36,6 +36,16 @@ type CandidateReport struct {
 // against shared actual outcomes. The price table was already certified by
 // FreezeCertifiedOdds; no certificate depends on actual finishing order.
 func AnalyzeCertifiedCandidates(in io.Reader, model, caps string) (CandidateReport, error) {
+	return analyzeCertifiedCandidates(in, model, caps, false)
+}
+
+// AnalyzeCertifiedPlace は既存の検証データと価格証明を共用し、複勝の実際の
+// 発売倍率ごとに集計する。過去の candidate 出力とそのハッシュは変えない。
+func AnalyzeCertifiedPlace(in io.Reader, model, caps string) (CandidateReport, error) {
+	return analyzeCertifiedCandidates(in, model, caps, true)
+}
+
+func analyzeCertifiedCandidates(in io.Reader, model, caps string, placeDetail bool) (CandidateReport, error) {
 	report := CandidateReport{Model: model, Caps: caps, Bins: make(map[string]*CandidateBin), Unavailable: make(map[string]int64), UnavailableReasons: make(map[string]int64)}
 	profile, err := racing.NewStandardProfile(model, caps)
 	if err != nil {
@@ -103,6 +113,8 @@ func AnalyzeCertifiedCandidates(in io.Reader, model, caps string) (CandidateRepo
 				return prices[i].Tenths < prices[j].Tenths
 			})
 			coefficient := spec.PriceCoefficient(kind)
+			var placeMass float64
+			var placed int
 			for rank, price := range prices {
 				p, err := distribution.Probability(kind, price.Selection, rule.Places)
 				if err != nil {
@@ -126,6 +138,24 @@ func AnalyzeCertifiedCandidates(in io.Reader, model, caps string) (CandidateRepo
 				}
 				keys := []string{fmt.Sprintf("%s/all", kind), fmt.Sprintf("%s/field/%d", kind, len(ids)),
 					fmt.Sprintf("%s/division/%d", kind, race.Division), fmt.Sprintf("%s/probability/%d", kind, min(int(p*10), 9)), fmt.Sprintf("%s/rank/%s", kind, band)}
+				if kind == racing.TicketPlace {
+					placeMass += p
+					if won {
+						placed++
+					}
+					if placeDetail {
+						group := "regular"
+						switch price.Tenths {
+						case 10:
+							group = "even"
+						case 11:
+							group = "plus-one"
+						case rule.MaxTenths:
+							group = "cap"
+						}
+						keys = append(keys, "place/price/"+group)
+					}
+				}
 				nominal := oldWin[price.Selection[0]]
 				if kind != racing.TicketWin {
 					nominal, err = racing.PriceTenths(p, coefficient, 11, rule.MaxTenths)
@@ -173,6 +203,11 @@ func AnalyzeCertifiedCandidates(in io.Reader, model, caps string) (CandidateRepo
 						bin.ReductionTenths += int64(nominal - price.Tenths)
 					}
 				}
+			}
+			// 全競走を合算して相殺せず、発売した競走ごとに予測と実着順を照合する。
+			if kind == racing.TicketPlace && (len(prices) != len(ids) || placed != rule.Places ||
+				math.Abs(placeMass-float64(rule.Places)) > 1e-12) {
+				return fmt.Errorf("race %d: inconsistent place market: mass %.15g, hits %d, places %d", report.Races, placeMass, placed, rule.Places)
 			}
 		}
 		return nil

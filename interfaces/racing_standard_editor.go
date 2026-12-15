@@ -307,12 +307,12 @@ func (s *RacingDiscord) standardEditor(view usecase.RacingTicketManagement, p ra
 		return text, append(components, discordgo.ActionsRow{Components: []discordgo.MessageComponent{manage}}), nil
 	}
 	text += "**" + standardName(p.kind) + "**"
-	if p.kind == "place" && card.Standard != nil {
-		for _, rule := range card.Standard.Rules {
-			if string(rule.Kind) == p.kind {
-				text += fmt.Sprintf("（%d着以内で的中）", rule.Places)
-			}
+	if p.kind == "place" {
+		places := frozenPlaceRanks(card)
+		if places == 0 {
+			return "", nil, usecase.ErrFinanceState
 		}
+		text += fmt.Sprintf("（%d着以内で的中）", places)
 	}
 	text += "\n馬番と金額を選択してください。金額は今回の追加購入額です。"
 	var first, second int
