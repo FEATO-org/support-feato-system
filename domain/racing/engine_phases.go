@@ -59,6 +59,10 @@ func startPhase(in EngineInput, out *EngineResult, runners []*engineRunner) {
 	snapshot(out, "start", runners)
 }
 func earlyPhase(in EngineInput, out *EngineResult, runners []*engineRunner) {
+	earlyPhaseWithGateScore(in, out, runners, nil)
+}
+
+func earlyPhaseWithGateScore(in EngineInput, out *EngineResult, runners []*engineRunner, score func(number, field, style int) float64) {
 	// Determine moves from original groups, then place every runner simultaneously.
 	config := configForVersion(in.ConfigVersion)
 	for _, r := range runners {
@@ -69,6 +73,9 @@ func earlyPhase(in EngineInput, out *EngineResult, runners []*engineRunner) {
 		}
 		if trait(r.traits, "position") {
 			r.evaluation += 3
+		}
+		if score != nil {
+			r.evaluation += score(r.entry.Number, len(runners), r.primary)
 		}
 	}
 	top := [2]float64{math.Inf(-1), math.Inf(-1)}
@@ -139,6 +146,11 @@ func earlyPhase(in EngineInput, out *EngineResult, runners []*engineRunner) {
 		// Moving changes the applicable style aptitude. Retain the same noise and
 		// course components while ranking against the final group.
 		r.evaluation += engineEarlyStyle * float64(r.entry.Horse.Style[r.style]-r.entry.Horse.Style[r.primary])
+		if score != nil && r.style != r.primary {
+			// 脱落判定に使った第一脚質の枠順補正を実脚質に置き換える。
+			r.evaluation += score(r.entry.Number, len(runners), r.style) -
+				score(r.entry.Number, len(runners), r.primary)
+		}
 	}
 	group := 0
 	for style := 0; style < 4; style++ {
