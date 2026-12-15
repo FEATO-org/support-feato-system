@@ -132,6 +132,11 @@ func weeklyBonusTotals(tx RacingFinanceTx, week string) (map[string]RacingTotals
 	if err != nil {
 		return nil, err
 	}
+	w5, err := weeklyWin5(tx, week)
+	if err != nil {
+		return nil, err
+	}
+	tickets = append(tickets, w5...)
 	totals := map[string]RacingTotals{}
 	for _, ticket := range tickets {
 		total := totals[ticket.User]
@@ -145,7 +150,12 @@ func weeklyBonusTotals(tx RacingFinanceTx, week string) (map[string]RacingTotals
 
 func prepareWeeklyBonus(tx RacingFinanceTx, week string) (*WeeklyBonusSummary, map[string]RacingTotals, error) {
 	policy, err := loadWeeklyBonusPolicy(tx)
-	if err != nil || policy.Rule == "" || week < policy.StartWeek {
+	if err != nil {
+		return nil, nil, err
+	}
+	if policy.Rule == "" || week < policy.StartWeek {
+		// 報奨OFFでも通常週次と参加・離脱による先行週次の双方で検査する。
+		_, err = weeklyWin5(tx, week)
 		return nil, nil, err
 	}
 	totals, err := weeklyBonusTotals(tx, week)

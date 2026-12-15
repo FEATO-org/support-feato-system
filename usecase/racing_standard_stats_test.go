@@ -20,6 +20,10 @@ func (f standardRankFixture) View(_ context.Context, work func(RacingReadSnapsho
 	return work(f)
 }
 
+func (f standardRankFixture) WalkWin5Tickets(RacingPeriod, string, func(Win5FinalTicket) error) error {
+	return nil
+}
+
 func (f standardRankFixture) Accounts() ([]FinanceAccount, error) {
 	return f.accounts, nil
 }

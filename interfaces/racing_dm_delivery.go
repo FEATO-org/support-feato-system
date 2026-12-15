@@ -97,11 +97,31 @@ func (w *RacingDMWorker) deliver(ctx context.Context, j usecase.RacingDMJob) err
 			return err
 		}
 	}
-	settlement, err := w.Reader.SettlementForRace(ctx, j.RaceID)
-	if err != nil {
-		return err
+	var content string
+	var settlement usecase.RacingSettlement
+	_, win5Err := usecase.Win5Week(j.RaceID)
+	if win5Err == nil {
+		reader, ok := w.Reader.(interface {
+			Win5(context.Context, string, string, string) (usecase.Win5View, error)
+		})
+		if !ok {
+			return ErrRacingDeliveryPermission
+		}
+		v, err := reader.Win5(ctx, w.Guild, j.User, j.RaceID)
+		if err != nil {
+			return err
+		}
+		if !v.Final || v.Ticket.ID <= 0 || v.ID != j.RaceID {
+			return ErrRacingDeliveryPermission
+		}
+		content = renderWin5(v)
+	} else {
+		settlement, err = w.Reader.SettlementForRace(ctx, j.RaceID)
+		if err != nil {
+			return err
+		}
+		content, err = racingDMContent(settlement, j.User)
 	}
-	content, err := racingDMContent(settlement, j.User)
 	if err != nil {
 		return err
 	}
@@ -114,6 +134,9 @@ func (w *RacingDMWorker) deliver(ctx context.Context, j usecase.RacingDMJob) err
 			return ErrRacingDeliveryPermission
 		}
 		if message.Content != content {
+			if win5Err == nil {
+				return ErrRacingDeliveryPermission
+			}
 			// 旧版で送信済みなら枚数を追記する前の形式とも完全一致で照合する。再送はしない。
 			legacy, err := renderRacingDM(settlement, j.User, false)
 			if err != nil || message.Content != legacy {

@@ -17,6 +17,12 @@ type bonusFinanceFixture struct {
 	writes []FinanceLedgerEntry
 }
 
+func (f *bonusFinanceFixture) Win5Event(string) (Win5Event, error) {
+	return Win5Event{}, ErrFinanceMissing
+}
+func (f *bonusFinanceFixture) Receipt(string) (FinanceReceipt, error) {
+	return FinanceReceipt{}, ErrFinanceMissing
+}
 func (f *bonusFinanceFixture) WeeklyBonusTickets(string) ([]FinanceTicket, error) { return f.rows, nil }
 func (f *bonusFinanceFixture) Now() time.Time                                     { return time.Unix(3, 0) }
 func (f *bonusFinanceFixture) AppendLedger(l FinanceLedgerEntry) error {

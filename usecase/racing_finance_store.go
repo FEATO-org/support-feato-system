@@ -30,6 +30,7 @@ type RacingFinanceStore interface {
 }
 
 type RacingFinanceTx interface {
+	Win5Transactions
 	Now() time.Time
 	Master() (racing.Master, error)
 	Schedule(week string) (racing.Schedule, error)

@@ -1,0 +1,505 @@
+{
+  "First": 25001,
+  "Last": 25015,
+  "SchedulesSHA": "809284c3285c79b94d3baec742d48be1141ccecd5bc69c6bc7e9f337212c0b5a",
+  "Report": {
+    "52": {
+      "Completed": 780,
+      "Cancelled": 0,
+      "Uniform": {
+        "N": 78000,
+        "Hits": 3,
+        "Repeated": 10304,
+        "RepeatHits": 1,
+        "Expected": 6.106626808580949,
+        "RepeatExpected": 0.9137980299159311,
+        "Pay10": [
+          7500,
+          23727,
+          128286
+        ]
+      },
+      "Concentrated": {
+        "N": 780,
+        "Hits": 6,
+        "Repeated": 283,
+        "RepeatHits": 2,
+        "Expected": 1.150432844148834,
+        "RepeatExpected": 0.46681681864481767,
+        "Pay10": [
+          15000,
+          33363,
+          33363
+        ]
+      },
+      "Markets": {
+        "V0-0-0": {
+          "Tickets": 0,
+          "Refunds": 0,
+          "Missed": 0,
+          "Hits": 0,
+          "Stake": 0,
+          "Paid": 0,
+          "Cash": 6732093,
+          "Debt": 14302332,
+          "Eligible": 74301,
+          "Low": 2215,
+          "High": 14,
+          "Bonus": 0,
+          "MixedStake": 3847200,
+          "MixedPaid": 4018941,
+          "MixedBonus": 0,
+          "Wealth": [
+            -27155,
+            -8900,
+            18510,
+            27880,
+            37110
+          ],
+          "Events": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "V0-100-1000": {
+          "Tickets": 69060,
+          "Refunds": 0,
+          "Missed": 5340,
+          "Hits": 280,
+          "Stake": 6101630,
+          "Paid": 14425198,
+          "Cash": 15845246,
+          "Debt": 13029914,
+          "Eligible": 74400,
+          "Low": 1714,
+          "High": 295,
+          "Bonus": 0,
+          "MixedStake": 4539410,
+          "MixedPaid": 4877290,
+          "MixedBonus": 0,
+          "Wealth": [
+            -24445,
+            -8704,
+            31950,
+            130390,
+            141680
+          ],
+          "Events": [
+            0,
+            0,
+            0,
+            100000,
+            4071750
+          ]
+        },
+        "V2-0-0": {
+          "Tickets": 0,
+          "Refunds": 0,
+          "Missed": 0,
+          "Hits": 0,
+          "Stake": 0,
+          "Paid": 0,
+          "Cash": 7599176,
+          "Debt": 14090940,
+          "Eligible": 74301,
+          "Low": 2217,
+          "High": 15,
+          "Bonus": 1131000,
+          "MixedStake": 4032360,
+          "MixedPaid": 4202936,
+          "MixedBonus": 121500,
+          "Wealth": [
+            -27110,
+            -8840,
+            19935,
+            33730,
+            45610
+          ],
+          "Events": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "V2-100-1000": {
+          "Tickets": 69151,
+          "Refunds": 0,
+          "Missed": 5249,
+          "Hits": 280,
+          "Stake": 6113680,
+          "Paid": 14653948,
+          "Cash": 17149390,
+          "Debt": 12851132,
+          "Eligible": 74400,
+          "Low": 1718,
+          "High": 295,
+          "Bonus": 1301500,
+          "MixedStake": 4638650,
+          "MixedPaid": 4971952,
+          "MixedBonus": 135500,
+          "Wealth": [
+            -24380,
+            -8381,
+            33740,
+            134130,
+            148180
+          ],
+          "Events": [
+            0,
+            0,
+            0,
+            100000,
+            4300500
+          ]
+        },
+        "V2-100-10000": {
+          "Tickets": 69151,
+          "Refunds": 0,
+          "Missed": 5249,
+          "Hits": 280,
+          "Stake": 6113680,
+          "Paid": 15699538,
+          "Cash": 18194980,
+          "Debt": 12851132,
+          "Eligible": 74400,
+          "Low": 1718,
+          "High": 295,
+          "Bonus": 1301500,
+          "MixedStake": 4638650,
+          "MixedPaid": 4971952,
+          "MixedBonus": 135500,
+          "Wealth": [
+            -24380,
+            -8381,
+            33740,
+            134940,
+            835970
+          ],
+          "Events": [
+            0,
+            0,
+            0,
+            396370,
+            4300500
+          ]
+        },
+        "V2-100-250": {
+          "Tickets": 69063,
+          "Refunds": 0,
+          "Missed": 5337,
+          "Hits": 280,
+          "Stake": 6081360,
+          "Paid": 6347500,
+          "Cash": 9386191,
+          "Debt": 13191150,
+          "Eligible": 74400,
+          "Low": 1704,
+          "High": 295,
+          "Bonus": 1294500,
+          "MixedStake": 4417800,
+          "MixedPaid": 4636428,
+          "MixedBonus": 132000,
+          "Wealth": [
+            -24380,
+            -9538,
+            21820,
+            54826,
+            64080
+          ],
+          "Events": [
+            0,
+            0,
+            0,
+            25000,
+            1200000
+          ]
+        },
+        "V2-300-1000": {
+          "Tickets": 68506,
+          "Refunds": 0,
+          "Missed": 5894,
+          "Hits": 278,
+          "Stake": 12806360,
+          "Paid": 35425384,
+          "Cash": 32945268,
+          "Debt": 14840271,
+          "Eligible": 74400,
+          "Low": 1055,
+          "High": 290,
+          "Bonus": 962500,
+          "MixedStake": 4774200,
+          "MixedPaid": 5447099,
+          "MixedBonus": 128000,
+          "Wealth": [
+            -25175,
+            -10929,
+            84345,
+            381240,
+            404480
+          ],
+          "Events": [
+            0,
+            0,
+            0,
+            111810,
+            11300250
+          ]
+        }
+      }
+    },
+    "520": {
+      "Completed": 7500,
+      "Cancelled": 300,
+      "Uniform": {
+        "N": 750000,
+        "Hits": 62,
+        "Repeated": 98593,
+        "RepeatHits": 14,
+        "Expected": 57.37498441373072,
+        "RepeatExpected": 8.27548865642799,
+        "Pay10": [
+          155000,
+          589129,
+          2699198
+        ]
+      },
+      "Concentrated": {
+        "N": 7500,
+        "Hits": 77,
+        "Repeated": 2534,
+        "RepeatHits": 34,
+        "Expected": 10.919161807694454,
+        "RepeatExpected": 4.0316887185917105,
+        "Pay10": [
+          187097,
+          406524,
+          418412
+        ]
+      },
+      "Markets": {
+        "V0-0-0": {
+          "Tickets": 0,
+          "Refunds": 0,
+          "Missed": 0,
+          "Hits": 0,
+          "Stake": 0,
+          "Paid": 0,
+          "Cash": 59741485,
+          "Debt": 149207875,
+          "Eligible": 740693,
+          "Low": 20665,
+          "High": 115,
+          "Bonus": 0,
+          "MixedStake": 49036480,
+          "MixedPaid": 52161305,
+          "MixedBonus": 0,
+          "Wealth": [
+            -276865,
+            -98490,
+            161975,
+            240870,
+            261000
+          ],
+          "Events": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "V0-100-1000": {
+          "Tickets": 660265,
+          "Refunds": 26684,
+          "Missed": 54651,
+          "Hits": 3444,
+          "Stake": 58664460,
+          "Paid": 169680808,
+          "Cash": 151548214,
+          "Debt": 108144906,
+          "Eligible": 741600,
+          "Low": 16114,
+          "High": 3549,
+          "Bonus": 0,
+          "MixedStake": 55363830,
+          "MixedPaid": 61302960,
+          "MixedBonus": 0,
+          "Wealth": [
+            -210985,
+            -32030,
+            326040,
+            842900,
+            961560
+          ],
+          "Events": [
+            0,
+            0,
+            0,
+            719520,
+            4500000
+          ]
+        },
+        "V2-0-0": {
+          "Tickets": 0,
+          "Refunds": 0,
+          "Missed": 0,
+          "Hits": 0,
+          "Stake": 0,
+          "Paid": 0,
+          "Cash": 67678701,
+          "Debt": 146689841,
+          "Eligible": 740693,
+          "Low": 20669,
+          "High": 116,
+          "Bonus": 10508500,
+          "MixedStake": 52078480,
+          "MixedPaid": 55336869,
+          "MixedBonus": 1566500,
+          "Wealth": [
+            -276450,
+            -98170,
+            166680,
+            291680,
+            314500
+          ],
+          "Events": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "V2-100-1000": {
+          "Tickets": 661328,
+          "Refunds": 26724,
+          "Missed": 53548,
+          "Hits": 3448,
+          "Stake": 58846060,
+          "Paid": 170475023,
+          "Cash": 162211418,
+          "Debt": 105302542,
+          "Eligible": 741600,
+          "Low": 16167,
+          "High": 3557,
+          "Bonus": 13419000,
+          "MixedStake": 57550780,
+          "MixedPaid": 63407731,
+          "MixedBonus": 1690500,
+          "Wealth": [
+            -206499,
+            -30930,
+            344005,
+            899355,
+            1016560
+          ],
+          "Events": [
+            0,
+            0,
+            0,
+            719520,
+            4600000
+          ]
+        },
+        "V2-100-10000": {
+          "Tickets": 661620,
+          "Refunds": 26735,
+          "Missed": 53245,
+          "Hits": 3448,
+          "Stake": 58967490,
+          "Paid": 185092444,
+          "Cash": 174419791,
+          "Debt": 103608716,
+          "Eligible": 741600,
+          "Low": 16201,
+          "High": 3559,
+          "Bonus": 13439000,
+          "MixedStake": 57555420,
+          "MixedPaid": 63511992,
+          "MixedBonus": 1690500,
+          "Wealth": [
+            -205285,
+            -29670,
+            358625,
+            906940,
+            1073980
+          ],
+          "Events": [
+            0,
+            0,
+            0,
+            849220,
+            5831008
+          ]
+        },
+        "V2-100-250": {
+          "Tickets": 660237,
+          "Refunds": 26667,
+          "Missed": 54696,
+          "Hits": 3435,
+          "Stake": 57814640,
+          "Paid": 75430795,
+          "Cash": 89125674,
+          "Debt": 122369579,
+          "Eligible": 741600,
+          "Low": 16043,
+          "High": 3536,
+          "Bonus": 13325500,
+          "MixedStake": 52940480,
+          "MixedPaid": 57257715,
+          "MixedBonus": 1607000,
+          "Wealth": [
+            -220020,
+            -60590,
+            208580,
+            603370,
+            739040
+          ],
+          "Events": [
+            0,
+            0,
+            0,
+            712140,
+            1200000
+          ]
+        },
+        "V2-300-1000": {
+          "Tickets": 659181,
+          "Refunds": 26641,
+          "Missed": 55778,
+          "Hits": 3548,
+          "Stake": 130657430,
+          "Paid": 471847657,
+          "Cash": 390630831,
+          "Debt": 114735388,
+          "Eligible": 741600,
+          "Low": 10465,
+          "High": 3656,
+          "Bonus": 10716500,
+          "MixedStake": 61904150,
+          "MixedPaid": 73223673,
+          "MixedBonus": 1660000,
+          "Wealth": [
+            -213570,
+            -39210,
+            1118610,
+            2119428,
+            2432440
+          ],
+          "Events": [
+            0,
+            0,
+            0,
+            2248500,
+            14200000
+          ]
+        }
+      }
+    }
+  }
+}

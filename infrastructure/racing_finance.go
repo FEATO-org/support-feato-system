@@ -19,6 +19,7 @@ type RacingFinanceRepository struct {
 	db               *sql.DB
 	clock            func(context.Context, *sql.Tx) (time.Time, error)
 	fixtureUnmanaged bool
+	win5Approval     *usecase.Win5Approval
 }
 
 func NewRacingFinanceRepository(db *sql.DB) *RacingFinanceRepository {
@@ -63,7 +64,7 @@ func (r *RacingFinanceRepository) Transact(ctx context.Context, work func(usecas
 	if err != nil {
 		return err
 	}
-	t := &racingFinanceTx{tx: tx, ctx: ctx, now: now, fixtureUnmanaged: r.fixtureUnmanaged, standardManifest: r.standardManifest}
+	t := &racingFinanceTx{tx: tx, ctx: ctx, now: now, fixtureUnmanaged: r.fixtureUnmanaged, standardManifest: r.standardManifest, win5Approval: r.win5Approval}
 	if _, err := tx.ExecContext(ctx, "SAVEPOINT racing_work"); err != nil {
 		return err
 	}
@@ -117,6 +118,7 @@ type racingFinanceTx struct {
 	ctx              context.Context
 	now              time.Time
 	fixtureUnmanaged bool
+	win5Approval     *usecase.Win5Approval
 }
 
 func (t *racingFinanceTx) Now() time.Time { return t.now }

@@ -33,6 +33,7 @@ type RacingReadSnapshot interface {
 	Receipt(key string) (FinanceReceipt, error)
 	WalkRaces(RacingPeriod, func(FinanceRace) error) error
 	WalkSettledTickets(RacingPeriod, string, func(FinanceTicket) error) error
+	WalkWin5Tickets(RacingPeriod, string, func(Win5FinalTicket) error) error
 	WalkLedger(RacingPeriod, string, func(RacingLedgerRow) error) error
 }
 

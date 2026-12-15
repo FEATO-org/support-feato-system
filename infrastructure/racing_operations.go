@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/FEATO-org/support-feato-system/db/sqlc"
 	"github.com/FEATO-org/support-feato-system/domain/racing"
 	"github.com/FEATO-org/support-feato-system/domain/repository"
 	"github.com/FEATO-org/support-feato-system/usecase"
@@ -223,6 +224,13 @@ func (r *RacingFinanceRepository) OperationsStatus(ctx context.Context) (out use
 				return usecase.ErrFinanceInvariant
 			}
 			out.LatestRace = usecase.PublicFinanceRaceFromStored(latest)
+			pending, err := sqlc.New(t.tx).Win5Pending(ctx, usecase.Win5ID(latest.Week))
+			if err != nil {
+				return err
+			}
+			if pending || r.win5Approval != nil && latest.Slot <= 10 && !latest.PreActivationSkip {
+				out.Win5Week = latest.Week
+			}
 			week, slot = latest.Week, latest.Slot
 			if latest.State == usecase.Settled || latest.State == usecase.Refunded {
 				if slot == 14 {

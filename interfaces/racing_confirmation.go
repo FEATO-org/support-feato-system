@@ -2,6 +2,7 @@ package interfaces
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -48,6 +49,27 @@ func (s *RacingDiscord) handlePrivatePromptButton(ctx context.Context, client Ra
 	}
 	if err != nil {
 		return privateError(err)
+	}
+	// 専用経路以外から WIN5 の確認を実行しない。逆に通常券の確認を WIN5 に流用しない。
+	d, _ := i.Data.(discordgo.MessageComponentInteractionData)
+	if strings.HasPrefix(d.CustomID, win5ControlPrefix) != strings.HasPrefix(p.action, "win5:") {
+		return privateError(errRacingPrompt)
+	}
+	if strings.HasPrefix(p.action, "win5:") {
+		if err := updater.AcknowledgeUpdate(ctx, i); err != nil {
+			return err
+		}
+		message, components, err := s.win5Prompt(ctx, p, i.ID, value)
+		if err != nil {
+			message, components = racingError(err, racingInvocation{}), nil
+			if p.action == "win5:confirm" {
+				if errors.Is(err, usecase.ErrBettingClosed) {
+					message = "WIN5は締切済みです。"
+				}
+				message += "\n/race win5 で本人券を確認してから操作を開き直してください。"
+			}
+		}
+		return client.Edit(ctx, i, message, components)
 	}
 	// 公開ページの操作も、本人の非公開ボタンを照合してから処理する。
 	if p.action == "page:"+fgbRankingPage {

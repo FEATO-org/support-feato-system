@@ -294,6 +294,47 @@ type RacingWeeklyRoleTransition struct {
 	CreatedUs     int64
 }
 
+type RacingWin5Event struct {
+	EventID     string
+	WeekStart   time.Time
+	GuildID     string
+	Contract    string
+	ContractSha string
+	OpenedUs    int64
+	CutoffUs    int64
+	FinalUs     int64
+	NotifyDm    bool
+	EventState  string
+	ResultID    sql.NullString
+	SettledUs   int64
+}
+
+type RacingWin5Leg struct {
+	EventID   string
+	Ordinal   int8
+	RaceID    string
+	ResultID  sql.NullString
+	ResultSha string
+	WinnerID  int32
+}
+
+type RacingWin5Ticket struct {
+	ID           int64
+	PurchaseID   string
+	EventID      string
+	DiscordID    string
+	Selection    string
+	PriceVersion string
+	RuleVersion  string
+	OddsTenths   int32
+	Stake        int64
+	TicketState  string
+	Active       sql.NullInt16
+	ResultID     sql.NullString
+	Payout       int64
+	CreatedUs    int64
+}
+
 type SystemUser struct {
 	ID        int64
 	DiscordID string

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/FEATO-org/support-feato-system/db/sqlc"
 	"github.com/FEATO-org/support-feato-system/usecase"
 )
 
@@ -29,7 +30,29 @@ func (r *RacingDeliveryRepository) ReconcileDM(ctx context.Context, guild string
 		AND (EXISTS (SELECT 1 FROM racing_delivery_jobs result WHERE result.kind='result' AND result.subject=race.id AND result.published_us>0)
 		OR (NOT EXISTS (SELECT 1 FROM racing_delivery_jobs result WHERE result.kind='result' AND result.subject=race.id)
 		AND s.notifications=0 AND s.updated_us<=race.result_ready_us))`, guild)
-	return err
+	if err != nil {
+		return err
+	}
+	// W5/YYYY-MM-DD は通常競走の YYYY-MM-DD/NN と重ならない。同じ本人DMの
+	// リース・送信意図記録・送信不明時の手動照合を利用する。金融取引外。
+	q := sqlc.New(r.db)
+	recipients, err := q.Win5DMRecipients(ctx, sqlc.Win5DMRecipientsParams{GuildID: guild})
+	if err != nil {
+		return err
+	}
+	if len(recipients) == 0 {
+		return nil
+	}
+	now, err := racingDatabaseTime(ctx, r.db)
+	if err != nil {
+		return err
+	}
+	for _, v := range recipients {
+		if err = q.Win5QueueDM(ctx, sqlc.Win5QueueDMParams{RaceID: v.EventID, DiscordID: v.DiscordID, CreatedUs: financeMicros(now), UpdatedUs: financeMicros(now)}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *RacingDeliveryRepository) ClaimDM(ctx context.Context, lease time.Duration) (job usecase.RacingDMJob, ok bool, err error) {
@@ -67,6 +90,10 @@ func (r *RacingDeliveryRepository) ClaimDM(ctx context.Context, lease time.Durat
 }
 
 func (r *RacingDeliveryRepository) DMEligible(ctx context.Context, j usecase.RacingDMJob, guild string) (bool, error) {
+	if _, err := usecase.Win5Week(j.RaceID); err == nil {
+		rows, err := sqlc.New(r.db).Win5DMRecipients(ctx, sqlc.Win5DMRecipientsParams{GuildID: guild, RequestedID: j.RaceID, OwnerID: j.User})
+		return len(rows) == 1 && rows[0].EventID == j.RaceID && rows[0].DiscordID == j.User, err
+	}
 	var valid bool
 	err := r.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM racing_finance_races race
 		JOIN racing_dm_settings p ON p.discord_id=? AND p.enabled=1

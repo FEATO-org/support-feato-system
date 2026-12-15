@@ -341,3 +341,54 @@ CREATE TABLE racing_weekly_delivery_pages (
   job_key VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
   content TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL
 ) ENGINE=InnoDB;
+
+CREATE TABLE racing_win5_events (
+  event_id CHAR(13) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+  week_start DATE NOT NULL UNIQUE,
+  guild_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  contract LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (JSON_VALID(contract)),
+  contract_sha CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  opened_us BIGINT NOT NULL CHECK (opened_us > 0),
+  cutoff_us BIGINT NOT NULL CHECK (cutoff_us > opened_us),
+  final_us BIGINT NOT NULL CHECK (final_us > cutoff_us),
+  notify_dm BOOLEAN NOT NULL DEFAULT FALSE,
+  event_state VARCHAR(12) NOT NULL CHECK (event_state IN ('Open','Closed','Resolving','Cancelled','Settled','Refunded')),
+  result_id CHAR(64) CHARACTER SET ascii COLLATE ascii_bin UNIQUE,
+  settled_us BIGINT NOT NULL DEFAULT 0 CHECK ((event_state IN ('Settled','Refunded') AND result_id IS NOT NULL AND settled_us >= opened_us) OR (event_state NOT IN ('Settled','Refunded') AND result_id IS NULL AND settled_us = 0)),
+  KEY ix_win5_final (final_us),
+  CONSTRAINT fk_win5_week FOREIGN KEY (week_start) REFERENCES racing_schedules(week_start)
+) ENGINE=InnoDB;
+
+CREATE TABLE racing_win5_legs (
+  event_id CHAR(13) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  ordinal TINYINT NOT NULL CHECK (ordinal BETWEEN 1 AND 5),
+  race_id CHAR(13) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
+  result_id VARCHAR(22) CHARACTER SET ascii COLLATE ascii_bin UNIQUE,
+  result_sha CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+  winner_id INT NOT NULL DEFAULT 0 CHECK ((result_id IS NULL AND result_sha = '' AND winner_id = 0) OR (result_id IS NOT NULL AND result_sha <> '' AND winner_id >= 0)),
+  PRIMARY KEY (event_id, ordinal),
+  CONSTRAINT fk_win5_leg_event FOREIGN KEY (event_id) REFERENCES racing_win5_events(event_id),
+  CONSTRAINT fk_win5_leg_result FOREIGN KEY (result_id) REFERENCES racing_finance_races(result_id)
+) ENGINE=InnoDB;
+
+CREATE TABLE racing_win5_tickets (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  purchase_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
+  event_id CHAR(13) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  discord_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  selection LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (JSON_VALID(selection)),
+  price_version VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  rule_version VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  odds_tenths INT NOT NULL CHECK (odds_tenths BETWEEN 11 AND 10000),
+  stake BIGINT NOT NULL CHECK (stake BETWEEN 10 AND 100 AND stake % 10 = 0),
+  ticket_state VARCHAR(12) NOT NULL CHECK (ticket_state IN ('open','cancelled','replaced','lost','won','refunded')),
+  active TINYINT NULL CHECK ((ticket_state = 'open' AND active IS NOT NULL AND active = 1) OR (ticket_state <> 'open' AND active IS NULL)),
+  result_id CHAR(64) CHARACTER SET ascii COLLATE ascii_bin,
+  payout BIGINT NOT NULL DEFAULT 0 CHECK (payout BETWEEN 0 AND 100000 AND ((ticket_state IN ('won','lost','refunded') AND result_id IS NOT NULL) OR (ticket_state NOT IN ('won','lost','refunded') AND result_id IS NULL AND payout = 0))),
+  created_us BIGINT NOT NULL CHECK (created_us > 0),
+  UNIQUE KEY uq_win5_active (event_id, discord_id, active),
+  KEY ix_win5_owner (discord_id, id),
+  CONSTRAINT fk_win5_ticket_event FOREIGN KEY (event_id) REFERENCES racing_win5_events(event_id),
+  CONSTRAINT fk_win5_ticket_account FOREIGN KEY (discord_id) REFERENCES fgb_accounts(discord_id),
+  CONSTRAINT fk_win5_ticket_result FOREIGN KEY (result_id) REFERENCES racing_win5_events(result_id)
+) ENGINE=InnoDB;
