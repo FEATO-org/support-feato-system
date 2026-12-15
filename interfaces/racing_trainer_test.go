@@ -31,17 +31,20 @@ func TestTrainerDiscordPrivateRaceTabs(t *testing.T) {
 	s := NewRacingDiscord(reader, nil, "100")
 	s.now = func() time.Time { return now }
 	client := &racingFakeDiscord{}
-	if err := s.Register(t.Context(), client); err != nil {
-		t.Fatal(err)
-	}
-	registered := false
-	for _, opt := range client.registered["race"].Options {
-		if opt.Name == "trainer" {
-			registered = len(opt.Options) == 3 && opt.Options[0].Required && opt.Options[1].Name == "race-id" && opt.Options[2].Name == "period"
+	found := false
+	for _, root := range RacingDiscordCommands() {
+		if root.Name != "race" {
+			continue
+		}
+		for _, opt := range root.Options {
+			if opt.Name == "trainer" {
+				found = len(opt.Options) == 3 && opt.Options[0].Name == "id" && opt.Options[0].Required &&
+					opt.Options[1].Name == "race-id" && opt.Options[2].Name == "period"
+			}
 		}
 	}
-	if !registered {
-		t.Fatal("trainer command or options missing")
+	if !found {
+		t.Fatal("missing /race trainer options")
 	}
 	handle := func(i *discordgo.InteractionCreate, parts ...string) {
 		t.Helper()
