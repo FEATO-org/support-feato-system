@@ -9,6 +9,9 @@ import (
 	"github.com/FEATO-org/support-feato-system/usecase"
 )
 
+// 個人別の枚数を告知した新しい確認と、旧版の収支公開の確認を区別する。
+const pnlCountsApproval = "pnl_with_counts"
+
 func (r *RacingFinanceRepository) RacingPNLEnabled(ctx context.Context) (bool, error) {
 	var enabled bool
 	err := r.db.QueryRowContext(ctx, `SELECT enabled FROM racing_pnl_settings WHERE id=1`).Scan(&enabled)
@@ -21,9 +24,13 @@ func (r *RacingFinanceRepository) RacingPNLEnabled(ctx context.Context) (bool, e
 // SetRacingPNLEnabled persists the opt-in epoch with the administrative audit.
 // Repeating an already-enabled setting does not move its activation boundary.
 func (r *RacingFinanceRepository) SetRacingPNLEnabled(ctx context.Context, enabled bool, actor usecase.RacingAdminActor) error {
+	operation := "pnl_setting"
+	if enabled {
+		operation = pnlCountsApproval
+	}
 	return r.Transact(ctx, func(generic usecase.RacingFinanceTx) error {
 		t := generic.(*racingFinanceTx)
-		_, replay, err := t.validateAdmin(actor, "pnl_setting", false)
+		_, replay, err := t.validateAdmin(actor, operation, false)
 		if err != nil {
 			return err
 		}
@@ -52,6 +59,6 @@ func (r *RacingFinanceRepository) SetRacingPNLEnabled(ctx context.Context, enabl
 		if err != nil {
 			return err
 		}
-		return t.recordManagement(actor, "pnl_setting", map[string]any{"enabled": before}, map[string]any{"enabled": enabled})
+		return t.recordManagement(actor, operation, map[string]any{"enabled": before}, map[string]any{"enabled": enabled})
 	})
 }

@@ -16,6 +16,7 @@ func (w *RacingDeliveryWorker) racePNLContent(ctx context.Context, j usecase.Rac
 	pages, ok := w.Store.(interface {
 		RacePNLPage(context.Context, string) (string, bool, error)
 		PrepareRacePNLPages(context.Context, usecase.RacingDeliveryJob, []string) (string, error)
+		RacePNLCountsAnnounced(context.Context, string, string) (bool, error)
 	})
 	if !ok {
 		return "", usecase.ErrFinanceState
@@ -36,6 +37,13 @@ func (w *RacingDeliveryWorker) racePNLContent(ctx context.Context, j usecase.Rac
 	settlement, err := reader.SettlementForRace(ctx, j.Subject)
 	if err != nil {
 		return "", err
+	}
+	showCounts := false
+	if rules := settlement.Race.Standard; rules != nil && (rules.Multi || len(rules.Rules) > 1) {
+		showCounts, err = pages.RacePNLCountsAnnounced(ctx, j.Subject, w.Guild)
+		if err != nil {
+			return "", err
+		}
 	}
 	resolver, ok := w.Client.(interface {
 		Member(context.Context, string, string) (*discordgo.Member, error)
@@ -75,6 +83,10 @@ func (w *RacingDeliveryWorker) racePNLContent(ctx context.Context, j usecase.Rac
 		if settlement.Race.State == usecase.Refunded {
 			amount = "返還 0 F$"
 		}
+		// 確定券の数だけを公開する。増減額の操作回数、買い目、購入額は含めない。
+		if showCounts {
+			amount = fmt.Sprintf("%d枚｜%s", len(owner.Tickets), amount)
+		}
 		lines = append(lines, name+"　"+amount)
 	}
 	if len(lines) == 0 {
@@ -85,7 +97,7 @@ func (w *RacingDeliveryWorker) racePNLContent(ctx context.Context, j usecase.Rac
 
 func racingPNLPages(raceID string, buyers, tickets int, lines []string) []string {
 	// Reserve room for a page label on each independently delivered message.
-	header := fmt.Sprintf("**競走別収支**\n競走ID %s｜購入者 %d人｜購入 %d券", raceID, buyers, tickets)
+	header := fmt.Sprintf("**競走別収支**\n競走ID %s｜購入者 %d人｜合計 %d枚", raceID, buyers, tickets)
 	var bodies []string
 	var body strings.Builder
 	units := len(utf16.Encode([]rune(header)))

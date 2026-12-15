@@ -110,8 +110,15 @@ func (w *RacingDMWorker) deliver(ctx context.Context, j usecase.RacingDMJob) err
 		if err != nil {
 			return err
 		}
-		if message == nil || message.ID != j.MessageID || message.ChannelID != j.Channel || message.Author == nil || message.Author.ID != w.BotID || message.Content != content {
+		if message == nil || message.ID != j.MessageID || message.ChannelID != j.Channel || message.Author == nil || message.Author.ID != w.BotID {
 			return ErrRacingDeliveryPermission
+		}
+		if message.Content != content {
+			// 旧版で送信済みなら枚数を追記する前の形式とも完全一致で照合する。再送はしない。
+			legacy, err := renderRacingDM(settlement, j.User, false)
+			if err != nil || message.Content != legacy {
+				return ErrRacingDeliveryPermission
+			}
 		}
 		return nil
 	}
@@ -150,6 +157,10 @@ func (w *RacingDMWorker) deliver(ctx context.Context, j usecase.RacingDMJob) err
 }
 
 func racingDMContent(s usecase.RacingSettlement, user string) (string, error) {
+	return renderRacingDM(s, user, true)
+}
+
+func renderRacingDM(s usecase.RacingSettlement, user string, showCount bool) (string, error) {
 	var owner *usecase.RacingSettlementOwner
 	for i := range s.Owners {
 		if s.Owners[i].User == user {
@@ -208,6 +219,9 @@ func racingDMContent(s usecase.RacingSettlement, user string) (string, error) {
 		}
 	}
 	footer := fmt.Sprintf("\n購入合計 %d F$｜払戻合計 %d F$｜純収支 %+d F$", owner.Stake, owner.Payout, owner.Net)
+	if showCount {
+		footer = fmt.Sprintf("\n確定馬券 %d枚", len(owner.Tickets)) + footer
+	}
 	full := header + strings.Join(lines, "\n") + "\n" + finish + footer
 	if len(utf16.Encode([]rune(full))) <= 1990 {
 		return full, nil
@@ -216,7 +230,10 @@ func racingDMContent(s usecase.RacingSettlement, user string) (string, error) {
 	if len(utf16.Encode([]rune(full))) <= 1990 {
 		return full, nil
 	}
-	return "**馬券の精算結果** " + s.Race.ID + "\n券明細は /race tickets でご確認ください。" + footer, nil
+	if !showCount || len(utf16.Encode([]rune(header+footer))) > 1900 {
+		header = "**馬券の精算結果** " + s.Race.ID + "\n"
+	}
+	return header + "券明細は /race tickets でご確認ください。" + footer, nil
 }
 
 func (s RacingDiscordSession) OpenRacingDM(ctx context.Context, user string) (*discordgo.Channel, error) {
