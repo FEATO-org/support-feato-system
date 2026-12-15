@@ -23,6 +23,16 @@ func TestRacingStageSelection(t *testing.T) {
 	final.kinds = wideKinds
 	partialWide := final
 	final.wide = 1
+	wide := final
+	final.kinds = trioKinds
+	partialTrio := final
+	final.trio = 1
+	badTrio := final
+	badTrio.trio = -1
+	missingWide := final
+	missingWide.wide = 0
+	wrongCheck := final
+	wrongCheck.kinds = wideKinds
 	badColumn := final
 	badColumn.wide = -1
 	missingParent := final
@@ -38,13 +48,18 @@ func TestRacingStageSelection(t *testing.T) {
 		fail bool
 	}{
 		{"empty",racingSchemaState{},nil,false},
-		{"legacy",legacy,[]string{prepareStage,finalizeStage,contractStage,trifectaStage,wideStage},false},
-		{"prepared",prepared,[]string{prepareStage,finalizeStage,contractStage,trifectaStage,wideStage},false},
-		{"intermediate",intermediate,[]string{contractStage,trifectaStage,wideStage},false},
-		{"v3",v3,[]string{trifectaStage,wideStage},false},
-		{"partial",partial,[]string{trifectaStage,wideStage},false},
-		{"trifecta",trifecta,[]string{wideStage},false},
-		{"partial wide",partialWide,[]string{wideStage},false},
+		{"legacy",legacy,[]string{prepareStage,finalizeStage,contractStage,trifectaStage,wideStage,trioStage},false},
+		{"prepared",prepared,[]string{prepareStage,finalizeStage,contractStage,trifectaStage,wideStage,trioStage},false},
+		{"intermediate",intermediate,[]string{contractStage,trifectaStage,wideStage,trioStage},false},
+		{"v3",v3,[]string{trifectaStage,wideStage,trioStage},false},
+		{"partial",partial,[]string{trifectaStage,wideStage,trioStage},false},
+		{"trifecta",trifecta,[]string{wideStage,trioStage},false},
+		{"partial wide",partialWide,[]string{wideStage,trioStage},false},
+		{"wide",wide,[]string{trioStage},false},
+		{"partial trio",partialTrio,[]string{trioStage},false},
+		{"bad trio column",badTrio,nil,true},
+		{"missing wide",missingWide,nil,true},
+		{"trio flag before check",wrongCheck,nil,true},
 		{"bad wide column",badColumn,nil,true},
 		{"missing trifecta",missingParent,nil,true},
 		{"drift",drift,nil,true},
@@ -63,7 +78,7 @@ func TestRacingStageSelection(t *testing.T) {
 }
 
 func TestPackagedStageScripts(t *testing.T) {
-	for _, name := range []string{trifectaStage, wideStage} {
+	for _, name := range []string{trifectaStage, wideStage, trioStage} {
 		body, err := os.ReadFile(filepath.Join("../../db/migrations", name))
 		if err != nil { t.Fatal(err) }
 		alter, err := splitStageSQL(string(body))

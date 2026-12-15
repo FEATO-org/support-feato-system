@@ -18,6 +18,7 @@ type StandardRelease struct {
 	Place, Quinella, Exacta bool
 	Trifecta                bool   `json:",omitempty"`
 	Wide                    bool   `json:",omitempty"`
+	Trio                    bool   `json:",omitempty"`
 	PredictionEvidence      string // Optional historical metadata; not a sale gate.
 }
 
@@ -38,11 +39,11 @@ func (r StandardRelease) CanSell(kind StandardKind) bool {
 		return r.Quinella
 	case TicketExacta:
 		return r.Exacta
-	case TicketWide:
-		ceiling, _ := wideTerms(r.Profile)
-		return r.Wide && ceiling != 0
-	case TicketTrifecta:
-		return r.Trifecta && trifectaCeiling(r.Profile) != 0
+	case TicketWide, TicketTrifecta, TicketTrio:
+		spec, err := StandardProfileSpecification(r.Profile)
+		return err == nil && (kind == TicketWide && r.Wide && spec.WideCeiling != 0 ||
+			kind == TicketTrifecta && r.Trifecta && spec.TrifectaCeiling != 0 ||
+			kind == TicketTrio && r.Trio && spec.TrioCeiling != 0)
 	default:
 		return false
 	}
@@ -74,5 +75,6 @@ func (s StandardSales) PermittedBy(release StandardRelease) bool {
 		(!s.Quinella || release.CanSell(TicketQuinella)) &&
 		(!s.Exacta || release.CanSell(TicketExacta)) &&
 		(!s.Trifecta || release.CanSell(TicketTrifecta)) &&
-		(!s.Wide || release.CanSell(TicketWide))
+		(!s.Wide || release.CanSell(TicketWide)) &&
+		(!s.Trio || release.CanSell(TicketTrio))
 }

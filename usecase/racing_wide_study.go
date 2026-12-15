@@ -88,7 +88,11 @@ func observeWide(d racing.RankDistribution, sets []racing.RankOutcome, spec raci
 			pop = "favorite12"
 		}
 	}
-	keys = append(keys, pop, linkedBand(p))
+	return observeTopThreePrice(p, spec, cert, price, q, append(keys, pop, linkedBand(p)), caps)
+}
+
+// ワイド・三連複とも、通常下限とQが拮抗する高確率帯を共通の条件で観測する。
+func observeTopThreePrice(p float64, spec racing.StandardProfileSpec, cert *racing.StandardCertificate, price racing.StandardPrice, q *linkedQuote, keys []string, caps []*linkedCap) (float64, error) {
 	if p >= .5 {
 		keys = append(keys, "p>=.5")
 	}
@@ -98,7 +102,7 @@ func observeWide(d racing.RankDistribution, sets []racing.RankOutcome, spec raci
 	if p > 10.0/11 {
 		keys = append(keys, "p>10/11")
 	}
-	if _, err = observePairPrice(p, spec, cert, price, q, keys, caps); err != nil {
+	if _, err := observePairPrice(p, spec, cert, price, q, keys, caps); err != nil {
 		return 0, err
 	}
 	// Qが元返しを要求しても1.1倍に引き上げる危険と、下限なし（最低1.0倍）
@@ -108,7 +112,7 @@ func observeWide(d racing.RankDistribution, sets []racing.RankOutcome, spec raci
 		if q.hit {
 			actual := min(q.tenths, cap.ceiling)
 			all.ForcedPlusOneTenths += int64(max(11, actual))
-			floorless, err := racing.PriceTenths(p, spec.WideCoefficient, 10, cap.ceiling)
+			floorless, err := racing.PriceTenths(p, spec.PriceCoefficient(price.Kind), 10, cap.ceiling)
 			if err != nil {
 				return 0, err
 			}

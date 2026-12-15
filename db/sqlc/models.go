@@ -256,6 +256,7 @@ type RacingStandardSale struct {
 	ExactaEnabled   bool
 	TrifectaEnabled bool
 	WideEnabled     bool
+	TrioEnabled     bool
 	ProfileID       string
 	ProfileDigest   string
 }

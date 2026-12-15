@@ -18,6 +18,7 @@ const (
 	TicketExacta   StandardKind = "exacta"
 	TicketTrifecta StandardKind = "trifecta"
 	TicketWide     StandardKind = "wide"
+	TicketTrio     StandardKind = "trio"
 
 	StandardSnapshotVersion = "2"
 	StandardRuleVersion     = "1"
@@ -36,6 +37,7 @@ type StandardSales struct {
 	MultiWin, Place, Quinella, Exacta bool
 	Trifecta                          bool `json:",omitempty"`
 	Wide                              bool `json:",omitempty"`
+	Trio                              bool `json:",omitempty"`
 	Profile                           StandardProfile
 	ProfileDigest                     string
 }
@@ -84,7 +86,7 @@ func (kind StandardKind) SelectionSize() int {
 		return 1
 	case TicketQuinella, TicketExacta, TicketWide:
 		return 2
-	case TicketTrifecta:
+	case TicketTrifecta, TicketTrio:
 		return 3
 	}
 	return 0
@@ -168,6 +170,14 @@ func (r StandardRule) Hit(selection, finish []int) bool {
 			slices.Contains(finish[:3], selection[0]) && slices.Contains(finish[:3], selection[1])
 	case TicketExacta:
 		return finish[0] == selection[0] && finish[1] == selection[1]
+	case TicketTrio:
+		// 順不同でも重複馬は認めない。3着までの集合と完全一致するのは1組だけ。
+		if len(selection) != 3 || len(finish) < 3 || r.Places != 0 {
+			return false
+		}
+		a, b, c := selection[0], selection[1], selection[2]
+		return a > 0 && b > 0 && c > 0 && a != b && a != c && b != c &&
+			slices.Contains(finish[:3], a) && slices.Contains(finish[:3], b) && slices.Contains(finish[:3], c)
 	case TicketTrifecta:
 		return len(selection) == 3 && len(finish) >= 3 && slices.Equal(selection, finish[:3])
 	}
@@ -182,7 +192,7 @@ func (r StandardRule) Accepts(tenths int) bool {
 // sales contract changes. The new markets use the first evaluation profile,
 // with explicit opt-in and independent release flags.
 func FreezeStandardOdds(snapshot *OddsSnapshot, sales StandardSales) error {
-	if sales.Trifecta || sales.Wide {
+	if sales.Trifecta || sales.Wide || sales.Trio {
 		return ErrStandardTicket // 形式2に新規券種を混入させない。
 	}
 	if !sales.MultiWin && !sales.Place && !sales.Quinella && !sales.Exacta {

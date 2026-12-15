@@ -110,7 +110,7 @@ func finite(value float64) bool {
 
 func (d RankDistribution) Probability(kind StandardKind, selection []int, places int) (float64, error) {
 	selected, _, err := NormalizeStandardSelection(kind, selection)
-	if err != nil || kind == TicketPlace && places != 2 && places != 3 || kind == TicketTrifecta && places != 0 ||
+	if err != nil || kind == TicketPlace && places != 2 && places != 3 || (kind == TicketTrifecta || kind == TicketTrio) && places != 0 ||
 		kind == TicketWide && places != 3 {
 		return 0, ErrStandardTicket
 	}
@@ -118,7 +118,7 @@ func (d RankDistribution) Probability(kind StandardKind, selection []int, places
 	switch {
 	case kind == TicketWin:
 		outcomes = d.First
-	case kind == TicketPlace && places == 3, kind == TicketTrifecta, kind == TicketWide:
+	case kind == TicketPlace && places == 3, kind == TicketTrifecta, kind == TicketWide, kind == TicketTrio:
 		outcomes = d.Third
 	}
 	var sum float64
@@ -132,6 +132,25 @@ func (d RankDistribution) Probability(kind StandardKind, selection []int, places
 		return 0, ErrStandardTicket
 	}
 	return min(sum, 1), nil
+}
+
+// 三連複は全上位3着を排反な集合に分割する。丸め・上下限の適用前に
+// 全組で質量1を検査する。入力順を維持し、精算と同じHitの判定だけで集約する。
+func (d RankDistribution) trioProbabilities(selections [][]int) ([]float64, error) {
+	probabilities := make([]float64, len(selections))
+	var sum float64
+	for i, ids := range selections {
+		p, err := d.Probability(TicketTrio, ids, 0)
+		if err != nil {
+			return nil, err
+		}
+		probabilities[i] = p
+		sum += p
+	}
+	if !finite(sum) || math.Abs(sum-1) > rankTolerance {
+		return nil, ErrStandardTicket
+	}
+	return probabilities, nil
 }
 
 const rankTolerance = 1e-12
