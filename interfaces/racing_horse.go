@@ -66,7 +66,9 @@ func (s *RacingDiscord) renderHorse(scope usecase.RacingAsOf, h usecase.RacingPr
 		}
 		buttons = append(buttons, discordgo.Button{Label: tab.label, Style: discordgo.SecondaryButton, CustomID: id})
 	}
-	return s.withPaperReturn(p, body, []discordgo.MessageComponent{discordgo.ActionsRow{Components: buttons}})
+	// 担当者への遷移はこの出走表で表示した組だけに限定する。
+	p.trainer = h.TrainerID
+	return s.withEntryLinks(p, body, entryTabRows(p, buttons))
 }
 
 func horseSample(n int) string {

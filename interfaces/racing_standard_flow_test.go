@@ -187,7 +187,7 @@ func TestStandardDiscordPurchaseFlow(t *testing.T) {
 			t.Fatalf("interaction %t %v %s", ok, err, client.text)
 		}
 	}
-	public := RacingPublicButtons(view.Card.ID)[0].(discordgo.ActionsRow).Components[2].(discordgo.Button).CustomID
+	public := RacingPublicButtons(view.Card.ID)[0].(discordgo.ActionsRow).Components[1].(discordgo.Button).CustomID
 	interact(racingClick("300", "901", public))
 	click := func(action, interaction string) {
 		t.Helper()

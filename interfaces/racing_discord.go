@@ -450,12 +450,12 @@ func (s *RacingDiscord) Handle(ctx context.Context, client RacingInteractionClie
 			return true, client.Edit(ctx, i.Interaction, "競馬の準備状況を確認できません。運用状況をご確認ください。", nil)
 		}
 		actor := racingActor{i.GuildID, i.ChannelID, i.Member.User.ID}
-		if publicAction == "paper" && !racingSourceButton(i.Interaction) {
+		if (publicAction == "paper" || publicAction == "horse" || publicAction == "trainer") && !racingSourceButton(i.Interaction) {
 			err = errRacingPrompt
 		} else if publicAction != "" {
 			result, buttons, err = s.handlePublic(ctx, publicAction, publicRace, actor)
 		} else if custom != "" {
-			result, buttons, err = s.handlePrompt(ctx, custom, actor, i.ID, value)
+			result, buttons, err = s.handlePrompt(ctx, custom, actor, i.Interaction, value)
 		} else if call.root == "race" && call.name == "notifications" {
 			result, err = s.racingDMSettingsCommand(ctx, call, actor, i.ID)
 		} else {
@@ -524,16 +524,19 @@ func racingError(err error, call racingInvocation) string {
 	}
 }
 
-func (s *RacingDiscord) handlePrompt(ctx context.Context, custom string, actor racingActor, req, value string) (string, []discordgo.MessageComponent, error) {
-	p, err := s.tokens.claim(custom, actor, req, s.now())
+func (s *RacingDiscord) handlePrompt(ctx context.Context, custom string, actor racingActor, i *discordgo.Interaction, value string) (string, []discordgo.MessageComponent, error) {
+	p, err := s.tokens.claim(custom, actor, i.ID, s.now())
 	if err != nil {
 		return "", nil, err
 	}
-	return s.handleClaimedPrompt(ctx, p, req, value)
+	return s.handleClaimedPrompt(ctx, p, i, value)
 }
 
-func (s *RacingDiscord) handleClaimedPrompt(ctx context.Context, p racingPrompt, req, value string) (string, []discordgo.MessageComponent, error) {
-	actor := p.actor
+func (s *RacingDiscord) handleClaimedPrompt(ctx context.Context, p racingPrompt, i *discordgo.Interaction, value string) (string, []discordgo.MessageComponent, error) {
+	if p.paper != nil && !validEntryInteraction(i, p.action) {
+		return "", nil, errRacingPrompt
+	}
+	req, actor := i.ID, p.actor
 	var err error
 	if strings.HasPrefix(p.action, "paper:") {
 		return s.handlePaperPrompt(ctx, p, value)

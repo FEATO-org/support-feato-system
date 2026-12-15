@@ -27,13 +27,13 @@ func validRacingPublicRace(id string) bool {
 	return err == nil && slot >= 1 && slot <= 14 && id == usecase.FinanceRaceID(parts[0], slot)
 }
 
-// RacingPublicButtons returns race-bound entry points for a public notice.
+// RacingPublicButtons は発売案内・予告の共通レイアウト。旧 card: の
+// 受付は残すが、出走表そのものへ戻るボタンは新規投稿に付けない。
 func RacingPublicButtons(raceID string) []discordgo.MessageComponent {
 	if !validRacingPublicRace(raceID) {
 		return nil
 	}
 	return []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{
-		discordgo.Button{Label: "出走表", Style: discordgo.SecondaryButton, CustomID: racingPublicPrefix + "card:" + raceID},
 		discordgo.Button{Label: "購入済み馬券", Style: discordgo.SecondaryButton, CustomID: racingPublicPrefix + "tickets:" + raceID},
 		discordgo.Button{Label: "馬券購入・変更・取消", Style: discordgo.PrimaryButton, CustomID: racingPublicPrefix + "bet:" + raceID},
 	}}, racingCardInfoRow(raceID)}
@@ -44,18 +44,13 @@ func racingCardInfoRow(raceID string) discordgo.ActionsRow {
 	return discordgo.ActionsRow{Components: []discordgo.MessageComponent{
 		racingCourseButton(raceID),
 		discordgo.Button{Label: "競馬新聞", Style: discordgo.SecondaryButton, CustomID: racingPublicPrefix + "paper:" + raceID},
+		discordgo.Button{Label: "馬詳細", Style: discordgo.SecondaryButton, CustomID: racingPublicPrefix + "horse:" + raceID},
+		discordgo.Button{Label: "調教師詳細", Style: discordgo.SecondaryButton, CustomID: racingPublicPrefix + "trainer:" + raceID},
 	}}
 }
 
 func racingCardButtons(raceID string) []discordgo.MessageComponent {
-	buttons := RacingPublicButtons(raceID)
-	if len(buttons) == 0 {
-		return nil
-	}
-	row := buttons[0].(discordgo.ActionsRow)
-	row.Components = row.Components[1:]
-	buttons[0] = row
-	return buttons
+	return RacingPublicButtons(raceID)
 }
 
 func racingResultButtons(raceID string) []discordgo.MessageComponent {
@@ -74,6 +69,13 @@ func (s *RacingDiscord) handlePublic(ctx context.Context, action, race string, a
 		return s.raceCourse(ctx, actor, race)
 	case "paper":
 		return s.openPaper(ctx, actor, race)
+	case "horse", "trainer":
+		p := paperStart(actor, race)
+		p.action = entryHorses
+		if action == "trainer" {
+			p.action = entryTrainers
+		}
+		return s.handlePaperPrompt(ctx, p, "")
 	case "card":
 		card, err := s.reader.Card(ctx, race)
 		if err != nil {

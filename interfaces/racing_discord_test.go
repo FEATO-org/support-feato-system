@@ -312,12 +312,13 @@ func TestRacingPublicButtonsAreBoundToRaceAndPrivate(t *testing.T) {
 		t.Fatalf("missing buttons for %q", card.ID)
 	}
 	row := buttons[0].(discordgo.ActionsRow)
-	if len(row.Components) != 3 || len(buttons[1].(discordgo.ActionsRow).Components) != 2 {
+	if len(row.Components) != 2 || len(buttons[1].(discordgo.ActionsRow).Components) != 4 {
 		t.Fatal("missing entry points")
 	}
 	a := NewRacingDiscord(&racingFakeReader{card: card}, new(racingFakeFinance), "100")
 	client := new(racingFakeDiscord)
-	click := racingClick("300", "900", row.Components[0].(discordgo.Button).CustomID)
+	// 旧投稿の出走表ボタンは新しい投稿から省いた後も動く。
+	click := racingClick("300", "900", racingPublicPrefix+"card:"+card.ID)
 	click.ChannelID = "201"
 	ok, err := a.Handle(t.Context(), client, click)
 	if !ok || err != nil || !client.private || !strings.Contains(client.text, card.ID) {
@@ -414,7 +415,7 @@ func TestRacingPublicPurchaseFlow(t *testing.T) {
 					t.Fatalf("handle %t %v", ok, err)
 				}
 			}
-			public := RacingPublicButtons(r.card.ID)[0].(discordgo.ActionsRow).Components[2].(discordgo.Button).CustomID
+			public := RacingPublicButtons(r.card.ID)[0].(discordgo.ActionsRow).Components[1].(discordgo.Button).CustomID
 			handle(racingClick("300", "901", public))
 			if !c.private {
 				t.Fatal("public interaction response")
@@ -463,7 +464,7 @@ func TestRacingPublicFlowModalAndStaleRace(t *testing.T) {
 			t.Fatalf("handle %t %v", ok, err)
 		}
 	}
-	public := RacingPublicButtons(r.card.ID)[0].(discordgo.ActionsRow).Components[2].(discordgo.Button).CustomID
+	public := RacingPublicButtons(r.card.ID)[0].(discordgo.ActionsRow).Components[1].(discordgo.Button).CustomID
 	handle(racingClick("300", "901", public))
 	handle(racingSelect(flowSelectID(t, c), "buy"))
 	horse := racingSelect(flowSelectID(t, c), "1")
@@ -536,7 +537,7 @@ func TestRacingPublicFlowRejectsInvalidAmountAndChangedRace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	public := RacingPublicButtons(r.card.ID)[0].(discordgo.ActionsRow).Components[2].(discordgo.Button).CustomID
+	public := RacingPublicButtons(r.card.ID)[0].(discordgo.ActionsRow).Components[1].(discordgo.Button).CustomID
 	handle(racingClick("300", "901", public))
 	handle(racingSelect(flowSelectID(t, c), "buy"))
 	horse := racingSelect(flowSelectID(t, c), "1")

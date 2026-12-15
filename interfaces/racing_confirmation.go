@@ -58,7 +58,7 @@ func (s *RacingDiscord) handlePrivatePromptButton(ctx context.Context, client Ra
 	if err != nil {
 		return err
 	}
-	message, components, err := s.handleClaimedPrompt(ctx, p, i.ID, value)
+	message, components, err := s.handleClaimedPrompt(ctx, p, i, value)
 	if err != nil {
 		message, components = racingError(err, racingInvocation{}), nil
 		if confirm {
