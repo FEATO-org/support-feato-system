@@ -23,7 +23,7 @@ type RacingDeliveryDiagnostic struct {
 
 type RacingNoticeDiagnostic struct {
 	Kind, RaceID, PreviousRaceID, Reason, Recovery string
-	Earliest, Deadline                             time.Time
+	Earliest, Deadline, PNLWaitUntil               time.Time
 }
 
 func (r *RacingDeliveryRepository) Diagnostics(ctx context.Context) (RacingDeliveryDiagnostic, error) {
@@ -136,7 +136,7 @@ func (r *RacingDeliveryRepository) noticeDiagnostics(ctx context.Context) ([]Rac
 		}
 		details = append(details, RacingNoticeDiagnostic{Kind: item.job.Kind, RaceID: item.job.Subject,
 			PreviousRaceID: detail.previous, Reason: detail.reason, Recovery: detail.recovery,
-			Earliest: financeTime(detail.earliest), Deadline: financeTime(detail.deadline)})
+			Earliest: financeTime(detail.earliest), Deadline: financeTime(detail.deadline), PNLWaitUntil: financeTime(detail.pnlUntil)})
 	}
 	return details, nil
 }

@@ -36,6 +36,9 @@ func (r *RacingDeliveryRepository) AdminDeliverySummary(ctx context.Context) (st
 		message += fmt.Sprintf("\n待機詳細 %s %s / 前競走 %s / 理由 %s / 照合 %s / 最短 %s / 締切 %s",
 			detail.Kind, detail.RaceID, previous, detail.Reason, detail.Recovery,
 			racingDiagnosticTime(detail.Earliest), racingDiagnosticTime(detail.Deadline))
+		if !detail.PNLWaitUntil.IsZero() {
+			message += " / 収支待機上限 " + racingDiagnosticTime(detail.PNLWaitUntil)
+		}
 	}
 	for _, group := range d.Groups {
 		message += fmt.Sprintf("\n%s / %s / %s: %d (期限切れ lease %d)", group.Kind, group.Status, group.Failure, group.Count, group.ExpiredLeases)

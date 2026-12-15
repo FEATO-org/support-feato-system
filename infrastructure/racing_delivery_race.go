@@ -19,12 +19,18 @@ func racingTimedNotice(kind string) bool {
 	return kind == "open" || kind == "reminder" || kind == "close"
 }
 
-// Result publication is proved by a successful final checkpoint. A legacy
-// result job with only stage or message_id remains unproven.
+// 最終チェックポイントとリース完了の両方が必要。保存直後に停止した場合は
+// 次の Claim で再送せずに Finish する。旧結果の照合では updated_us を
+// 当時のまま残すので、published_us の上限には使わない。
+const completedResultSQL = `result.status='done' AND result.last_error='' AND result.message_id<>''
+	AND result.send_uncertain=0 AND result.lease_token='' AND result.lease_until_us=0
+	AND result.created_us>0 AND result.published_us>=result.created_us`
+
 func racingResultPublication(ctx context.Context, q racingDeliveryQuery, race, channel string, epoch, ready int64) (published int64, required bool, err error) {
 	key := "result:" + race + ":" + channel
 	var created int64
-	err = q.QueryRowContext(ctx, `SELECT published_us,created_us FROM racing_delivery_jobs
+	err = q.QueryRowContext(ctx, `SELECT CASE WHEN `+completedResultSQL+` THEN published_us ELSE 0 END,created_us
+		FROM racing_delivery_jobs result
 		WHERE job_key=? AND kind='result' AND subject=? AND destination=?`, key, race, channel).Scan(&published, &created)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, false, err
@@ -32,7 +38,7 @@ func racingResultPublication(ctx context.Context, q racingDeliveryQuery, race, c
 	if ready > 0 && ready < epoch && created < epoch {
 		return 0, false, nil
 	}
-	if created < epoch {
+	if ready <= 0 || ready < epoch || created < epoch || published < ready {
 		published = 0
 	}
 	return published, true, nil
@@ -45,8 +51,8 @@ func (r *RacingDeliveryRepository) raceNoticeGate(ctx context.Context, q racingD
 }
 
 type racingNoticeDetail struct {
-	previous, reason, recovery string
-	earliest, deadline         int64
+	previous, reason, recovery   string
+	earliest, deadline, pnlUntil int64
 }
 
 func (r *RacingDeliveryRepository) raceNoticeGateDetail(ctx context.Context, q racingDeliveryQuery, j usecase.RacingDeliveryJob, guild string, now int64, detail *racingNoticeDetail) (int64, error) {
@@ -125,7 +131,7 @@ func (r *RacingDeliveryRepository) raceNoticeGateDetail(ctx context.Context, q r
 		due = max(due, published)
 		// The baseline uses immutable finance and final-publication timestamps.
 		// Checking report completion never moves the deadline forward.
-		if published > 0 && now < due+racingMicrosPerMinute {
+		if published > 0 && now >= due && now < due+racingMicrosPerMinute {
 			pending, err := r.racePNLPending(ctx, q, predecessor, j.Destination, now)
 			if err != nil {
 				return 0, err
@@ -133,7 +139,8 @@ func (r *RacingDeliveryRepository) raceNoticeGateDetail(ctx context.Context, q r
 			if pending {
 				if detail != nil {
 					detail.reason = "pnl_wait"
-					detail.earliest = max(now, due)
+					detail.earliest = now
+					detail.pnlUntil = due + racingMicrosPerMinute
 				}
 				return due, usecase.ErrDeliveryWaiting
 			}
@@ -154,11 +161,14 @@ func (r *RacingDeliveryRepository) raceNoticeGateDetail(ctx context.Context, q r
 		}
 		due = max(due, nominal)
 		var openPublished int64
-		err := q.QueryRowContext(ctx, `SELECT CASE WHEN published_us>0 THEN published_us
-				WHEN status='done' AND last_error='' AND message_id<>'' AND send_uncertain=0 THEN updated_us
+		// 旧 open だけは published_us 導入前の正常送信記録も使える。
+		// 公開結果の証明を updated_us で代替することはない。
+		err := q.QueryRowContext(ctx, `SELECT CASE WHEN published_us>=created_us THEN published_us
+				WHEN published_us=0 AND updated_us>=created_us THEN updated_us
 				ELSE 0 END
-			FROM racing_delivery_jobs WHERE job_key=? AND created_us>=?`,
-			"open:"+j.Subject+":"+j.Destination, epoch).Scan(&openPublished)
+			FROM racing_delivery_jobs WHERE job_key=? AND created_us>=? AND kind='open' AND subject=? AND destination=?
+				AND status='done' AND last_error='' AND message_id<>'' AND send_uncertain=0 AND lease_token='' AND lease_until_us=0`,
+			"open:"+j.Subject+":"+j.Destination, epoch, j.Subject, j.Destination).Scan(&openPublished)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return 0, err
 		}
@@ -191,10 +201,10 @@ func (r *RacingDeliveryRepository) raceNoticeGateDetail(ctx context.Context, q r
 func racingUnprovenResultDetail(ctx context.Context, q racingDeliveryQuery, race, channel string, epoch, ready, settled, now int64, detail *racingNoticeDetail) error {
 	var status, lastError, message, lease string
 	var uncertain bool
-	var created, updated, leaseUntil int64
-	err := q.QueryRowContext(ctx, `SELECT status,last_error,message_id,send_uncertain,created_us,updated_us,lease_token,lease_until_us
+	var created, updated, leaseUntil, published int64
+	err := q.QueryRowContext(ctx, `SELECT status,last_error,message_id,send_uncertain,created_us,updated_us,lease_token,lease_until_us,published_us
 		FROM racing_delivery_jobs WHERE job_key=? AND kind='result' AND subject=? AND destination=?`,
-		"result:"+race+":"+channel, race, channel).Scan(&status, &lastError, &message, &uncertain, &created, &updated, &lease, &leaseUntil)
+		"result:"+race+":"+channel, race, channel).Scan(&status, &lastError, &message, &uncertain, &created, &updated, &lease, &leaseUntil, &published)
 	if errors.Is(err, sql.ErrNoRows) {
 		detail.reason, detail.recovery = "previous_result_missing", "no_result_job"
 		return nil
@@ -206,6 +216,8 @@ func racingUnprovenResultDetail(ctx context.Context, q racingDeliveryQuery, race
 	switch {
 	case uncertain || lastError == "uncertain":
 		detail.reason, detail.recovery = "previous_result_uncertain", "uncertain"
+	case status == "working" && published > 0:
+		detail.recovery = "awaiting_finish"
 	case status != "done":
 		detail.recovery = "result_not_done"
 	case lastError != "":
@@ -216,7 +228,8 @@ func racingUnprovenResultDetail(ctx context.Context, q racingDeliveryQuery, race
 		detail.recovery = "lease_present"
 	case created < epoch || ready < epoch || ready <= 0:
 		detail.recovery = "outside_epoch"
-	case created > updated || ready > updated || updated > now || settled > now:
+	case created > updated || ready > updated || updated > now || settled > now ||
+		(published != 0 && (published < created || published < ready)):
 		detail.recovery = "timestamp_invalid"
 	default:
 		// 候補の可能性を示すだけであり、内容照合の成功を意味しない。

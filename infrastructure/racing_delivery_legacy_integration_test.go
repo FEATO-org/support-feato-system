@@ -117,7 +117,7 @@ func TestRacingLegacyResultConfirmationMariaDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	session.Client = &http.Client{Transport: legacyResultTransport{}}
-	verifier := interfaces.RacingDiscordSession{Session: session, ApplicationID: "901"}
+	verifier := interfaces.RacingDiscordSession{Session: session, ApplicationID: "902", BotUserID: "901"}
 	proofWorker := interfaces.RacingLegacyResultWorker{Store: repo, Reader: legacyDeliveryReader{}, Verifier: verifier}
 	if _, outcome, err := proofWorker.RunOnce(ctx, "999", "123"); outcome != "message_mismatch" || !errors.Is(err, interfaces.ErrRacingLegacyResultMismatch) {
 		t.Fatalf("unverified Discord message: %q %v", outcome, err)
@@ -181,6 +181,7 @@ func TestRacingLegacyCandidateRejectsChangesMariaDB(t *testing.T) {
 		{`UPDATE racing_delivery_jobs SET lease_token='busy' WHERE kind='result'`, `UPDATE racing_delivery_jobs SET lease_token='' WHERE kind='result'`},
 		{`UPDATE racing_delivery_jobs SET published_us=1 WHERE kind='result'`, `UPDATE racing_delivery_jobs SET published_us=0 WHERE kind='result'`},
 		{`UPDATE racing_finance_races SET pre_activation_skip=1 WHERE slot=2`, `UPDATE racing_finance_races SET pre_activation_skip=0 WHERE slot=2`},
+		{`UPDATE racing_finance_races SET result_ready_us=result_ready_us-7200000000 WHERE slot=1`, `UPDATE racing_finance_races SET result_ready_us=result_ready_us+7200000000 WHERE slot=1`},
 		{`UPDATE racing_settings SET notifications=0 WHERE id=1`, `UPDATE racing_settings SET notifications=1 WHERE id=1`},
 	} {
 		exec(tc.change)

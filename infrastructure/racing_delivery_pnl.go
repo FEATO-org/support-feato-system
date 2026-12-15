@@ -9,14 +9,21 @@ import (
 	"github.com/FEATO-org/support-feato-system/usecase"
 )
 
+// 収支の準備・待機・送信は同じ宛先と通知有効期間の公開証明を使う。
+const racePNLResultJoin = `JOIN racing_delivery_jobs result ON result.job_key=CONCAT('result:',r.id,':',s.channel_id)
+	AND result.kind='result' AND result.subject=r.id AND result.destination=s.channel_id
+	AND r.result_ready_us>0 AND r.result_ready_us>=COALESCE(NULLIF(s.notification_since_us,0),s.updated_us)
+	AND result.created_us>=COALESCE(NULLIF(s.notification_since_us,0),s.updated_us)
+	AND result.published_us>=r.result_ready_us AND ` + completedResultSQL
+
 func (r *RacingDeliveryRepository) reconcileRacePNL(ctx context.Context, tx *sql.Tx, channel string, now int64) error {
 	_, err := tx.ExecContext(ctx, `INSERT IGNORE INTO racing_delivery_jobs(job_key,kind,subject,destination,status,created_us,updated_us)
 		SELECT CONCAT('race_pnl:',r.id), 'race_pnl',r.id,?,'pending',?,?
 		FROM racing_finance_races r JOIN racing_pnl_settings p ON p.id=1 AND p.enabled=1 AND p.enabled_since_us>0
 		JOIN racing_settings s ON s.id=1 AND s.notifications=1 AND s.channel_id=?
-		JOIN racing_delivery_jobs j ON j.kind='result' AND j.subject=r.id AND j.destination=s.channel_id AND j.published_us>0
+		`+racePNLResultJoin+`
 		WHERE r.state IN ('Settled','Refunded') AND r.settled_us>0 AND r.opened_us>=p.enabled_since_us
-		AND r.opened_us>0 AND r.pre_activation_skip=0 AND j.created_us>=COALESCE(NULLIF(s.notification_since_us,0),s.updated_us)
+		AND r.opened_us>0 AND r.pre_activation_skip=0
 		AND NOT EXISTS (SELECT 1 FROM racing_delivery_jobs old WHERE old.kind='race_pnl' AND old.subject=r.id)`,
 		channel, now, now, channel)
 	return err
@@ -29,9 +36,9 @@ func (r *RacingDeliveryRepository) racePNLPending(ctx context.Context, q racingD
 	err := q.QueryRowContext(ctx, `SELECT EXISTS (
 		SELECT 1 FROM racing_finance_races r JOIN racing_pnl_settings p ON p.id=1 AND p.enabled=1 AND p.enabled_since_us>0
 		JOIN racing_settings s ON s.id=1 AND s.notifications=1 AND s.channel_id=?
-		JOIN racing_delivery_jobs result ON result.kind='result' AND result.subject=r.id AND result.destination=s.channel_id AND result.published_us>0
+		`+racePNLResultJoin+`
 		WHERE r.id=? AND r.state IN ('Settled','Refunded') AND r.opened_us>0 AND r.opened_us>=p.enabled_since_us
-		AND r.pre_activation_skip=0 AND result.created_us>=COALESCE(NULLIF(s.notification_since_us,0),s.updated_us)
+		AND r.pre_activation_skip=0
 		AND NOT EXISTS (
 			SELECT 1 FROM racing_delivery_jobs root JOIN racing_pnl_delivery_pages firstpage ON firstpage.job_key=root.job_key
 			WHERE root.kind='race_pnl' AND root.subject=r.id AND root.destination=s.channel_id
@@ -46,11 +53,11 @@ func (r *RacingDeliveryRepository) racePNLPending(ctx context.Context, q racingD
 func (r *RacingDeliveryRepository) racePNLEligible(ctx context.Context, j usecase.RacingDeliveryJob, guild string) (bool, error) {
 	var eligible bool
 	err := r.db.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM racing_finance_races race JOIN racing_pnl_settings p ON p.id=1 AND p.enabled=1 AND p.enabled_since_us>0
+		SELECT 1 FROM racing_finance_races r JOIN racing_pnl_settings p ON p.id=1 AND p.enabled=1 AND p.enabled_since_us>0
 		JOIN racing_settings s ON s.id=1 AND s.notifications=1 AND s.guild_id=? AND s.channel_id=?
-		JOIN racing_delivery_jobs result ON result.kind='result' AND result.subject=race.id AND result.destination=s.channel_id AND result.published_us>0
-		WHERE race.id=? AND race.state IN ('Settled','Refunded') AND race.opened_us>0 AND race.opened_us>=p.enabled_since_us
-		AND race.pre_activation_skip=0 AND result.created_us>=COALESCE(NULLIF(s.notification_since_us,0),s.updated_us)
+		`+racePNLResultJoin+`
+		WHERE r.id=? AND r.state IN ('Settled','Refunded') AND r.opened_us>0 AND r.opened_us>=p.enabled_since_us
+		AND r.pre_activation_skip=0
 		AND (?='race_pnl' OR EXISTS (SELECT 1 FROM racing_pnl_delivery_pages currentpage
 			JOIN racing_pnl_delivery_pages prev ON prev.root_key=currentpage.root_key AND prev.page_no=currentpage.page_no-1
 			JOIN racing_delivery_jobs prevjob ON prevjob.job_key=prev.job_key AND prevjob.published_us>0
