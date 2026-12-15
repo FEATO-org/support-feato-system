@@ -20,6 +20,7 @@ type RacingReadStore interface {
 }
 
 type RacingReadSnapshot interface {
+	FRAReadSnapshot
 	Now() time.Time
 	Master() (racing.Master, error)
 	Schedule(week string) (racing.Schedule, error)
