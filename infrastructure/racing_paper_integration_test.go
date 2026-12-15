@@ -37,7 +37,8 @@ func TestPaperMariaDB(t *testing.T) {
 	click := func(race, label string, values ...string) {
 		t.Helper()
 		sequence++
-		public := label == "競馬新聞"
+		public := strings.HasPrefix(label, "投稿:")
+		label = strings.TrimPrefix(label, "投稿:")
 		rows := client.buttons
 		if public {
 			rows = interfaces.RacingPublicButtons(race)
@@ -84,11 +85,11 @@ func TestPaperMariaDB(t *testing.T) {
 			t.Fatalf("unexpected private response: %s", client.text)
 		}
 	}
-	click("2024-01-01/01", "競馬新聞")
+	click("2024-01-01/01", "投稿:競馬新聞")
 	if strings.Contains(client.text, "%") || !strings.Contains(client.text, "N/A（0走）") {
 		t.Fatal("first race newspaper contains later results")
 	}
-	click(year.lastID, "競馬新聞")
+	click(year.lastID, "投稿:競馬新聞")
 	if !strings.Contains(client.text, "今回条件・勝率") {
 		t.Fatal("wrong first page")
 	}
@@ -106,5 +107,36 @@ func TestPaperMariaDB(t *testing.T) {
 	click(year.lastID, "競馬新聞に戻る")
 	if !strings.Contains(client.text, "競馬新聞｜戦績") {
 		t.Fatal("lost paper view after a restart")
+	}
+
+	// 詳細の往復と選択一覧もレプリカをまたいで、保存された担当と期間を維持する。
+	h := b.Horses[0]
+	horse := fmt.Sprintf("%s:%d", year.lastID, h.ID)
+	trainer := fmt.Sprintf("%s:%d", year.lastID, h.TrainerID)
+	click(year.lastID, "投稿:馬詳細")
+	click(year.lastID, "出走馬を選択", horse)
+	click(year.lastID, "担当調教師")
+	if !strings.Contains(client.text, fmt.Sprintf("調教師ID %d", h.TrainerID)) {
+		t.Fatalf("wrong trainer after a restart: %s", client.text)
+	}
+	click(year.lastID, "直近4週に切替")
+	click(year.lastID, "今回の担当馬を選択", horse)
+	if !strings.Contains(client.text, fmt.Sprintf("馬ID %d", h.ID)) || !strings.Contains(client.text, "**直近4週**") {
+		t.Fatalf("lost assigned horse or period: %s", client.text)
+	}
+	click(year.lastID, "選択一覧に戻る")
+	if !strings.Contains(client.text, "出走馬を選択") || !strings.Contains(client.text, "直近4週") {
+		t.Fatal("lost original list")
+	}
+	click(year.lastID, "投稿:調教師詳細")
+	click(year.lastID, "調教師を選択", trainer)
+	click(year.lastID, "今回の担当馬を選択", horse)
+	click(year.lastID, "選択一覧に戻る")
+	if !strings.Contains(client.text, "調教師を選択") {
+		t.Fatal("lost trainer list")
+	}
+	click(year.lastID, "競馬新聞")
+	if !strings.Contains(client.text, "今回条件・勝率") {
+		t.Fatal("lost card-to-paper link")
 	}
 }

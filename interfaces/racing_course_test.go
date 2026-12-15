@@ -217,7 +217,7 @@ func TestRacingCourseButtonDeliveryAndRecovery(t *testing.T) {
 				if len(client.components) != 2 {
 					t.Fatalf("components: %+v", client.components)
 				}
-				for n, want := range [][]string{{"tickets", "bet"}, {"course", "paper"}} {
+				for n, want := range [][]string{{"tickets", "bet"}, {"course", "paper", "horse", "trainer"}} {
 					row := client.components[n].(discordgo.ActionsRow)
 					if len(row.Components) != len(want) {
 						t.Fatalf("buttons: %+v", row.Components)

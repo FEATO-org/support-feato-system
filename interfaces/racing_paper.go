@@ -33,19 +33,26 @@ var (
 // 同じ alias を使い、詳細で切り替えた期間を元の新聞に引き継ぐ。
 type racingPaperView struct {
 	Section, Metric string
+	List            string `json:",omitempty"` // 馬・調教師を往復しても最初に開いた選択一覧を保持する。
+}
+
+// ボタンとセレクトは提供元の投稿で照合する。Discord の interaction に
+// アプリ ID がある場合、別の Bot が作った同名の部品は受理しない。
+func racingSourceMessage(i *discordgo.Interaction) bool {
+	m := i.Message
+	return m != nil && validRacingDiscordID(i.ChannelID) && m.ChannelID == i.ChannelID &&
+		(m.GuildID == "" || m.GuildID == i.GuildID) &&
+		(i.AppID == "" || m.Author != nil && m.Author.ID == i.AppID)
 }
 
 // 公開IDは長期有効なので、書式だけでなく実際の元投稿にあるボタンと照合する。
 // SDKが復号したポインター形式と、送信前と同じ値形式の両方を受け付ける。
 func racingSourceButton(i *discordgo.Interaction) bool {
 	d, ok := i.Data.(discordgo.MessageComponentInteractionData)
-	m := i.Message
-	if !ok || d.ComponentType != discordgo.ButtonComponent || len(d.Values) != 0 || m == nil ||
-		!validRacingDiscordID(i.ChannelID) || m.ChannelID != i.ChannelID ||
-		m.GuildID != "" && m.GuildID != i.GuildID {
+	if !ok || d.ComponentType != discordgo.ButtonComponent || len(d.Values) != 0 || !racingSourceMessage(i) {
 		return false
 	}
-	for _, component := range m.Components {
+	for _, component := range i.Message.Components {
 		var row discordgo.ActionsRow
 		switch c := component.(type) {
 		case discordgo.ActionsRow:
@@ -87,7 +94,7 @@ func (s *RacingDiscord) handlePaperPrompt(ctx context.Context, p racingPrompt, v
 	}
 	var selected int
 	switch p.action {
-	case "paper:show":
+	case "paper:show", entryHorses, entryTrainers, entryCoach:
 		if value != "" {
 			return "", nil, errRacingPrompt
 		}
@@ -96,7 +103,7 @@ func (s *RacingDiscord) handlePaperPrompt(ctx context.Context, p racingPrompt, v
 			return "", nil, errRacingPrompt
 		}
 		p.paper = &racingPaperView{Section: value, Metric: p.paper.Metric}
-	case "paper:horse", "paper:trainer":
+	case "paper:horse", "paper:trainer", entryAssigned:
 		id, err := parseRacingEntry(p.race, value)
 		if err != nil {
 			return "", nil, err
@@ -124,18 +131,28 @@ func (s *RacingDiscord) handlePaperPrompt(ctx context.Context, p racingPrompt, v
 		}
 	}
 	switch p.action {
-	case "paper:horse":
+	case entryHorses, entryTrainers:
+		return s.entryList(b, p)
+	case "paper:horse", entryAssigned:
 		h, found := b.Horse(selected)
-		if !found {
+		// 担当馬限定のセレクトでは同じ競走の別厩舎の馬も拒否する。
+		if !found || p.action == entryAssigned && (p.trainer <= 0 || h.TrainerID != p.trainer) {
 			return "", nil, errRacingPrompt
 		}
-		p.action, p.horse = horseSummary, h.ID
+		p.action, p.horse, p.trainer = horseSummary, h.ID, 0
 		return s.renderHorse(b.RacingAsOf, h, p)
-	case "paper:trainer":
+	case "paper:trainer", entryCoach:
+		if p.action == entryCoach {
+			h, found := b.Horse(p.horse)
+			if !found || h.TrainerID != p.trainer {
+				return "", nil, errRacingPrompt
+			}
+			selected = p.trainer
+		}
 		if len(b.Assigned(selected)) == 0 {
 			return "", nil, errRacingPrompt
 		}
-		p.action, p.trainer = trainerSummary, selected
+		p.action, p.trainer, p.horse = trainerSummary, selected, 0
 		return s.renderTrainer(b, p)
 	}
 	text, err := racingPaperText(b, *p.paper, p.alias)
@@ -165,9 +182,11 @@ func racingEntryOptions(b usecase.RacingTrainerProfiles, trainers bool) []discor
 			Description: limitRacingOption(note), Value: b.RaceID + ":" + strconv.Itoa(id)})
 	}
 	if trainers {
+		seen := map[int]bool{}
 		for _, t := range b.Trainers {
 			assigned := b.Assigned(t.ID)
-			if len(assigned) != 0 {
+			if len(assigned) != 0 && !seen[t.ID] {
+				seen[t.ID] = true
 				add(t.ID, fmt.Sprintf("ID %d　%s", t.ID, racingSafeDisplayName(t.Name)), t.Type.Label()+"｜担当 "+paperNumbers(assigned))
 			}
 		}
@@ -185,13 +204,11 @@ func (s *RacingDiscord) paperControls(b usecase.RacingTrainerProfiles, p racingP
 		if len(options) == 0 {
 			return nil
 		}
-		id, err := s.flowToken(racingPrompt{actor: p.actor, race: p.race, action: action, alias: p.alias, paper: p.paper})
+		row, err := s.entryMenu(p, action, placeholder, options)
 		if err != nil {
 			return err
 		}
-		rows = append(rows, discordgo.ActionsRow{Components: []discordgo.MessageComponent{
-			discordgo.SelectMenu{CustomID: id, Placeholder: placeholder, MaxValues: 1, Options: options},
-		}})
+		rows = append(rows, row)
 		return nil
 	}
 	var pages []discordgo.SelectMenuOption
@@ -238,17 +255,4 @@ func (s *RacingDiscord) paperControls(b usecase.RacingTrainerProfiles, p racingP
 		return nil, err
 	}
 	return rows, nil
-}
-
-func (s *RacingDiscord) withPaperReturn(p racingPrompt, body string, rows []discordgo.MessageComponent) (string, []discordgo.MessageComponent, error) {
-	if p.paper == nil {
-		return body, rows, nil
-	}
-	id, err := s.flowToken(racingPrompt{actor: p.actor, race: p.race, action: "paper:show", alias: p.alias, paper: p.paper})
-	if err != nil {
-		return "", nil, err
-	}
-	return body, append(rows, discordgo.ActionsRow{Components: []discordgo.MessageComponent{
-		discordgo.Button{Label: "競馬新聞に戻る", Style: discordgo.SecondaryButton, CustomID: id},
-	}}), nil
 }

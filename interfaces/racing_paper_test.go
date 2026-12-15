@@ -171,6 +171,9 @@ func TestPaperDiscordFromCardToDetails(t *testing.T) {
 	click := func(id string, values ...string) *discordgo.InteractionCreate {
 		seq++
 		i := racingClick("300", fmt.Sprint(900+seq), id)
+		if strings.HasPrefix(id, racingPromptPrefix) {
+			i.Message = &discordgo.Message{Flags: discordgo.MessageFlagsEphemeral, ChannelID: i.ChannelID}
+		}
 		kind := discordgo.ButtonComponent
 		if len(values) > 0 {
 			kind = discordgo.SelectMenuComponent
@@ -336,7 +339,7 @@ func TestPaperLegacyEntriesAndNext(t *testing.T) {
 	r.b.RaceID = r.card.ID
 	client := new(racingFakeDiscord)
 	s := NewRacingDiscord(r, nil, "100")
-	for _, entry := range []*discordgo.InteractionCreate{
+	for n, entry := range []*discordgo.InteractionCreate{
 		racingCommand("300", "race", "next"),
 		racingClick("300", "901", racingPublicPrefix+"card:"+r.b.RaceID),
 		racingClick("300", "902", racingPublicPrefix+"course:"+r.b.RaceID),
@@ -345,7 +348,11 @@ func TestPaperLegacyEntriesAndNext(t *testing.T) {
 			t.Fatalf("missing legacy route: %v %s", err, client.text)
 		}
 		row := client.buttons[0].(discordgo.ActionsRow)
-		if len(row.Components) != 2 || row.Components[1].(discordgo.Button).Label != "競馬新聞" {
+		want := 4
+		if n == 2 { // 競馬場ガイドからの導線は従来通り一覧と新聞。
+			want = 2
+		}
+		if len(row.Components) != want || row.Components[1].(discordgo.Button).Label != "競馬新聞" {
 			t.Fatal("paper link missing")
 		}
 		click := racingClick("300", "903", "")

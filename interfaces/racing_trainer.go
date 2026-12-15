@@ -73,7 +73,7 @@ func (s *RacingDiscord) renderTrainer(batch usecase.RacingTrainerProfiles, p rac
 	if err := add(p.action, other+"に切替", other, 0); err != nil {
 		return "", nil, err
 	}
-	rows := []discordgo.MessageComponent{discordgo.ActionsRow{Components: controls}}
+	rows := entryTabRows(p, controls)
 	controls = nil
 	if p.cursor > 0 {
 		if err := add(p.action, "前のページ", p.alias, p.cursor-1); err != nil {
@@ -88,7 +88,16 @@ func (s *RacingDiscord) renderTrainer(batch usecase.RacingTrainerProfiles, p rac
 	if len(controls) > 0 {
 		rows = append(rows, discordgo.ActionsRow{Components: controls})
 	}
-	return s.withPaperReturn(p, body, rows)
+	if p.paper != nil {
+		// 「担当馬別」の過去の所属馬も、当該競走で担当していなければ選べない。
+		batch.Horses = batch.Assigned(t.ID)
+		menu, err := s.entryMenu(p, entryAssigned, "今回の担当馬を選択", racingEntryOptions(batch, false))
+		if err != nil {
+			return "", nil, err
+		}
+		rows = append(rows, menu)
+	}
+	return s.withEntryLinks(p, body, rows)
 }
 
 func racingTrainerText(batch usecase.RacingTrainerProfiles, t usecase.RacingTrainerProfile, p racingPrompt) (string, int, error) {
