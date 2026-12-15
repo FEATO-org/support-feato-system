@@ -42,6 +42,8 @@ F$は購入・換金・外部移転不能です。FRA専用の財布・発行消
 
 ## 隔離試験の再現
 
+実際に精算した同じ週について、FGBの本人台帳・ランキング・報奨金まで照合する場合は [FGBとFRAの横断試験](validation/economy-reconciliation.md) を参照してください。
+
 `go test -mod=readonly -run '^TestFRA' ./interfaces ./usecase` でDiscordの模擬操作、JST境界、少人数・期間差分、合計と内訳、大きな整数を検証します。
 
 DB試験は **それぞれ別の使い捨てローカルDB** に `db/schema.sql` を適用してから、対応する環境変数を設定し `go test -mod=readonly -count=1 -v -run '^TestFRAMariaDB' ./infrastructure` を実行します。未設定の試験はスキップされます。実データを使用しないでください。
