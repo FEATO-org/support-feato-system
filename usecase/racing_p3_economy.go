@@ -121,6 +121,20 @@ func (e *p3Economy) loan(a *p3Agent, at time.Time) error {
 
 func (e *p3Economy) race(input racing.EngineInput, result racing.EngineResult, odds racing.OddsSnapshot) error {
 	at := input.Race.Start.In(e.nextDay.Location())
+	return e.replayRace(input, result, odds, p3RacePlan{
+		cancelled: (e.raceCount+1)%113 == 0, final: at.Weekday() == time.Sunday && at.Hour() == 21,
+	})
+}
+
+// P3の従来検証は113戦ごとに中止。保存番組の比較では二重に中止を入れず、
+// 実際の終端だけで返済する。参加抑制も競走結果や金融条件を変えない。
+type p3RacePlan struct {
+	cancelled, final bool
+	absent           func(int) bool
+}
+
+func (e *p3Economy) replayRace(input racing.EngineInput, result racing.EngineResult, odds racing.OddsSnapshot, plan p3RacePlan) error {
+	at := input.Race.Start.In(e.nextDay.Location())
 	for !e.nextDay.After(at) {
 		for i := range e.agents {
 			a := &e.agents[i]
@@ -156,7 +170,7 @@ func (e *p3Economy) race(input racing.EngineInput, result racing.EngineResult, o
 		}
 	}
 	e.raceCount++
-	cancelled := e.raceCount%113 == 0
+	cancelled := plan.cancelled
 	if cancelled {
 		e.cancelled++
 	}
@@ -183,7 +197,9 @@ func (e *p3Economy) race(input racing.EngineInput, result racing.EngineResult, o
 		if a.Strategy != "intermittent_100" && e.random.Intn(10) == 0 {
 			continue
 		}
-		if !fgb.Active(a.joined, a.opened, a.LastPurchase, at) {
+		// 見送り時も選択乱数だけは消費し、後の参加者の抽選をずらさない。
+		absent := plan.absent != nil && plan.absent(a.ID)
+		if !absent && !fgb.Active(a.joined, a.opened, a.LastPurchase, at) {
 			if err := e.loan(a, at); err != nil {
 				return err
 			}
@@ -224,11 +240,16 @@ func (e *p3Economy) race(input racing.EngineInput, result racing.EngineResult, o
 			stake = 100
 		case "random_300":
 			stake = 300
+		case "random_limit":
+			stake = odds.PurchaseLimit()
 		case "intermittent_100":
 			stake = 100
 		}
+		if absent {
+			continue
+		}
 		stake = min(stake, a.Balance.Available/10*10)
-		if !fgb.ValidStake(stake) {
+		if !fgb.ValidStakeForLimit(stake, odds.PurchaseLimit()) {
 			a.Insufficient++
 			continue
 		}
@@ -247,7 +268,12 @@ func (e *p3Economy) race(input racing.EngineInput, result racing.EngineResult, o
 		}
 		a.Stake += stake
 		if choice.HorseID == winner {
-			d, err := fgb.Win(stake, choice.Tenths)
+			floor := 11
+			if odds.Version == racing.CertifiedSnapshotVersion {
+				floor = 10
+			}
+			payout, err := fgb.PayoutForStandardContract(stake, choice.Tenths, floor, 1000, odds.PurchaseLimit())
+			d := fgb.Delta{Available: payout, Held: -stake}
 			if err != nil {
 				return err
 			}
@@ -259,7 +285,7 @@ func (e *p3Economy) race(input racing.EngineInput, result racing.EngineResult, o
 			return err
 		}
 	}
-	if at.Weekday() == time.Sunday && at.Hour() == 21 {
+	if plan.final {
 		for i := range e.agents {
 			a := &e.agents[i]
 			if !fgb.Active(a.joined, a.opened, a.LastPurchase, at) {

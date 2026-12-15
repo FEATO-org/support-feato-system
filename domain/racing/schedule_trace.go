@@ -31,6 +31,7 @@ type ScheduleCandidatePool struct {
 }
 
 type scheduleSearch struct {
+	scheduleCalendar
 	version string
 	trace   *ScheduleSearchTrace
 }

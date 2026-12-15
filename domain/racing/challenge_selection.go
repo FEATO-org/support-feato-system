@@ -60,10 +60,10 @@ func betterEntrant(score float64, tie int, bestScore float64, bestTie int, rng *
 // Compare the published lineup to the available pool when all other fixed
 // slots are held constant. Scheduled slots exclude conflicting entries, never
 // influence Q. Actual prior starts are fixed by the supplied history.
-func finalChallengeShortlist(master Master, race Race, schedule Schedule, history []Schedule) [3]int {
+func (c scheduleCalendar) finalChallengeShortlist(master Master, race Race, schedule Schedule, history []Schedule) [3]int {
 	blocked := make(map[int]bool)
 	check := func(other Race) {
-		if other.Cancelled || other.Start.Equal(race.Start) || !scheduleRestConflict(other, race, schedule.Version) {
+		if other.Cancelled || other.Start.Equal(race.Start) || !c.conflicts(other, race) {
 			return
 		}
 		for _, entry := range other.Entries {
@@ -83,7 +83,7 @@ func finalChallengeShortlist(master Master, race Race, schedule Schedule, histor
 	})
 }
 
-func reconcileChallenges(master Master, schedule *Schedule, history []Schedule, trace *ScheduleSearchTrace) {
+func (c scheduleCalendar) reconcileChallenges(master Master, schedule *Schedule, history []Schedule, trace *ScheduleSearchTrace) {
 	if !challengeSchedule(schedule.Version) {
 		return
 	}
@@ -106,7 +106,7 @@ func reconcileChallenges(master Master, schedule *Schedule, history []Schedule, 
 			if trace != nil {
 				trace.ChallengeProposals++
 			}
-			if shortlisted(finalChallengeShortlist(master, *race, *schedule, history), entry.HorseID) {
+			if shortlisted(c.finalChallengeShortlist(master, *race, *schedule, history), entry.HorseID) {
 				selected = true
 				continue
 			}
@@ -122,7 +122,7 @@ func reconcileChallenges(master Master, schedule *Schedule, history []Schedule, 
 	}
 }
 
-func validateChallenges(master Master, schedule Schedule, history []Schedule, horses map[int]Horse) error {
+func (c scheduleCalendar) validateChallenges(master Master, schedule Schedule, history []Schedule, horses map[int]Horse) error {
 	for i, race := range schedule.Races {
 		d2, marked := 0, 0
 		for _, entry := range race.Entries {
@@ -135,7 +135,7 @@ func validateChallenges(master Master, schedule Schedule, history []Schedule, ho
 			marked++
 			if !challengeSchedule(schedule.Version) || race.Division != 1 || marked > 1 ||
 				horses[entry.HorseID].Division != 2 ||
-				!shortlisted(finalChallengeShortlist(master, race, schedule, history), entry.HorseID) {
+				!shortlisted(c.finalChallengeShortlist(master, race, schedule, history), entry.HorseID) {
 				return fmt.Errorf("race %d has invalid challenge selection", i)
 			}
 		}
