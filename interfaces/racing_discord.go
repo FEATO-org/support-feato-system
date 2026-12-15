@@ -199,7 +199,9 @@ func RacingDiscordCommands() []*discordgo.ApplicationCommand {
 					racingIntOption("number", "馬番（購入・変更）", false, 1, 8), racingIntOption("stake", "金額 F$（10単位）", false, 10, 1000)),
 				racingSlash("tickets", "自分の馬券", racingTextOption("race-id", "競走ID", false)),
 				racingSlash("notifications", "馬券結果の本人DM設定", racingTextOption("action", "確認・有効・無効", true, "status", "on", "off")),
-				racingSlash("horse", "競走馬プロフィール", id()),
+				racingSlash("horse", "競走馬の近走・脚質・条件別成績", id(),
+					racingTextOption("race-id", "指定競走の発売時点で比較（JST月曜/枠、例：2026-12-07/01）", false),
+					racingTextOption("period", "集計期間", false, horseAll, horseRecent)),
 				racingSlash("trainer", "調教師プロフィール", id()),
 				racingSlash("result", "確定結果", racingTextOption("race-id", "JST月曜と枠（YYYY-MM-DD/01）", true)),
 				racingSlash("ranking", "通算勝率ランキング", racingTextOption("kind", "対象", true, "horse", "trainer"), page()),
@@ -493,6 +495,8 @@ func racingError(err error, call racingInvocation) string {
 		return "この競走は中止です。"
 	case errors.Is(err, usecase.ErrRacingUnopened):
 		return "この競走はまだ発売していません。"
+	case errors.Is(err, usecase.ErrRacingOpeningUnknown):
+		return "発売時刻を確認できないため、この競走の時点比較はできません。"
 	case errors.Is(err, usecase.ErrBettingClosed):
 		return "この競走は締切済みです。/race next を確認してください。"
 	case errors.Is(err, usecase.ErrFinanceConflict):
@@ -528,6 +532,9 @@ func (s *RacingDiscord) handleClaimedPrompt(ctx context.Context, p racingPrompt,
 	var err error
 	if strings.HasPrefix(p.action, "course:") {
 		return s.handleCoursePrompt(ctx, p, value)
+	}
+	if strings.HasPrefix(p.action, "horse:") {
+		return s.showHorse(ctx, p)
 	}
 	if strings.HasPrefix(p.action, "page:") {
 		return s.handlePagePrompt(ctx, p)

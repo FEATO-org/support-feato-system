@@ -174,6 +174,9 @@ func racingProfileText(p usecase.RacingProfile, trainer bool) string {
 			rate = racingRate(&v)
 		}
 		fmt.Fprintf(&b, "%s　%d勝 / %d%s（%s）", label, m.Wins, m.Starts, unit, rate)
+		if m.Generated > 0 {
+			fmt.Fprintf(&b, "｜うち生成履歴%d走", m.Generated)
+		}
 		grades := make([]string, 0, len(m.Grades))
 		for g := range m.Grades {
 			grades = append(grades, g)
@@ -310,10 +313,16 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 			return "", nil, err
 		}
 		return s.racingResultPage(c, actor, 1)
-	case "race/horse", "race/trainer":
-		trainer := call.name == "trainer"
-		p, err := s.reader.Profile(ctx, call.integer("id"), trainer)
-		return racingProfileText(p, trainer), nil, err
+	case "race/horse":
+		period := call.text("period")
+		if period == "" {
+			period = horseAll
+		}
+		return s.showHorse(ctx, racingPrompt{actor: actor, action: horseSummary,
+			horse: call.integer("id"), race: call.text("race-id"), alias: period})
+	case "race/trainer":
+		p, err := s.reader.Profile(ctx, call.integer("id"), true)
+		return racingProfileText(p, true), nil, err
 	case "race/ranking":
 		kind := call.text("kind")
 		if kind != "horse" && kind != "trainer" {
@@ -326,7 +335,11 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 		items, heading := racingPages(ranks, call.integer("page"))
 		lines := []string{"**通算勝率**（最低5出走、調教師は所属馬の延べ出走） " + heading}
 		for _, r := range items {
-			lines = append(lines, fmt.Sprintf("%d位　%s｜%d/%d勝（%.2f%%）", r.Rank, r.Name, r.Wins, r.Starts, 100*float64(r.Wins)/float64(r.Starts)))
+			line := fmt.Sprintf("%d位　%s｜%d/%d勝（%.2f%%）", r.Rank, r.Name, r.Wins, r.Starts, 100*float64(r.Wins)/float64(r.Starts))
+			if r.Generated > 0 {
+				line += fmt.Sprintf("｜うち生成履歴%d走", r.Generated)
+			}
+			lines = append(lines, line)
 		}
 		buttons, err := s.racingPageButtons(actor, "race-ranking", kind, call.integer("page"), len(ranks))
 		return strings.Join(lines, "\n"), buttons, err

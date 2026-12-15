@@ -51,20 +51,28 @@ func ValidateFinanceTicket(t FinanceTicket, r FinanceRace) (racing.StandardRule,
 }
 
 func FinanceFinishOrder(r FinanceRace) ([]int, error) {
-	if r.Input == nil || r.Result == nil || r.ResultID != "result:"+r.ID || r.Result.RaceID != r.ID ||
-		r.Result.EngineVersion != r.Input.EngineVersion || r.Result.ConfigVersion != r.Input.ConfigVersion ||
-		len(r.Result.Finish) != len(r.Input.Entries) || len(r.Input.Entries) < 4 || len(r.Input.Entries) > 8 {
+	if r.ResultID != "result:"+r.ID {
 		return nil, ErrFinanceInvariant
 	}
-	numbers := make(map[int]int, len(r.Input.Entries))
-	for _, entry := range r.Input.Entries {
+	return racingFinishOrder(r.ID, r.Input, r.Result)
+}
+
+// Shared structural check; generated history has no finance result ID.
+func racingFinishOrder(id string, in *racing.EngineInput, result *racing.EngineResult) ([]int, error) {
+	if in == nil || result == nil || result.RaceID != id ||
+		result.EngineVersion != in.EngineVersion || result.ConfigVersion != in.ConfigVersion ||
+		len(result.Finish) != len(in.Entries) || len(in.Entries) < 4 || len(in.Entries) > 8 {
+		return nil, ErrFinanceInvariant
+	}
+	numbers := make(map[int]int, len(in.Entries))
+	for _, entry := range in.Entries {
 		if entry.Horse.ID <= 0 || entry.Number <= 0 || numbers[entry.Horse.ID] != 0 {
 			return nil, ErrFinanceInvariant
 		}
 		numbers[entry.Horse.ID] = entry.Number
 	}
-	ids := make([]int, 0, len(r.Result.Finish))
-	for i, entry := range r.Result.Finish {
+	ids := make([]int, 0, len(result.Finish))
+	for i, entry := range result.Finish {
 		if entry.Rank != i+1 || numbers[entry.HorseID] == 0 || numbers[entry.HorseID] != entry.Number {
 			return nil, ErrFinanceInvariant
 		}
