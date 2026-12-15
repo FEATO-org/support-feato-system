@@ -65,6 +65,29 @@ func TestLegacyResultEvidence(t *testing.T) {
 	}
 }
 
+func TestLegacyEvidenceAcceptsOnlyExactPre119Narration(t *testing.T) {
+	card := narrationStartCard(4)
+	card.Result.Events = []racing.PublicEngineEvent{{Phase: "start", Type: "start_delay", HorseID: 41}}
+	const empty = "この区間の公開イベント記録はありません。"
+	// #79 の既存投稿を、新レンダラーの出力から組み立てず固定する。
+	old := "**試験競走** | 2027-01-04/01\n\n" +
+		"**発走**\nさあ、スタートです。\n1番一号馬、出遅れています。\n\n" +
+		"**序盤**\nレースは序盤へ。\n" + empty + "\n\n" +
+		"**中盤**\nレースは中盤に入ります。\n" + empty + "\n\n" +
+		"**最後の直線**\nレースは直線へ。\n" + empty + "\n\n" +
+		"**ゴール前**\nまもなくゴールです。\n" + empty + "\n\n" +
+		"**確定着順**\n1番一号馬が1着でゴールイン！\n" + racingResult(card)
+	card.State = usecase.Settled
+	msg := &discordgo.Message{ID: "33", ChannelID: "22", Author: &discordgo.User{ID: "44", Bot: true}, Embeds: []*discordgo.MessageEmbed{{Description: old}}}
+	if !racingLegacyResultMatches(msg, "22", "33", "44", card) {
+		t.Fatal("existing public result no longer verifiable")
+	}
+	msg.Embeds[0].Description = strings.Replace(old, "1番一号馬、出遅れています。", "2番二号馬、出遅れています。", 1)
+	if racingLegacyResultMatches(msg, "22", "33", "44", card) {
+		t.Fatal("altered narration was accepted on finish order alone")
+	}
+}
+
 type legacyEvidenceTransport func(*http.Request) (*http.Response, error)
 
 func (f legacyEvidenceTransport) RoundTrip(request *http.Request) (*http.Response, error) {

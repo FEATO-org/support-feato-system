@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf16"
 
+	"github.com/FEATO-org/support-feato-system/domain/racing"
 	"github.com/FEATO-org/support-feato-system/usecase"
 )
 
@@ -49,6 +50,15 @@ func narrationChoice(race, phase, kind string, horse, occurrence, size int) int 
 
 // racingNarrationBlocks builds independent phase blocks from the saved public snapshot.
 func racingNarrationBlocks(c usecase.PublicRacingCard) []string {
+	return racingPhaseBlocks(c, false)
+}
+
+func narrationUnknownEvent(event racing.PublicEngineEvent) string {
+	return fmt.Sprintf("公開イベントを表示できません（区間 %s・種別 %s・馬ID %d）。", event.Phase, event.Type, event.HorseID)
+}
+
+// legacyEvidence は #119 以前の投稿との完全一致照合専用。送信・照会には使わない。
+func racingPhaseBlocks(c usecase.PublicRacingCard, legacyEvidence bool) []string {
 	if c.Cancelled || c.Result == nil {
 		return nil
 	}
@@ -59,6 +69,10 @@ func racingNarrationBlocks(c usecase.PublicRacingCard) []string {
 	blocks := make([]string, 0, len(narrationPhases))
 	seen := make(map[narrationEventKey]int)
 	for _, phase := range narrationPhases {
+		if phase.key == "start" && !legacyEvidence {
+			blocks = append(blocks, "**"+phase.title+"**\n"+racingStartNarration(c))
+			continue
+		}
 		introductions := phase.introductions
 		if c.Grade != "" && c.Grade != "none" {
 			introductions = map[string][]string{
@@ -88,7 +102,7 @@ func racingNarrationBlocks(c usecase.PublicRacingCard) []string {
 			templates, known := narrationTemplates[key]
 			name, horseKnown := names[event.HorseID]
 			if !known || !horseKnown {
-				lines = append(lines, fmt.Sprintf("公開イベントを表示できません（区間 %s・種別 %s・馬ID %d）。", event.Phase, event.Type, event.HorseID))
+				lines = append(lines, narrationUnknownEvent(event))
 				lastHorse = -1
 				continue
 			}
@@ -100,8 +114,13 @@ func racingNarrationBlocks(c usecase.PublicRacingCard) []string {
 			seen[key]++
 			lines = append(lines, fmt.Sprintf(templates[narrationChoice(c.ID, event.Phase, event.Type, event.HorseID, occurrence, len(templates))], name))
 		}
-		if count == 0 {
+		if count == 0 && legacyEvidence {
 			lines = append(lines, "この区間の公開イベント記録はありません。")
+		}
+		// 見出しと導入文だけなら空にする。公開ペースだけの中盤は残す。
+		if len(lines) == 2 {
+			blocks = append(blocks, "")
+			continue
 		}
 		blocks = append(blocks, strings.Join(lines, "\n"))
 	}
@@ -114,7 +133,11 @@ func racingNarrationBlocks(c usecase.PublicRacingCard) []string {
 			}
 		}
 		if !knownPhase {
-			blocks[4] += fmt.Sprintf("\n公開イベントを表示できません（区間 %s・種別 %s・馬ID %d）。", event.Phase, event.Type, event.HorseID)
+			last := len(blocks) - 1
+			if blocks[last] != "" {
+				blocks[last] += "\n"
+			}
+			blocks[last] += narrationUnknownEvent(event)
 		}
 	}
 	return blocks

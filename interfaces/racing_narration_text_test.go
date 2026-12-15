@@ -14,9 +14,9 @@ import (
 )
 
 func TestNarrationPublicEventsAndStages(t *testing.T) {
-	card := racingRaceCard()
-	card.State = usecase.ResultConfirmed
-	card.Result = &racing.PublicEngineResult{Pace: "high", Finish: []racing.EngineFinish{{Rank: 1, HorseID: 41, Number: 1}, {Rank: 2, HorseID: 67, Number: 2, GapDisplay: "クビ"}}}
+	card := narrationStartCard(4)
+	card.Result.Pace = "high"
+	card.Result.Finish[1].GapDisplay = "クビ"
 	for _, phase := range narrationPhases {
 		for key := range narrationTemplates {
 			if key.phase == phase.key {
@@ -47,6 +47,12 @@ func TestNarrationPublicEventsAndStages(t *testing.T) {
 		t.Fatal("nondeterministic")
 	}
 	for key := range narrationTemplates {
+		if key.phase == "start" {
+			if !strings.Contains(stages[0], "1番一号馬が出遅れました。") {
+				t.Fatal(stages[0])
+			}
+			continue
+		}
 		found := false
 		for _, template := range narrationTemplates[key] {
 			if strings.Contains(stages[5], fmt.Sprintf(template, "1番一号馬")) || strings.Contains(stages[5], fmt.Sprintf(template, "同馬")) {
@@ -67,7 +73,7 @@ func TestNarrationUnknownAndOldResults(t *testing.T) {
 		t.Fatal(stages)
 	}
 	card.Result.Events = nil
-	if !strings.Contains(racingNarrationStages(card)[0], "公開イベント記録はありません") {
+	if !strings.Contains(racingNarrationStages(card)[0], "発走時の全体の様子は確認できません。") {
 		t.Fatal("missing old record explanation")
 	}
 }
@@ -153,15 +159,16 @@ func TestNarrationComponentsAndRecovery(t *testing.T) {
 }
 
 func TestNarrationGolden(t *testing.T) {
-	card := racingRaceCard()
-	card.Result = &racing.PublicEngineResult{Pace: "high", Events: []racing.PublicEngineEvent{
+	card := narrationStartCard(4)
+	card.Result.Pace = "high"
+	card.Result.Events = []racing.PublicEngineEvent{
 		{Phase: "start", Type: "start_delay", HorseID: 41},
 		{Phase: "early", Type: "recovery_success", HorseID: 41},
 		{Phase: "middle", Type: "runaway", HorseID: 67},
 		{Phase: "straight", Type: "fade", HorseID: 67},
 		{Phase: "finish", Type: "duel", HorseID: 41},
-	}}
-	want := "**発走**\nさあ、スタートです。\n1番一号馬、出遅れています。\n\n" +
+	}
+	want := "**発走**\nおおむね揃ったスタートとなりました。1番一号馬が出遅れました。\n\n" +
 		"**序盤**\nレースは序盤へ。\n出遅れた1番一号馬、立て直してきました。\n\n" +
 		"**中盤**\nレースは中盤に入ります。\nレースはハイペースです。\n2番二号馬が大逃げを打っています。\n\n" +
 		"**最後の直線**\nレースは直線へ。\n2番二号馬、脚色が鈍ります。\n\n" +
@@ -171,7 +178,7 @@ func TestNarrationGolden(t *testing.T) {
 	}
 	card.Grade = "G1"
 	graded := racingNarrationBlocks(card)
-	if graded[0] != "**発走**\nいよいよ重賞がスタートしました！\n1番一号馬、出遅れています。" || graded[4] != "**ゴール前**\n重賞のゴールが近づいてきました。\n1番一号馬、ゴール前で競り合いです。" {
+	if graded[0] != "**発走**\nおおむね揃ったスタートとなりました。1番一号馬が出遅れました。" || graded[4] != "**ゴール前**\n重賞のゴールが近づいてきました。\n1番一号馬、ゴール前で競り合いです。" {
 		t.Fatal(graded)
 	}
 }

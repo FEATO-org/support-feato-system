@@ -126,6 +126,14 @@ func racingLegacyResultMatches(message *discordgo.Message, channel, id, bot stri
 		if len(stages) > 0 && rendered.String() == racingPublicNarration(stages[len(stages)-1], atPublication, true) {
 			return true
 		}
+		// #79 以降、#119 より前の投稿も当時の発走・空区間を含めて照合する。
+		// 末尾の着順だけで照合すると、異なる実況まで証明済みになってしまう。
+		if !card.Cancelled {
+			old := racingStagesFromBlocks(atPublication, racingPhaseBlocks(atPublication, true))
+			if rendered.String() == racingPublicNarration(old[len(old)-1], atPublication, true) {
+				return true
+			}
+		}
 	}
 	return false
 }

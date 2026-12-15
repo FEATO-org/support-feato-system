@@ -67,17 +67,23 @@ func racingWait(ctx context.Context, d time.Duration) error {
 }
 
 func racingNarrationStages(r usecase.PublicRacingCard) []string {
+	return racingStagesFromBlocks(r, racingNarrationBlocks(r))
+}
+
+func racingStagesFromBlocks(r usecase.PublicRacingCard, blocks []string) []string {
 	if r.Cancelled {
 		return []string{racingResult(r)}
 	}
 	if r.Result == nil {
 		return nil
 	}
-	blocks := racingNarrationBlocks(r)
 	out := make([]string, 0, 6)
 	text := fmt.Sprintf("**%s** | %s", r.Name, r.ID)
 	for _, block := range blocks {
-		text += "\n\n" + block
+		// 空区間でも演出の待機と配送 checkpoint は同じ地点に残す。
+		if block != "" {
+			text += "\n\n" + block
+		}
 		out = append(out, text)
 	}
 	winner := ""
