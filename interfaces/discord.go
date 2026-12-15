@@ -1,6 +1,7 @@
 package interfaces
 
 import (
+	"context"
 	"log"
 	"time"
 
@@ -9,33 +10,28 @@ import (
 )
 
 type DiscordInterfaces interface {
-	CreateApplicationCommand(s *discordgo.Session)
-	AddCommandHandler(s *discordgo.Session)
-	AddComponentHandler(s *discordgo.Session)
-	AddGuildLeaveHandler(s *discordgo.Session)
-	AddMessageHandler(s *discordgo.Session)
-	DeleteApplicationCommands(s *discordgo.Session)
+	CreateApplicationCommand(ctx context.Context, s *discordgo.Session, applicationID string) error
+	AddCommandHandler(s *discordgo.Session, begin BeginDiscordRequest)
+	AddComponentHandler(s *discordgo.Session, begin BeginDiscordRequest)
+	AddGuildLeaveHandler(s *discordgo.Session, begin BeginDiscordRequest)
+	AddMessageHandler(s *discordgo.Session, begin BeginDiscordRequest)
 }
 
 type discordInterfaces struct {
 	discordCommandInterfaces DiscordCommandInterfaces
 	guildIDs                 []string
-	commands                 map[string][]*discordgo.ApplicationCommand
 	discordConfig            config.DiscordConfig
 }
 
 // AddComponentHandler implements DiscordInterfaces.
-func (di *discordInterfaces) AddComponentHandler(s *discordgo.Session) {
-	componentHandlers := di.discordCommandInterfaces.BuildMessageComponentHandlers()
+func (di *discordInterfaces) AddComponentHandler(s *discordgo.Session, begin BeginDiscordRequest) {
 	s.AddHandler(func(s *discordgo.Session, i *discordgo.InteractionCreate) {
 		if i == nil || i.Interaction == nil || i.Type != discordgo.InteractionMessageComponent {
 			return
 		}
 		data, ok := i.Data.(discordgo.MessageComponentInteractionData)
 		if ok {
-			if h := componentHandlers[data.CustomID]; h != nil {
-				h(s, i)
-			}
+			di.dispatch(begin, s, i, data.CustomID, DiscordCommandInterfaces.BuildMessageComponentHandlers)
 		}
 	})
 }
@@ -44,92 +40,110 @@ func NewDiscordInterfaces(discordCommandInterfaces DiscordCommandInterfaces, gui
 	return &discordInterfaces{
 		discordCommandInterfaces: discordCommandInterfaces,
 		guildIDs:                 guildIDs,
-		commands:                 map[string][]*discordgo.ApplicationCommand{},
 		discordConfig:            discordConfig,
 	}
 }
 
-func (di *discordInterfaces) AddMessageHandler(s *discordgo.Session) {
+func (di *discordInterfaces) AddMessageHandler(s *discordgo.Session, begin BeginDiscordRequest) {
 	s.AddHandler(func(s *discordgo.Session, m *discordgo.MessageCreate) {
-		if m.Author.ID == s.State.User.ID {
+		ctx, finish, ok := begin()
+		if !ok {
+			return
+		}
+		defer finish()
+		if m == nil || m.Message == nil || m.Author == nil || s.State == nil {
+			return
+		}
+		s.State.RLock()
+		skip := s.State.User == nil || m.Author.ID == s.State.User.ID
+		s.State.RUnlock()
+		if skip {
 			return
 		}
 		// If the message is "ping" reply with "Pong!"
 		if m.Content == "ping" {
-			s.ChannelMessageSend(m.ChannelID, "Pong!")
+			s.ChannelMessageSend(m.ChannelID, "Pong!", discordgo.WithContext(ctx))
 			return
 		}
 
 		// If the message is "pong" reply with "Ping!"
 		if m.Content == "pong" {
-			s.ChannelMessageSend(m.ChannelID, "Ping!")
+			s.ChannelMessageSend(m.ChannelID, "Ping!", discordgo.WithContext(ctx))
 			return
 		}
 	})
 }
 
-func (di *discordInterfaces) AddGuildLeaveHandler(s *discordgo.Session) {
+func (di *discordInterfaces) AddGuildLeaveHandler(s *discordgo.Session, begin BeginDiscordRequest) {
 	s.AddHandler(func(ss *discordgo.Session, event *discordgo.GuildMemberRemove) {
+		ctx, finish, ok := begin()
+		if !ok {
+			return
+		}
+		defer finish()
+		if di.discordConfig.NotifyChannelID == "" || event == nil || event.Member == nil || event.User == nil {
+			return
+		}
 		_, err := ss.ChannelMessageSendEmbed(di.discordConfig.NotifyChannelID, &discordgo.MessageEmbed{
 			Title:     event.User.Username + "がサーバーを去りました👋",
 			Timestamp: interfaceToString(time.Now().Unix()),
 			Color:     0xff00000,
-		})
-		if err != nil {
-			log.Println(err)
+		}, discordgo.WithContext(ctx))
+		if err != nil && ctx.Err() == nil {
+			log.Printf("discord job=guild_leave %s", discordCommandFailureFields(err))
 		}
 	})
 }
 
-func (di *discordInterfaces) CreateApplicationCommand(s *discordgo.Session) {
+func (di *discordInterfaces) CreateApplicationCommand(ctx context.Context, s *discordgo.Session, applicationID string) error {
 	commands := di.discordCommandInterfaces.BuildCommands()
 	for _, guildID := range di.guildIDs {
-		registeredCommands := make([]*discordgo.ApplicationCommand, len(commands))
-		for i, v := range commands {
-			started := time.Now()
-			cmd, err := s.ApplicationCommandCreate(s.State.User.ID, guildID, v)
-			fields := DiscordCommandFields("create", v.Name, time.Since(started), err)
-			if err != nil {
-				// 既存の fail-fast は維持し、panic の値にも API 応答を含めない。
-				log.Panicf("discord job=command_registration %s", fields)
+		for _, v := range commands {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-			log.Printf("discord job=command_registration %s", fields)
-			registeredCommands[i] = cmd
+			started := time.Now()
+			_, err := s.ApplicationCommandCreate(applicationID, guildID, v, discordgo.WithContext(ctx))
+			log.Printf("discord job=command_registration %s", DiscordCommandFields("create", v.Name, time.Since(started), err))
+			if err != nil {
+				return err
+			}
 		}
-		di.commands[guildID] = registeredCommands
 	}
 	if len(di.guildIDs) > 0 && len(commands) > 0 {
 		log.Print("discord job=command_registration status=ok")
 	}
+	return nil
 }
 
-func (di *discordInterfaces) AddCommandHandler(s *discordgo.Session) {
-	commandHandlers := di.discordCommandInterfaces.BuildCommandHandlers()
+func (di *discordInterfaces) AddCommandHandler(s *discordgo.Session, begin BeginDiscordRequest) {
 	s.AddHandler(func(s *discordgo.Session, i *discordgo.InteractionCreate) {
 		if data, ok := slashCommandData(i); ok {
-			if h := commandHandlers[data.Name]; h != nil {
-				h(s, i)
-			}
+			di.dispatch(begin, s, i, data.Name, DiscordCommandInterfaces.BuildCommandHandlers)
 		}
 	})
 }
 
-func (di *discordInterfaces) DeleteApplicationCommands(s *discordgo.Session) {
-	guilds := s.State.Guilds
-	for _, guild := range guilds {
-		commands, err := s.ApplicationCommands(s.State.Application.ID, guild.ID)
-		if err != nil {
-			log.Panicf("Failed to get Application Commands: '%v' on '%v", err, guild.Name)
-		}
-		for _, command := range commands {
-			err = s.ApplicationCommandDelete(s.State.Application.ID, guild.ID, command.ID)
-			if err != nil {
-				log.Panicf("Cannot delete '%v' on '%v' command: %v", command.Name, guild.Name, err)
-			}
-		}
+// BeginDiscordRequest は受付中のみ、処理期限と待機対象から外す関数を返す。
+type BeginDiscordRequest func() (context.Context, func(), bool)
 
+type interactionHandlers = map[string]func(*discordgo.Session, *discordgo.InteractionCreate)
+
+// 同時実行中の要求間で context を共有しないよう、要求ごとにアダプターを浅く複製する。
+func (di discordCommandInterfaces) WithContext(ctx context.Context) DiscordCommandInterfaces {
+	di.ctx = ctx
+	return &di
+}
+
+func (di *discordInterfaces) dispatch(begin BeginDiscordRequest, s *discordgo.Session, i *discordgo.InteractionCreate, name string, build func(DiscordCommandInterfaces) interactionHandlers) {
+	ctx, finish, ok := begin()
+	if !ok {
+		return
 	}
-	log.Println("Completed application command delete.")
+	defer finish()
+	if h := build(di.discordCommandInterfaces.WithContext(ctx))[name]; h != nil {
+		h(s, i)
+	}
 }
 
 func margeCommandHandlerMap(baseMap, appendMap map[string]func(s *discordgo.Session, i *discordgo.InteractionCreate)) map[string]func(s *discordgo.Session, i *discordgo.InteractionCreate) {

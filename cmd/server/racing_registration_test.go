@@ -190,7 +190,7 @@ func TestRacingRegistrationRetryAndCleanup(t *testing.T) {
 	}
 }
 
-func TestOrdinaryRegistrationLogsAndPanic(t *testing.T) {
+func TestOrdinaryRegistrationLogsAndError(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		t.Run(fmt.Sprint("failure=", fail), func(t *testing.T) {
 			calls := 0
@@ -207,18 +207,15 @@ func TestOrdinaryRegistrationLogsAndPanic(t *testing.T) {
 			if fail {
 				wantCalls = 2
 			}
-			defer func() {
-				p := recover()
-				got := logs.String()
-				if (p != nil) != fail || strings.Contains(fmt.Sprint(p)+got, "secret") || calls != wantCalls ||
-					!strings.Contains(got, "command=dice status=ok elapsed=") ||
-					strings.Contains(got, "discord job=command_registration status=ok") == fail ||
-					(!fail && !strings.Contains(got, "command=create-system-user status=ok elapsed=")) ||
-					(fail && !strings.Contains(got, "command=generate-character failure=unauthorized http_status=401 elapsed=")) {
-					t.Fatalf("wrong outcome: panic=%v log=%s", p, got)
-				}
-			}()
-			di.CreateApplicationCommand(client.Session)
+			err := di.CreateApplicationCommand(t.Context(), client.Session, client.ApplicationID)
+			got := logs.String()
+			if (err != nil) != fail || strings.Contains(got, "secret") || calls != wantCalls ||
+				!strings.Contains(got, "command=dice status=ok elapsed=") ||
+				strings.Contains(got, "discord job=command_registration status=ok") == fail ||
+				(!fail && !strings.Contains(got, "command=create-system-user status=ok elapsed=")) ||
+				(fail && !strings.Contains(got, "command=generate-character failure=unauthorized http_status=401 elapsed=")) {
+				t.Fatalf("wrong outcome: failed=%t log=%s", err != nil, got)
+			}
 		})
 	}
 }

@@ -323,6 +323,12 @@ func (s *RacingDiscord) Handle(ctx context.Context, client RacingInteractionClie
 	if i == nil || i.Interaction == nil {
 		return false, nil
 	}
+	// 登録済みアダプターを直接更新すると、同時実行中の別要求まで取り消してしまう。
+	if tokens, ok := s.tokens.(*racingDBPromptStore); ok {
+		scoped := *s
+		scoped.tokens = &racingDBPromptStore{db: tokens.db, request: ctx}
+		s = &scoped
+	}
 	var call racingInvocation
 	var custom, publicAction, publicRace, value string
 	var modalOpen bool

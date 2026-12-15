@@ -1,6 +1,7 @@
 package usecase
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math/big"
@@ -37,8 +38,8 @@ type EEWArea struct {
 }
 type EEWMessageRef struct{ ID, Channel string }
 type EEWNotifier interface {
-	Send(EEWEvent, string, time.Time) (EEWMessageRef, error)
-	Edit(EEWMessageRef, EEWEvent, string, time.Time) error
+	Send(context.Context, EEWEvent, string, time.Time) (EEWMessageRef, error)
+	Edit(context.Context, EEWMessageRef, EEWEvent, string, time.Time) error
 }
 
 var ErrEEWMessageNotFound = errors.New("EEW message not found")
@@ -60,9 +61,12 @@ type EEW struct {
 func NewEEW(notifier EEWNotifier) *EEW {
 	return &EEW{notifier: notifier, events: make(map[string]*eventState), attempts: make(map[string]time.Time)}
 }
-func (p *EEW) Handle(m EEWEvent, now time.Time) error {
+func (p *EEW) Handle(ctx context.Context, m EEWEvent, now time.Time) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	for k, v := range p.events {
 		if now.Sub(v.updated) >= eventTTL {
 			delete(p.events, k)
@@ -113,7 +117,7 @@ func (p *EEW) Handle(m EEWEvent, now time.Time) error {
 	}
 	if state == nil || m.Cancelled {
 		p.attempts[attemptKey] = now
-		ref, err := p.notifier.Send(m, kind, issue)
+		ref, err := p.notifier.Send(ctx, m, kind, issue)
 		if err != nil {
 			return err
 		}
@@ -125,10 +129,10 @@ func (p *EEW) Handle(m EEWEvent, now time.Time) error {
 			state.ref = ref
 		}
 	} else {
-		err := p.notifier.Edit(state.ref, m, kind, issue)
+		err := p.notifier.Edit(ctx, state.ref, m, kind, issue)
 		if errors.Is(err, ErrEEWMessageNotFound) {
 			p.attempts[attemptKey] = now
-			ref, sendErr := p.notifier.Send(m, kind, issue)
+			ref, sendErr := p.notifier.Send(ctx, m, kind, issue)
 			if sendErr != nil {
 				return sendErr
 			}

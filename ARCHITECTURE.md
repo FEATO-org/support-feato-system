@@ -6,4 +6,15 @@
 
 依存の組み立ては手動で行う。旧Wire定義は空で生成コードも使用されておらず、この規模ではコード生成が不要である。EEWは `interfaces` の受信とDTO変換、`usecase` の状態管理・通知判断、`infrastructure` のDiscord通知に分かれる。通知処理は直列化して重複を防ぐ。詳細は [EEW.md](EEW.md) を参照。
 
+## サーバーの起動と終了
+
+1. `cmd/server` の `run` で SIGINT / SIGTERM を受け、起動設定を一度だけ読む。設定不備・初期化失敗は秘密値を含めず呼び出し元に返す。DDL は実行しない。
+2. `server.serve` は DB の接続確認（5秒）と金融 reconcile を並行して開始する。DB 一時障害・Gateway 障害・コマンド登録失敗は別々に扱う。Gateway の再接続は SDK 任せにせず取消可能なループを一つだけ使う。
+3. 初めて有効な READY を受けたら通常・Racing ハンドラーを準備し、管理ジョブ・配送・EEW を開始する。受付開始後に `commandOwner.run` で登録する。再接続でこれらを二重起動しない。READY の Bot ユーザー ID と Application ID は別々に取得し、後から書き換わる State に依存しない。
+4. シグナルで受付を止め、同期を含むワーカーと処理中の要求を取り消して完了を待つ。最後に Discord セッション、DB の順で各1回解放する。停止期限・障害時の手順は[運用手順](docs/racing/operations.md#サーバーの設定と停止)を参照。
+
+コマンド同期は #60 で置換する。現行の `legacyCommandOwner` は終了時削除を提供しない。後続の所有者が開発専用 Application・単一プロセス等を確認したときだけ提供できる `commandCleanup` は、明示フラグ・確認済みの開発モード・接続した Application ID の完全一致をさらに要求する。全ワーカー終了後、セッションを閉じる前の専用 context で実行する。失敗・時間切れでも本体の解放を進める。同期が未終了なら削除しない。
+
+## 検証
+
 検証: `go test ./...`、`go vet ./...`、`go test -race ./...`、`go build ./...`。外部サービスやMariaDBの実接続には別途環境が必要。
