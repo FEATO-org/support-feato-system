@@ -229,8 +229,12 @@ func (s *RacingDiscord) renderPrivatePage(ctx context.Context, action string, ac
 			b.WriteString("履歴はありません。")
 		}
 		for _, l := range p.Rows {
+			label := ledgerDisplay(l.Kind)
+			if a := l.Bonus; a != nil {
+				label += fmt.Sprintf("（%s週・第%d段階）", a.Week, a.Tier)
+			}
 			fmt.Fprintf(&b, "%s %s｜利用可能 %+d・拘束 %+d・債務 %+d\n",
-				racingTime(l.At), ledgerDisplay(l.Kind), l.Delta.Available, l.Delta.Held, l.Delta.Debt)
+				racingTime(l.At), label, l.Delta.Available, l.Delta.Held, l.Delta.Debt)
 		}
 		next = p.Next
 	default:
@@ -244,7 +248,7 @@ func (s *RacingDiscord) renderPrivatePage(ctx context.Context, action string, ac
 }
 
 func ledgerDisplay(kind string) string {
-	names := map[string]string{"grant": "初回付与", "join": "参加", "leave": "離脱", "loan": "融資", "reserve": "購入拘束",
+	names := map[string]string{usecase.WeeklyBonusKind: "週間報奨金", "grant": "初回付与", "join": "参加", "leave": "離脱", "loan": "融資", "reserve": "購入拘束",
 		"release": "取消・改券解除", "loss": "失券", "payout": "的中払戻", "refund": "中止返還", "repayment": "週次返済", "correction": "訂正"}
 	if n := names[kind]; n != "" {
 		return n
@@ -368,7 +372,8 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 		return s.renderPrivatePage(ctx, call.name, actor, 0)
 	case "fgb/join":
 		buttons, err := s.prompt(s.now(), racingPrompt{actor: actor, action: "join"}, "同意して参加")
-		return "**FGB試験運用・参加同意 v" + usecase.FGBConsentVersion + "**\nF$は購入・換金・譲渡できないゲーム内通貨です。初回のみ1000 F$。活動中は毎日00:00 JSTに保有100 F$まで自動融資され、日曜最終競走後に利用可能残高から返済します。債務は繰り越します。週次返済後も債務がある場合、権限のない負け犬ロールが付きます。離脱後も債務・記録が残り、既発券は精算されます。負け犬の名前・状態・連続週数は週間報告に公開されます。馬券・残高・債務は本人へ表示します。公開ランキングは別途の明示同意が必要です。\n競走別収支の公開が有効な場合、適用後の競走では精算後に表示名・純収支・購入者数・総購入枚数を掲載します。複数券対応の競走では事前告知後に各購入者の確定購入枚数も掲載します。本人への精算DMは /race notifications で選択できます。", buttons, err
+		return "**FGB試験運用・参加同意 v" + usecase.FGBConsentVersion + "**\nF$は購入・換金・譲渡できないゲーム内通貨です。初回のみ1000 F$。活動中は毎日00:00 JSTに保有100 F$まで自動融資され、日曜最終競走後に利用可能残高から返済します。債務は繰り越します。週次返済後も債務がある場合、権限のない負け犬ロールが付きます。離脱後も債務・記録が残り、既発券は精算されます。負け犬の名前・状態・連続週数は週間報告に公開されます。馬券・残高・債務は本人へ表示します。公開ランキングは別途の明示同意が必要です。\n競走別収支の公開が有効な場合、適用後の競走では精算後に表示名・純収支・購入者数・総購入枚数を掲載します。複数券対応の競走では事前告知後に各購入者の確定購入枚数も掲載します。本人への精算DMは /race notifications で選択できます。" +
+			"\n週間報奨金の適用週は、活動中の口座に成立馬券の週純利益1,000 F$以上で500 F$、5,000 F$以上で計1,500 F$を返済前に付与します。段階の合算や翌週への繰越はありません。", buttons, err
 	case "fgb/leave":
 		buttons, err := s.prompt(s.now(), racingPrompt{actor: actor, action: "leave"}, "離脱する")
 		return "離脱すると日次・週次の対象から外れます。既発券は精算され、残高・債務・過去の記録は残ります。負け犬ロールの希望状態は解除されます。", buttons, err
@@ -450,10 +455,24 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 		if t != nil {
 			text += fmt.Sprintf("\n購入 %d件｜賭金 %d F$｜払戻 %d F$｜ROI %s", t.Bets, t.Stake, t.Payout, racingRate(t.ROI))
 		}
-		if w.OwnBank != nil {
+		if user == "" && t != nil {
+			text += weeklyBonusText(w.PublicBonus)
+		}
+		if user != "" && w.OwnBonus != nil {
+			a := w.OwnBonus
+			tier := "該当なし"
+			if a.Tier != 0 {
+				tier = fmt.Sprintf("第%d段階", a.Tier)
+			}
+			text += fmt.Sprintf("\n%s週の週間報奨金｜馬券純利益 %+d F$｜%s・%d F$（返済前）", a.Week, a.Profit, tier, a.Amount)
+		}
+		if user != "" && w.OwnBank != nil {
 			d := w.OwnBank
 			text += fmt.Sprintf("\n本人の金銭変動 F$｜純資産 %s、馬券損益 %s、融資 %s、返済 %s、初回付与 %s、訂正 %s",
 				d.NetChange.String(), d.Betting.String(), d.Loan.String(), d.Repayment.String(), d.Initial.String(), d.Correction.String())
+			if w.OwnBonus != nil || d.Bonus.Sign() != 0 {
+				text += fmt.Sprintf("、報奨金 %s（変動は記帳日基準）", d.Bonus.String())
+			}
 		}
 		if t == nil {
 			text += "\n公開できる購入集計はありません（購入者5人以上の場合に表示）。"

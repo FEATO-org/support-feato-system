@@ -56,6 +56,9 @@ type p3Economy struct {
 	nextDay                         time.Time
 	raceCount, cancelled, weeksDone int
 	ledgerEntries                   int64
+	// 専用のオフライン対照実験のみ。通常の P3 は両方 nil。
+	probe           func(*p3Agent, time.Time, bool) error
+	beforeRepayment func(*p3Agent) error
 }
 
 func newP3Economy(seed int64) (*p3Economy, error) {
@@ -177,6 +180,13 @@ func (e *p3Economy) race(input racing.EngineInput, result racing.EngineResult, o
 		if !a.joined {
 			continue
 		}
+		// 追加口座は元の100人の選択・参加乱数を消費しない。
+		if e.probe != nil && a.ID > 100 {
+			if err := e.probe(a, at, cancelled); err != nil {
+				return err
+			}
+			continue
+		}
 		if a.Strategy == "intermittent_100" && e.random.Intn(8) != 0 {
 			continue
 		}
@@ -264,6 +274,11 @@ func (e *p3Economy) race(input racing.EngineInput, result racing.EngineResult, o
 			a := &e.agents[i]
 			if !fgb.Active(a.joined, a.opened, a.LastPurchase, at) {
 				continue
+			}
+			if e.beforeRepayment != nil {
+				if err := e.beforeRepayment(a); err != nil {
+					return err
+				}
 			}
 			d := fgb.Repay(a.Balance)
 			if d.Debt != 0 {

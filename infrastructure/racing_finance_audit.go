@@ -167,7 +167,16 @@ func (t *racingFinanceTx) Audit() (usecase.FinanceAudit, error) {
 		ON l.reference_id=CAST(t.id AS CHAR CHARACTER SET ascii) COLLATE ascii_bin
 		WHERE l.kind IN ('reserve','release','payout','loss','refund') AND t.id IS NULL`).Scan(&orphaned)
 	report.SettlementMismatches += orphaned
-	return report, err
+	if err != nil {
+		return report, err
+	}
+	if err := t.auditWeeklyBonuses(); err != nil {
+		if err != usecase.ErrFinanceInvariant {
+			return report, err
+		}
+		report.SettlementMismatches++
+	}
+	return report, nil
 }
 
 func (t *racingFinanceTx) financeJournal() (map[string]fgb.Balances, map[string]bool, int64, error) {
