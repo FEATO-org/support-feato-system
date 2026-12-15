@@ -115,7 +115,7 @@ func racingCard(c usecase.PublicRacingCard) string {
 		}
 		lines = append(lines, line)
 	}
-	return strings.Join(lines, "\n")
+	return withRacingPlaceOdds(strings.Join(lines, "\n"), c, entries)
 }
 func racingResult(c usecase.PublicRacingCard) string {
 	heading := racingCardTitle(c)

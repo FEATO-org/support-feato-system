@@ -345,6 +345,12 @@ func (s *RacingDiscord) standardHorses(p racingPrompt, card usecase.PublicRacing
 		}
 	} else if p.kind == "quinella" {
 		label = "2頭を選択（順不同）"
+	} else if p.kind == "place" {
+		places := frozenPlaceRanks(card)
+		if places == 0 {
+			return "", nil, usecase.ErrFinanceState
+		}
+		label = fmt.Sprintf("複勝（%d着以内）｜馬を選択", places)
 	}
 	return label, []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.SelectMenu{CustomID: id, Placeholder: label, MaxValues: 1, Options: options}}}}, nil
 }
@@ -409,12 +415,12 @@ func (s *RacingDiscord) standardPreview(view usecase.RacingTicketManagement, p r
 	p.odds = odds
 	p.action = "standard:confirm-" + p.alias
 	message := fmt.Sprintf("**%sの確認**\n%s｜%s｜既存 %d F$｜入力 %d F$｜変更後 %d F$\n競走合計 %d / %s F$｜的中時払戻 %d F$（元本込み）", standardName(p.kind), standardSelection(card, p.kind, p.selection), racingOddsLabel(odds, limit == fgb.StandardStakeLimit), old, stake, total, view.Total-old+total, racingLimitLabel(limit), total*int64(odds)/10)
-	if p.kind == "place" && card.Standard != nil {
-		for _, rule := range card.Standard.Rules {
-			if string(rule.Kind) == p.kind {
-				message += fmt.Sprintf("｜%d着以内", rule.Places)
-			}
+	if p.kind == "place" {
+		places := frozenPlaceRanks(card)
+		if places == 0 {
+			return "", nil, usecase.ErrFinanceState
 		}
+		message += fmt.Sprintf("｜%d着以内", places)
 	}
 	buttons, err := s.prompt(s.now(), p, "確認して実行")
 	return message, buttons, err
