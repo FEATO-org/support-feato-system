@@ -60,6 +60,8 @@ type StandardProfileSpec struct {
 	WideCeiling         int     `json:",omitempty"`
 	WideMinimumField    int     `json:",omitempty"`
 	WideCoefficient     float64 `json:",omitempty"`
+	TrioCeiling         int     `json:",omitempty"`
+	TrioCoefficient     float64 `json:",omitempty"`
 }
 
 // NewStandardProfile returns a fixed, versioned comparison candidate.
@@ -100,6 +102,16 @@ var r4Designs = map[string]r4Design{
 
 func StandardProfileSpecification(profile StandardProfile) (StandardProfileSpec, error) {
 	// 未採用の比較候補。試験運用中の4券種・共通Qには手を加えない。
+	if ceiling := trioCeiling(profile); ceiling != 0 {
+		// 上位3頭を共有する混在試験用。既存の三連単・ワイドの価格版自体は変更しない。
+		spec, err := StandardProfileSpecification("r4x1-b-w4c250-v1")
+		if err != nil {
+			return StandardProfileSpec{}, err
+		}
+		spec.TrifectaCeiling, spec.TrifectaCoefficient = trifectaCeiling("r4x1-b-t1000-v1"), .90
+		spec.ID, spec.TrioCeiling, spec.TrioCoefficient = profile, ceiling, .90
+		return spec, nil
+	}
 	if ceiling, minimum := wideTerms(profile); ceiling != 0 {
 		spec, err := StandardProfileSpecification("r4x1-b-v1")
 		if err != nil {
@@ -186,6 +198,21 @@ func trifectaCeiling(profile StandardProfile) int {
 	return 0
 }
 
+// 既知の三連複候補だけを受け付ける。IDの数値部から任意の上限を生成しない。
+func trioCeiling(profile StandardProfile) int {
+	switch profile {
+	case "r4x1-b-u100-v1":
+		return 1000
+	case "r4x1-b-u250-v1":
+		return 2500
+	case "r4x1-b-u500-v1":
+		return 5000
+	case "r4x1-b-u1000-v1":
+		return 10000
+	}
+	return 0
+}
+
 func (s StandardProfileSpec) PriceCoefficient(kind StandardKind) float64 {
 	switch kind {
 	case TicketWin:
@@ -200,6 +227,8 @@ func (s StandardProfileSpec) PriceCoefficient(kind StandardKind) float64 {
 		return s.WideCoefficient
 	case TicketTrifecta:
 		return s.TrifectaCoefficient
+	case TicketTrio:
+		return s.TrioCoefficient
 	default:
 		return 0
 	}
@@ -236,7 +265,7 @@ func FreezeCertifiedOdds(snapshot *OddsSnapshot, sales StandardSales, profile St
 	if err != nil {
 		return err
 	}
-	if sales.Trifecta && spec.TrifectaCeiling == 0 || sales.Wide && spec.WideCeiling == 0 {
+	if sales.Trifecta && spec.TrifectaCeiling == 0 || sales.Wide && spec.WideCeiling == 0 || sales.Trio && spec.TrioCeiling == 0 {
 		return ErrStandardTicket
 	}
 	ids, _ := snapshot.winPrices()
@@ -338,6 +367,13 @@ func FreezeCertifiedOdds(snapshot *OddsSnapshot, sales StandardSales, profile St
 			standard.Rules = append(standard.Rules, StandardRule{Kind: TicketWide, Version: CertifiedRuleVersion, ModelVersion: string(spec.ID), Places: 3, MinTenths: 10, MaxTenths: spec.WideCeiling})
 		}
 	}
+	if sales.Trio {
+		if forecastErr != nil {
+			standard.Unavailable = append(standard.Unavailable, StandardUnavailable{TicketTrio, "calculation"})
+		} else {
+			standard.Rules = append(standard.Rules, StandardRule{Kind: TicketTrio, Version: CertifiedRuleVersion, ModelVersion: string(spec.ID), MinTenths: 10, MaxTenths: spec.TrioCeiling})
+		}
+	}
 	var availableRules []StandardRule
 	for _, rule := range standard.Rules {
 		selections, err := StandardSelections(rule.Kind, ids)
@@ -345,8 +381,16 @@ func FreezeCertifiedOdds(snapshot *OddsSnapshot, sales StandardSales, profile St
 			return err
 		}
 		var kindPrices []StandardPrice
+		var trio []float64
+		if rule.Kind == TicketTrio {
+			trio, err = forecast.trioProbabilities(selections)
+			if err != nil {
+				standard.Unavailable = append(standard.Unavailable, StandardUnavailable{rule.Kind, "calculation"})
+				continue
+			}
+		}
 		failed := false
-		for _, selection := range selections {
+		for i, selection := range selections {
 			_, key, _ := NormalizeStandardSelection(rule.Kind, selection)
 			var price int
 			if rule.Kind == TicketWin {
@@ -356,10 +400,15 @@ func FreezeCertifiedOdds(snapshot *OddsSnapshot, sales StandardSales, profile St
 					}
 				}
 			} else {
-				p, err := forecast.Probability(rule.Kind, selection, rule.Places)
-				if err != nil {
-					failed = true
-					break
+				var p float64
+				if rule.Kind == TicketTrio {
+					p = trio[i]
+				} else {
+					p, err = forecast.Probability(rule.Kind, selection, rule.Places)
+					if err != nil {
+						failed = true
+						break
+					}
 				}
 				price, err = PriceTenths(p, spec.PriceCoefficient(rule.Kind), 11, rule.MaxTenths)
 				if err != nil {
@@ -633,6 +682,11 @@ func (s OddsSnapshot) validateCertifiedOdds(horseIDs []int) error {
 				return ErrStandardTicket
 			}
 			expected.ModelVersion, expected.MaxTenths = string(spec.ID), spec.TrifectaCeiling
+		case TicketTrio:
+			if spec.TrioCeiling == 0 {
+				return ErrStandardTicket
+			}
+			expected.ModelVersion, expected.MaxTenths = string(spec.ID), spec.TrioCeiling
 		default:
 			return ErrStandardTicket
 		}
@@ -662,8 +716,9 @@ func (s OddsSnapshot) validateCertifiedOdds(horseIDs []int) error {
 			if spec.WideCeiling == 0 || item.Reason != reason {
 				return ErrStandardTicket
 			}
-		case TicketQuinella, TicketExacta, TicketTrifecta:
-			if item.Reason != "calculation" || item.Kind == TicketTrifecta && spec.TrifectaCeiling == 0 {
+		case TicketQuinella, TicketExacta, TicketTrifecta, TicketTrio:
+			if item.Reason != "calculation" || item.Kind == TicketTrifecta && spec.TrifectaCeiling == 0 ||
+				item.Kind == TicketTrio && spec.TrioCeiling == 0 {
 				return ErrStandardTicket
 			}
 		default:

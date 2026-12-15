@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"sort"
 	"time"
 
@@ -26,6 +27,9 @@ type LinkedPriceBin struct {
 	PlusOne             int64   `json:",omitempty"`
 	ForcedPlusOneTenths int64   `json:",omitempty"`
 	NoPlusOneTenths     int64   `json:",omitempty"`
+	OrderedComparisons  int64   `json:",omitempty"`
+	AboveTrifecta100    int64   `json:",omitempty"`
+	AboveTrifecta500    int64   `json:",omitempty"`
 }
 
 type LinkedAccountSample struct {
@@ -37,6 +41,10 @@ type LinkedAccountSample struct {
 	ThreePairRaces                             int64     `json:",omitempty"`
 	ThreePairWins                              int64     `json:",omitempty"`
 	ThreePairMax                               int64     `json:",omitempty"`
+	JointRaces                                 int64     `json:",omitempty"`
+	JointFourWins                              int64     `json:",omitempty"`
+	JointFiveWins                              int64     `json:",omitempty"`
+	JointMax                                   int64     `json:",omitempty"`
 }
 
 type LinkedSample struct {
@@ -58,12 +66,13 @@ type linkedQuote struct {
 }
 
 type linkedStrategy struct {
-	budget                                      int64
-	accounts                                    [20]StandardEconomicAgent
-	previous                                    [20]int64
-	weeks, low, high                            int64
-	threePairRaces, threePairWins, threePairMax int64
-	gross                                       map[int64]int64
+	budget                                             int64
+	accounts                                           [20]StandardEconomicAgent
+	previous                                           [20]int64
+	weeks, low, high                                   int64
+	threePairRaces, threePairWins, threePairMax        int64
+	jointRaces, jointFourWins, jointFiveWins, jointMax int64
+	gross                                              map[int64]int64
 }
 
 type linkedCap struct {
@@ -80,6 +89,9 @@ func newLinkedCap(market racing.StandardKind, ceiling int) *linkedCap {
 		names = append(names, "five")
 	} else {
 		names = append(names, "random300", "four300")
+		if market == racing.TicketTrio {
+			names = append(names, "five", "five300", "joint")
+		}
 		if market == racing.TicketWide {
 			names = append(names, "five", "five300", "skipFour", "threePairs", "threePairs300")
 		}
@@ -103,6 +115,7 @@ func (c *linkedCap) sample() LinkedSample {
 	for name, p := range c.plans {
 		row := LinkedAccountSample{Weeks: p.weeks, Low: p.low, High: p.high, Gross: maps.Clone(p.gross)}
 		row.ThreePairRaces, row.ThreePairWins, row.ThreePairMax = p.threePairRaces, p.threePairWins, p.threePairMax
+		row.JointRaces, row.JointFourWins, row.JointFiveWins, row.JointMax = p.jointRaces, p.jointFourWins, p.jointFiveWins, p.jointMax
 		for _, a := range p.accounts {
 			row.Stake += a.Stake
 			row.Payout += a.Payout
@@ -200,6 +213,20 @@ func (p *linkedStrategy) play(i int, at time.Time, opening time.Time, cap *linke
 					return err
 				}
 			}
+			// 混合試験の分母は同じ3頭で三連複1・ワイド3・三連単1を全て買えた口座競走だけ。
+			if n == 5 && plan[0].rule.Kind == racing.TicketTrio {
+				p.jointRaces++
+				switch a.WinningTickets - hitsBefore {
+				case 0, 1:
+				case 4:
+					p.jointFourWins++
+				case 5:
+					p.jointFiveWins++
+				default:
+					return ErrFinanceInvariant
+				}
+				p.jointMax = max(p.jointMax, a.Payout-payoutBefore)
+			}
 			if n == 3 && plan[0].rule.Kind == racing.TicketWide && plan[1].rule.Kind == racing.TicketWide && plan[2].rule.Kind == racing.TicketWide {
 				p.threePairRaces++
 				if a.WinningTickets-hitsBefore == 3 {
@@ -292,7 +319,8 @@ func analyzeLinked(in io.Reader, report LinkedStudy, profile racing.StandardProf
 			return fmt.Errorf("expected consecutive 14-slot schedule at race %d", index)
 		}
 		snapshot := racing.OddsSnapshot{Version: racing.OddsVersion, RaceID: "study", Entries: race.Entries}
-		sales := racing.StandardSales{MultiWin: true, Place: true, Quinella: true, Exacta: true, Trifecta: focus == racing.TicketTrifecta, Wide: focus == racing.TicketWide}
+		sales := racing.StandardSales{MultiWin: true, Place: true, Quinella: true, Exacta: true, Trifecta: focus == racing.TicketTrifecta || focus == racing.TicketTrio,
+			Wide: focus == racing.TicketWide || focus == racing.TicketTrio, Trio: focus == racing.TicketTrio}
 		if err := racing.FreezeCertifiedOdds(&snapshot, sales, profile); err != nil {
 			return err
 		}
@@ -320,7 +348,11 @@ func analyzeLinked(in io.Reader, report LinkedStudy, profile racing.StandardProf
 		markets := map[racing.StandardKind][]linkedQuote{}
 		var triples []racing.RankOutcome
 		var widePairs map[[2]int]linkedQuote
-		if focus == racing.TicketWide {
+		var trios map[[3]int]trioStudyQuote
+		if focus == racing.TicketTrio {
+			trios = make(map[[3]int]trioStudyQuote, len(d.Third)/6)
+		}
+		if focus == racing.TicketWide || focus == racing.TicketTrio {
 			triples, err = linkedThirdSets(d)
 			if err != nil {
 				return err
@@ -335,6 +367,17 @@ func analyzeLinked(in io.Reader, report LinkedStudy, profile racing.StandardProf
 		for _, price := range snapshot.Standard.Prices {
 			rule := rules[price.Kind]
 			q := linkedQuote{rule, price.Tenths, rule.Hit(price.Selection, race.Finish)}
+			if focus == racing.TicketTrio {
+				if price.Kind == racing.TicketWide {
+					widePairs[[2]int(price.Selection)] = q
+				}
+				if price.Kind == racing.TicketTrifecta {
+					i := len(markets[price.Kind])
+					if i >= len(d.Third) || d.Third[i].Horses != [3]int(price.Selection) {
+						return ErrFinanceInvariant
+					}
+				}
+			}
 			if price.Kind == focus {
 				var p float64
 				keys := []string{"all", field, division}
@@ -366,6 +409,9 @@ func analyzeLinked(in io.Reader, report LinkedStudy, profile racing.StandardProf
 				case racing.TicketWide:
 					p, err = observeWide(d, triples, spec, snapshot.Standard.Certificate, price, &q, top3, keys, caps)
 					widePairs[[2]int(price.Selection)] = q
+				case racing.TicketTrio:
+					p, err = observeTrio(triples, len(trios), spec, snapshot.Standard.Certificate, price, &q, top3, keys, caps)
+					trios[[3]int(price.Selection)] = trioStudyQuote{q, p}
 				default:
 					return ErrFinanceInvariant
 				}
@@ -387,6 +433,11 @@ func analyzeLinked(in io.Reader, report LinkedStudy, profile racing.StandardProf
 		}
 		expected, winning := len(d.Third), 1
 		switch focus {
+		case racing.TicketTrio:
+			expected = len(triples)
+			if err := compareTrioOrders(d.Third, markets[racing.TicketTrifecta], trios, caps); err != nil {
+				return err
+			}
 		case racing.TicketWide:
 			expected, winning = len(d.Second)/2, 3
 		case racing.TicketQuinella:
@@ -425,12 +476,18 @@ func analyzeLinked(in io.Reader, report LinkedStudy, profile racing.StandardProf
 				selected = markets[focus][third]
 			case racing.TicketExacta:
 				selected = ordered
-			case racing.TicketWide:
+			case racing.TicketWide, racing.TicketTrio:
 				wide, err = widePairPlan(d.Third[third].Horses, widePairs)
 				if err != nil {
 					return err
 				}
 				selected = wide[0]
+				if focus == racing.TicketTrio {
+					// 一様に選んだ着順を集合へ射影すれば、6順列ずつなので集合も一様。
+					h := d.Third[third].Horses
+					slices.Sort(h[:])
+					selected = trios[h].linkedQuote
+				}
 			}
 			plans := map[string][]linkedQuote{
 				"random": {selected}, "top": {best}, "tail": {worst},
@@ -441,6 +498,11 @@ func analyzeLinked(in io.Reader, report LinkedStudy, profile racing.StandardProf
 				plans["five"] = append(four, selected)
 			} else {
 				plans["random300"], plans["four300"] = plans["random"], four
+				if focus == racing.TicketTrio {
+					five := append(four, selected)
+					plans["five"], plans["five300"] = five, five
+					plans["joint"] = []linkedQuote{selected, wide[0], wide[1], wide[2], markets[racing.TicketTrifecta][third]}
+				}
 				if focus == racing.TicketWide {
 					five := append(four, selected)
 					plans["five"], plans["five300"], plans["skipFour"] = five, five, five

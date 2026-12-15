@@ -33,6 +33,7 @@ func racingLimitLabel(limit int64) string {
 const (
 	quinellaCondition = "選んだ2頭が1・2着なら的中（順不同）"
 	wideCondition     = "選んだ2頭とも3着以内なら的中（順不同）"
+	trioCondition     = "選んだ3頭が1〜3着を占めれば的中（順不同）"
 	exactaCondition   = "1着→2着の順に一致すれば的中。逆順は別の買い目です。"
 )
 
@@ -42,6 +43,8 @@ func standardUnorderedCondition(kind string) string {
 		return quinellaCondition
 	case "wide":
 		return wideCondition
+	case "trio":
+		return trioCondition
 	}
 	return ""
 }
@@ -60,6 +63,8 @@ func standardName(kind string) string {
 		return "三連単"
 	case "wide":
 		return "ワイド"
+	case "trio":
+		return "三連複"
 	}
 	return "不明"
 }
@@ -363,8 +368,8 @@ func (s *RacingDiscord) standardHorses(p racingPrompt, card usecase.PublicRacing
 		label = fmt.Sprintf("%d着馬を選択", len(p.selection)+1)
 	} else if p.kind == "quinella" {
 		label = "2頭を選択（順不同）"
-	} else if p.kind == "wide" {
-		label = "ワイド｜" + wideCondition
+	} else if p.kind == "wide" || p.kind == "trio" {
+		label = standardName(p.kind) + "｜" + standardUnorderedCondition(p.kind)
 	} else if p.kind == "place" {
 		places := frozenPlaceRanks(card)
 		if places == 0 {
@@ -386,8 +391,8 @@ func (s *RacingDiscord) standardStake(p racingPrompt, card usecase.PublicRacingC
 		return "", nil, err
 	}
 	message := "金額を選択または入力してください。金額変更は変更後の金額です。"
-	if p.kind == "wide" {
-		message = "ワイド " + standardSelection(card, p.kind, p.selection) + "｜" + wideCondition + "。\n" + message
+	if p.kind == "wide" || p.kind == "trio" {
+		message = standardName(p.kind) + " " + standardSelection(card, p.kind, p.selection) + "｜" + standardUnorderedCondition(p.kind) + "。\n" + message
 	}
 	if p.kind == "exacta" {
 		// 逆順の券も同時に持てるため、変更する金額の入力中も順序を残す。
@@ -453,7 +458,11 @@ func (s *RacingDiscord) standardPreview(view usecase.RacingTicketManagement, p r
 	if condition := standardUnorderedCondition(p.kind); condition != "" {
 		message += "\n" + condition + "。"
 		if old > 0 && p.alias == "buy" {
-			message += fmt.Sprintf("逆順でも同じ買い目です。券%dを増額します。", p.ticket)
+			if p.kind == "trio" {
+				message += fmt.Sprintf("選ぶ順が違っても同じ買い目です。券%dを増額します。", p.ticket)
+			} else {
+				message += fmt.Sprintf("逆順でも同じ買い目です。券%dを増額します。", p.ticket)
+			}
 		}
 	}
 	if p.kind == "exacta" {

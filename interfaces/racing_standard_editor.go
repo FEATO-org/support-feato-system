@@ -341,6 +341,13 @@ func (s *RacingDiscord) standardEditor(view usecase.RacingTicketManagement, p ra
 	}
 	// 馬選択は最大2行。3頭目を選べる段階は1頭目を本文に固定し、戻る操作を付ける。
 	last := min(size-1, len(p.selection))
+	if market == racing.TicketTrio {
+		text += "\n3頭目の候補に組み合わせの固定倍率を表示します。"
+		if len(p.selection) > 0 && len(p.selection) < 3 {
+			// 3頭目の選択時は、メニューから隠れる1頭目も本文で確認できるようにする。
+			text += "\n選択済み：" + standardSelection(card, p.kind, p.selection)
+		}
+	}
 	if size == 3 && market.Ordered() {
 		text += "\n1着 → 2着 → 3着の順に指定し、3着候補で固定倍率を確認できます。"
 		if len(p.selection) > 0 {
@@ -357,7 +364,11 @@ func (s *RacingDiscord) standardEditor(view usecase.RacingTicketManagement, p ra
 		} else if size > 1 {
 			label = fmt.Sprintf("%d頭目（順不同）", i+1)
 			if i == size-1 {
-				label = "相手馬・組み合わせオッズ"
+				if market == racing.TicketTrio {
+					label = "3頭目・組み合わせオッズ（順不同）"
+				} else {
+					label = "相手馬・組み合わせオッズ"
+				}
 			}
 		}
 		selected := 0
