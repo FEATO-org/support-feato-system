@@ -12,9 +12,29 @@ Prepare は実行を開始した develop の SHA を使う。採番は JST の `
 
 CI は Go モジュール、テスト、vet、アプリケーションと本番用イメージのビルド、リリースロジックを検証する。同一リポジトリの deploy ブランチから main への PR では、予約、PR 作成者、head SHA とマージプレビューも照合する。Go バージョンは対象コミットの `.go-version` から取得する。既存 CodeQL の設定は維持する。
 
-通常 CI は main／develop 向けの PR（作成・更新・再オープン）または手動実行で起動し、マージ後の push では起動しない。同一 PR の古い CI は自動キャンセルする。develop 向け PR でマージプレビューの差分が README.md、ARCHITECTURE.md、EEW.md、docs/ 配下の Markdown のみに限定される場合、Go の検証とリリースロジックのテストは維持し、Docker Buildx と本番・マイグレーションイメージのビルドのみ省略する。差分を取得できない場合、main 向け PR、手動実行では全検証を実施する。Publish Release の検証と公開処理は従来どおり。
+## CI の実行条件と確認方法
 
-通常 CI の push トリガー廃止に伴い、develop／main は PR 経由の変更を必須とし、CI の `verify` を必須チェックにする（main は `release-pr` も維持）。develop では最新ベースへの追従を必須とすることを推奨する。main ではリリース予約方式との整合性のため strict status check は無効のままとする。直接 push 等の例外時は手動 CI を実行する。
+`CI` は main／develop 宛ての PR と手動実行だけで起動する（[#114](https://github.com/FEATO-org/support-feato-system/pull/114)）。通常マージ後に同じ CI は実行しない。同じ PR の古い run だけをキャンセルし、手動実行は run ID ごとに分ける。Prepare／Publish／Resume の直列化とは別グループ。Workflow 全体にパスフィルターは設けない。
+
+| 対象 | Go ※ | Python（CI・release） | Bot ビルド | Migration ビルド＋MariaDB 13.0.2 |
+| --- | --- | --- | --- | --- |
+| develop PR: `scripts/release/` 直下の Python のみ（release） | 省略 | 実行 | 省略 | 省略 |
+| develop PR: 指定文書、または指定文書＋上記 Python（docs） | 実行 | 実行 | 省略 | 省略 |
+| develop PR: Bot 専用 Go（上記との混在可、bot） | 実行 | 実行 | 実行 | 省略 |
+| その他の develop PR、main PR、手動実行（full） | 実行 | 実行 | 実行 | 実行 |
+
+※ `.go-version` によるセットアップ、module verify、test、vet、`make build.ci`。文書だけでも #114 の Go・release 検証を残す。公開用イメージは生成しない。
+
+- [分類器](../scripts/ci/plan.py)はイベントの base SHA から読み、PR で変更された場合や初回導入時は full。実際の [merge preview](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request) の SHA・両親をイベントと照合し、第一親からの変更の和集合を使う。改名は削除＋追加。空差分、3,000 パス超、履歴不足、差分取得失敗、symlink、未知のパスは full。比較に PR API のファイル件数や前回 run の結果は使わない。
+- 指定文書は `README.md`、`ARCHITECTURE.md`、`EEW.md` と `docs/` 配下の Markdown のみ。Bot の Dockerfile はビルド時にツリーをコピーするが、最終段に渡すのはビルド成果物のみ。現在これらの文書は埋め込み・生成・テスト入力ではない。Bot 専用 Go は `cmd/server`、既知の racing コマンド、`domain/racing`、`domain/fgb`、`interfaces`、`usecase` の許可リストに限る。Migration が読む `cmd/migration`、DB、共有コード、Go 依存、Makefile、Docker 関連、Workflow などは全検証。入力や `go:embed` を追加するときは分類器・テストも見直す。
+- `checks` で checkout とビルド環境を共用し、Job Summary に選択理由を記録する。必須名 `verify` は [always() で後続判定](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks)し、選択と個々の結果を照合する。判定器自体の失敗、結果欠落、想定外の skip、失敗・中断・取消は通さない。旧 run の取消ではなく **最新 SHA** の両チェックを確認する。
+- 同一リポジトリの `deploy/*` → main は `release-pr` で base 側の制御スクリプトによる署名済み予約、App、head、プレビューの照合も必須。それ以外はこのジョブの skip が正常。現行 CI には予約済み SHA への信頼できる develop **push** run がない。PR head・手動 run・同名ジョブの成功や同一ツリーだけでは代用せず、リリース PR は必ず full。Publish の固定 SHA 検証、OCI・Digest、Migration 計画、Resume は独立しており、CI の省略条件を使わない。Bot の [Buildx キャッシュ](https://docs.docker.com/build/cache/backends/gha/#scope) は `sfs-ci`、正式公開は `sfs-release`。Migration はこのキャッシュに書き込まない。
+
+### 導入・障害対応
+
+管理者は develop／main の PR 必須化と `verify`（main は `release-pr` も）を確認する。必須名の移行は不要で、`checks` への置換はしない。develop は最新ベース追従を推奨し、main は予約方式のため strict を無効に保つ。直接 push 等の例外時は対象 ref の **Actions → CI → Run workflow** で full を実行し、対象 SHA を確認する。異常時は Job Summary で計画と結果を照合し、必要なら最新 PR の全ジョブを再実行する。手動実行は PR の予約検証を代替しない。切り戻しは CI 変更を revert する通常 PR で行い、予約や公開物は変更しない。
+
+`python3 -B -m unittest discover -s scripts/ci -v` で分類・最終判定を再現できる。[#67](https://github.com/FEATO-org/support-feato-system/issues/67) の旧経路は通常 PR → develop push → リリース PR → main push の 4 回。#114 以降は PR の 2 回で、通常 PR が bot の場合は full がリリース PR の 1 回だけになる（Publish は別）。効果は同種の変更・同じキャッシュ条件で各 run の計画、取消、各ジョブの所要時間を比較する。判定ジョブを含む課金時間は実行回数や個別ステップの秒数とは別に確認する。
 
 ## 予約と正式公開の条件
 
