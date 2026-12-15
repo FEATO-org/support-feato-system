@@ -12,7 +12,7 @@ import (
 type narrationEventKey struct{ phase, kind string }
 
 // Each template describes only facts exposed by PublicEngineEvent.
-var narrationTemplates = map[narrationEventKey][]string{
+var narrationTemplates = withStraightRouteEvents(map[narrationEventKey][]string{
 	{"start", "start_delay"}:      {"%s、出遅れています。", "%sはスタートで後手を踏みました。"},
 	{"early", "recovery_success"}: {"出遅れた%s、立て直してきました。", "%sはスタートの遅れから立て直しに成功。"},
 	{"early", "recovery_failure"}: {"%sは立て直しを図りますが、うまくいきません。", "%sは出遅れからの立て直しに失敗しました。"},
@@ -28,7 +28,7 @@ var narrationTemplates = map[narrationEventKey][]string{
 	{"straight", "blocked"}:       {"%s、前が壁になっています。", "%sは進路が塞がれてしまいました。"},
 	{"straight", "fade"}:          {"%s、脚色が鈍ります。", "%sは失速しています。"},
 	{"finish", "duel"}:            {"%sが競り合っています！", "%s、ゴール前で競り合いです。"},
-}
+})
 
 var narrationPhases = []struct {
 	key, title    string

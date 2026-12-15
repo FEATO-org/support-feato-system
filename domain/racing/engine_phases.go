@@ -13,6 +13,12 @@ func RunRace(in EngineInput) (EngineResult, error) {
 }
 
 func runRace(in EngineInput, gate *earlyGateConfig) (EngineResult, error) {
+	return runRacePhases(in, gate, straightPhase)
+}
+
+// 通常の開始・再生では常に従来の直線を使う。試験用の差し替え口は
+// パッケージ内に限定し、凍結入力やプロセス共有の設定からは変更しない。
+func runRacePhases(in EngineInput, gate *earlyGateConfig, straight func(EngineInput, *EngineResult, []*engineRunner)) (EngineResult, error) {
 	if err := validateEngineInput(in); err != nil {
 		return EngineResult{}, err
 	}
@@ -29,7 +35,7 @@ func runRace(in EngineInput, gate *earlyGateConfig) (EngineResult, error) {
 	startPhase(in, &out, runners)
 	earlyPhase(in, &out, runners, gate)
 	middlePhase(in, &out, runners)
-	straightPhase(in, &out, runners)
+	straight(in, &out, runners)
 	finishPhase(in, &out, runners)
 	for _, phase := range out.Phases {
 		for _, horse := range phase.Horses {
@@ -297,52 +303,60 @@ func moveProbability(weights *[3]float64, target int, amount float64) {
 	}
 	weights[target] += amount
 }
-func straightPhase(in EngineInput, out *EngineResult, runners []*engineRunner) {
+
+// 進路妨害を入れる前の仕掛け・直線評価と通常消耗。比較試験では各馬の
+// コピーに適用し、全馬を見終わるまで実際の体力や位置を変更しない。
+func straightForecast(in EngineInput, pace string, lead float64, r *engineRunner) (string, float64) {
 	config := configForVersion(in.ConfigVersion)
 	group := DistanceGroup(in.Race.Distance)
+	id := r.entry.Horse.ID
+	target := 1
+	if r.stamina < 35 || pace == "high" {
+		target = 2
+	} else if lead-r.position < engineTimingLeadMargin && r.stamina > engineTimingLeadStamina {
+		target = 0
+	}
+	chances := engineConfigV1.timing[r.style]
+	moveProbability(&chances, target, math.Max(0, (r.a[4]-50)*engineTimingWisdom))
+	if trait(r.traits, "timing") {
+		moveProbability(&chances, target, .15)
+	}
+	if trait(r.traits, "early") {
+		moveProbability(&chances, 0, .15)
+	}
+	d := draw(in.Seed, id, 14)
+	r.timing = 2
+	if d < chances[0] {
+		r.timing = 0
+	} else if d < chances[0]+chances[1] {
+		r.timing = 1
+	}
+	r.evaluation = phaseScore(r, 2) + r.wetScore + draw(in.Seed, id, 15)*config.straightNoiseWidth - config.straightNoiseWidth/2 - fatigue(r)
+	r.evaluation += config.straightStyle[r.style]
+	if trait(r.traits, "finish") {
+		r.evaluation += 5
+	}
+	extra, timing := 1.0, "standard"
+	if r.timing == 0 {
+		r.evaluation += 5
+		extra = 1.2
+		timing = "early"
+	} else if r.timing == 2 {
+		r.evaluation -= 3
+		timing = "late"
+	}
+	return timing, consumption(r, engineConfigV1.base[group][1]*extra, 1, 0, in.Course, 2)
+}
+
+func straightPhase(in EngineInput, out *EngineResult, runners []*engineRunner) {
 	lead := math.Inf(-1)
 	for _, r := range runners {
 		lead = math.Max(lead, r.position)
 	}
 	for _, r := range runners {
 		id := r.entry.Horse.ID
-		target := 1
-		if r.stamina < 35 || out.Pace == "high" {
-			target = 2
-		} else if lead-r.position < engineTimingLeadMargin && r.stamina > engineTimingLeadStamina {
-			target = 0
-		}
-		chances := engineConfigV1.timing[r.style]
-		moveProbability(&chances, target, math.Max(0, (r.a[4]-50)*engineTimingWisdom))
-		if trait(r.traits, "timing") {
-			moveProbability(&chances, target, .15)
-		}
-		if trait(r.traits, "early") {
-			moveProbability(&chances, 0, .15)
-		}
-		d := draw(in.Seed, id, 14)
-		r.timing = 2
-		if d < chances[0] {
-			r.timing = 0
-		} else if d < chances[0]+chances[1] {
-			r.timing = 1
-		}
-		r.evaluation = phaseScore(r, 2) + r.wetScore + draw(in.Seed, id, 15)*config.straightNoiseWidth - config.straightNoiseWidth/2 - fatigue(r)
-		r.evaluation += config.straightStyle[r.style]
-		if trait(r.traits, "finish") {
-			r.evaluation += 5
-		}
-		extra := 1.0
-		if r.timing == 0 {
-			r.evaluation += 5
-			extra = 1.2
-			event(out, "straight", "early", r, 0)
-		} else if r.timing == 2 {
-			r.evaluation -= 3
-			event(out, "straight", "late", r, 0)
-		} else {
-			event(out, "straight", "standard", r, 0)
-		}
+		timing, cost := straightForecast(in, out.Pace, lead, r)
+		event(out, "straight", timing, r, 0)
 		ahead := 0
 		for _, other := range runners {
 			if other.position > r.position && other.position-r.position <= 1 {
@@ -354,7 +368,7 @@ func straightPhase(in EngineInput, out *EngineResult, runners []*engineRunner) {
 			r.evaluation -= penalty
 			event(out, "straight", "blocked", r, penalty)
 		}
-		spend(r, consumption(r, engineConfigV1.base[group][1]*extra, 1, 0, in.Course, 2))
+		spend(r, cost)
 		if r.stamina < engineFadeStamina {
 			event(out, "straight", "fade", r, r.stamina)
 		}

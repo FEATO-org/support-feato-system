@@ -204,9 +204,88 @@ func runGateStudy(ctx context.Context, src io.Reader, seed int64, limit int, can
 	if limit < 1 || limit > 520*14 || p.StandardDigest != gateTrialDigest {
 		return p, fmt.Errorf("invalid study size or changed pricing profile")
 	}
-	m, err := GenerateMasterVersion(seed, V9MasterVersion)
+	for _, c := range candidates {
+		p.Candidates[c.name] = &gateSeason{
+			GatePrimary: map[gateBand]*gateCounts{}, GateActual: map[gateBand]*gateCounts{},
+			history: map[int]int{}, profiles: gatePublicProfiles{},
+		}
+	}
+	betRNG := rand.New(rand.NewSource(gateSeasonSeed(seed, 0, 0, 2)))
+	inputHash, oddsHash := sha256.New(), sha256.New()
+	encInput, encOdds := json.NewEncoder(inputHash), json.NewEncoder(oddsHash)
+	baseHistory := map[int]int{}
+	baseProfiles := gatePublicProfiles{}
+	err := visitR00Inputs(ctx, src, seed, limit, func(in EngineInput, week int) error {
+		p.Weeks = week + 1
+		if err := encInput.Encode(in); err != nil {
+			return err
+		}
+		// 一競走につき発売入力を一度だけ凍結し、同じ版の全候補に配る。
+		markets, err := gateQuotes(in, !p.VerifiedTrialWinPrices)
+		if err != nil {
+			return fmt.Errorf("%s: %w", in.RaceID, err)
+		}
+		p.VerifiedTrialWinPrices = true
+		if err := encOdds.Encode(markets); err != nil {
+			return err
+		}
+		base, err := RunRace(in)
+		if err != nil {
+			return err
+		}
+		independent := gateUnchangedRandomEvents(base)
+		baseObservations := gateObservations(in, base)
+		random := in.Entries[betRNG.Intn(len(in.Entries))].Horse.ID
+		for _, c := range candidates {
+			out := base
+			if c.gate != nil {
+				out, err = runRace(in, c.gate)
+				if err != nil {
+					return err
+				}
+			}
+			if !slices.Equal(base.Phases[0].Horses, out.Phases[0].Horses) ||
+				!slices.Equal(independent, gateUnchangedRandomEvents(out)) {
+				return fmt.Errorf("%s %s changed start or independent early decisions", in.RaceID, c.name)
+			}
+			p.MatchedStartAndIndependentEvents++
+			season := p.Candidates[c.name]
+			hs := baseObservations
+			if c.gate != nil {
+				hs = gateObservations(in, out)
+			}
+			season.observe(in, out, base, week/52, hs[:len(in.Entries)])
+			for i, market := range markets {
+				w := &season.Markets[i]
+				if err := w.record(market, hs[:len(in.Entries)], random, out.Finish[0].HorseID, season.history, baseHistory, season.profiles, baseProfiles, limit); err != nil {
+					return fmt.Errorf("%s %s %s: %w", in.RaceID, c.name, market.Name, err)
+				}
+			}
+			// 現競走の実況は購入・精算後に過去戦績へ追加する。
+			recordGatePublicHistory(out.Public(), season.history)
+			season.profiles.observe(hs[:len(in.Entries)])
+		}
+		recordGatePublicHistory(base.Public(), baseHistory)
+		baseProfiles.observe(baseObservations[:len(in.Entries)])
+		p.Races++
+		return nil
+	})
 	if err != nil {
 		return p, err
+	}
+	p.InputSHA, p.OddsSHA = fmt.Sprintf("%x", inputHash.Sum(nil)), fmt.Sprintf("%x", oddsHash.Sum(nil))
+	return p, nil
+}
+
+// #108 と #76 は同じ標準14枠・発走間隔・調子・凍結入力を使う。
+// 候補を接続する前に毎週の版・seed・出走規則を検証する。
+func visitR00Inputs(ctx context.Context, src io.Reader, seed int64, limit int, visit func(EngineInput, int) error) error {
+	if limit < 1 || limit > 520*14 {
+		return fmt.Errorf("invalid R00 replay length")
+	}
+	m, err := GenerateMasterVersion(seed, V9MasterVersion)
+	if err != nil {
+		return err
 	}
 	horses, trainers, courses := map[int]Horse{}, map[int]Trainer{}, map[int]Course{}
 	for _, h := range m.Horses {
@@ -218,29 +297,19 @@ func runGateStudy(ctx context.Context, src io.Reader, seed int64, limit int, can
 	for _, v := range m.Courses {
 		courses[v.ID] = v
 	}
-	for _, c := range candidates {
-		p.Candidates[c.name] = &gateSeason{
-			GatePrimary: map[gateBand]*gateCounts{}, GateActual: map[gateBand]*gateCounts{},
-			history: map[int]int{}, profiles: gatePublicProfiles{},
-		}
-	}
 	rng := rand.New(rand.NewSource(seed))
-	betRNG := rand.New(rand.NewSource(gateSeasonSeed(seed, 0, 0, 2)))
 	var decoder *json.Decoder
 	if src != nil {
 		decoder = json.NewDecoder(src)
 	}
-	inputHash, oddsHash := sha256.New(), sha256.New()
-	encInput, encOdds := json.NewEncoder(inputHash), json.NewEncoder(oddsHash)
 	start := time.Date(2027, 1, 4, 0, 0, 0, 0, jst)
 	previous := make(map[int]time.Time, len(m.Horses))
 	var history []Schedule
 	var previousRace time.Time
-	baseHistory := map[int]int{}
-	baseProfiles := gatePublicProfiles{}
-	for week := 0; p.Races < limit; week++ {
+	races := 0
+	for week := 0; races < limit; week++ {
 		if err := ctx.Err(); err != nil {
-			return p, err
+			return err
 		}
 		date, inputSeed := start.AddDate(0, 0, 7*week), rng.Int63()
 		var s Schedule
@@ -250,24 +319,23 @@ func runGateStudy(ctx context.Context, src io.Reader, seed int64, limit int, can
 			s, err = GenerateScheduleVersion(ctx, m, date, inputSeed, history, SlotScheduleVersion, nil)
 		}
 		if err != nil {
-			return p, fmt.Errorf("week %d: %w", week+1, err)
+			return fmt.Errorf("week %d: %w", week+1, err)
 		}
 		if s.Version != SlotScheduleVersion || !s.Week.Equal(date) || s.Seed != inputSeed {
-			return p, fmt.Errorf("unexpected cached week, version or seed at week %d", week+1)
+			return fmt.Errorf("unexpected cached week, version or seed at week %d", week+1)
 		}
 		if err := ValidateSchedule(m, s, history); err != nil {
-			return p, fmt.Errorf("invalid standard schedule, week %d: %w", week+1, err)
+			return fmt.Errorf("invalid standard schedule, week %d: %w", week+1, err)
 		}
-		p.Weeks++
 		for slot, r := range s.Races {
-			if p.Races == limit {
+			if races == limit {
 				break
 			}
 			r.Start = r.Start.In(jst)
 			// 前走の結果確定は発走2分後、次の発売はその1分後と置く。
 			// 当該競走の購入（発走6分前）までに過去結果を公開できないケースは対象外。
 			if r.Cancelled || !previousRace.Add(3*time.Minute).Before(r.Start.Add(-6*time.Minute)) {
-				return p, fmt.Errorf("cancelled race or unavailable previous public result")
+				return fmt.Errorf("cancelled race or unavailable previous public result")
 			}
 			previousRace = r.Start
 			in := EngineInput{RaceID: fmt.Sprintf("%s/%02d", date.Format("2006-01-02"), slot+1), Race: r,
@@ -282,62 +350,15 @@ func runGateStudy(ctx context.Context, src io.Reader, seed int64, limit int, can
 				}
 				cond, err := DrawSlotCondition(r.Start, prior, trainer.Traits, gateSeasonSeed(inputSeed, slot, h.ID, 0))
 				if err != nil {
-					return p, fmt.Errorf("%s horse %d: %w", in.RaceID, h.ID, err)
+					return fmt.Errorf("%s horse %d: %w", in.RaceID, h.ID, err)
 				}
 				in.Entries = append(in.Entries, EngineEntry{Horse: h, Trainer: trainer, Number: entry.Number, Condition: cond.Condition})
 				previous[h.ID] = r.Start
 			}
-			if err := encInput.Encode(in); err != nil {
-				return p, err
+			if err := visit(in, week); err != nil {
+				return err
 			}
-			// 一競走につき発売入力を一度だけ凍結し、同じ版の全候補に配る。
-			markets, err := gateQuotes(in, !p.VerifiedTrialWinPrices)
-			if err != nil {
-				return p, fmt.Errorf("%s: %w", in.RaceID, err)
-			}
-			p.VerifiedTrialWinPrices = true
-			if err := encOdds.Encode(markets); err != nil {
-				return p, err
-			}
-			base, err := RunRace(in)
-			if err != nil {
-				return p, err
-			}
-			independent := gateUnchangedRandomEvents(base)
-			baseObservations := gateObservations(in, base)
-			random := in.Entries[betRNG.Intn(len(in.Entries))].Horse.ID
-			for _, c := range candidates {
-				out := base
-				if c.gate != nil {
-					out, err = runRace(in, c.gate)
-					if err != nil {
-						return p, err
-					}
-				}
-				if !slices.Equal(base.Phases[0].Horses, out.Phases[0].Horses) ||
-					!slices.Equal(independent, gateUnchangedRandomEvents(out)) {
-					return p, fmt.Errorf("%s %s changed start or independent early decisions", in.RaceID, c.name)
-				}
-				p.MatchedStartAndIndependentEvents++
-				season := p.Candidates[c.name]
-				hs := baseObservations
-				if c.gate != nil {
-					hs = gateObservations(in, out)
-				}
-				season.observe(in, out, base, week/52, hs[:len(in.Entries)])
-				for i, market := range markets {
-					w := &season.Markets[i]
-					if err := w.record(market, hs[:len(in.Entries)], random, out.Finish[0].HorseID, season.history, baseHistory, season.profiles, baseProfiles, limit); err != nil {
-						return p, fmt.Errorf("%s %s %s: %w", in.RaceID, c.name, market.Name, err)
-					}
-				}
-				// 現競走の実況は購入・精算後に過去戦績へ追加する。
-				recordGatePublicHistory(out.Public(), season.history)
-				season.profiles.observe(hs[:len(in.Entries)])
-			}
-			recordGatePublicHistory(base.Public(), baseHistory)
-			baseProfiles.observe(baseObservations[:len(in.Entries)])
-			p.Races++
+			races++
 		}
 		history = append(history, s)
 		if len(history) > 8 {
@@ -346,11 +367,10 @@ func runGateStudy(ctx context.Context, src io.Reader, seed int64, limit int, can
 	}
 	if decoder != nil && limit == 520*14 {
 		if err := decoder.Decode(&Schedule{}); err != io.EOF {
-			return p, fmt.Errorf("extra or corrupt data in full schedule cache: %v", err)
+			return fmt.Errorf("extra or corrupt data in full schedule cache: %v", err)
 		}
 	}
-	p.InputSHA, p.OddsSHA = fmt.Sprintf("%x", inputHash.Sum(nil)), fmt.Sprintf("%x", oddsHash.Sum(nil))
-	return p, nil
+	return nil
 }
 
 func recordGatePublicHistory(out PublicEngineResult, history map[int]int) {
