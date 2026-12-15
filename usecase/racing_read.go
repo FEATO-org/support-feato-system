@@ -131,7 +131,7 @@ func cardFor(tx RacingReadSnapshot, schedule racing.Schedule, slot int, master r
 			e := PublicFinanceEntry{HorseID: h.ID, Number: entry.Number, Division: h.Division, Name: h.Name, Sex: h.Sex}
 			for _, trainer := range master.Trainers {
 				if trainer.ID == h.TrainerID {
-					e.Trainer, e.TrainerID = trainer.Name, trainer.ID
+					e.Trainer, e.TrainerID, e.TrainerType = trainer.Name, trainer.ID, publicTrainerType(trainer.Type)
 				}
 			}
 			view.Entries = append(view.Entries, e)

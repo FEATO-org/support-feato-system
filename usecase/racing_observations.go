@@ -39,7 +39,7 @@ func validHistoryID(id string) bool {
 	return true
 }
 
-func walkRacingStarts(tx RacingReadSnapshot, scope *RacingAsOf, visit func(RacingStart)) error {
+func walkRacingStarts(tx RacingReadSnapshot, scope *RacingAsOf, visit func(RacingStart, racingGateObservation)) error {
 	seen := map[string]bool{}
 	occupied := map[int64]bool{}
 	latestCourse := map[int]time.Time{}
@@ -61,6 +61,7 @@ func walkRacingStarts(tx RacingReadSnapshot, scope *RacingAsOf, visit func(Racin
 			places = 0 // 仮想の評価・単勝倍率があっても発売実績にはならない。
 		}
 		styles := observedRacingStyles(row.Result)
+		gates := observedRacingGates(row.Result)
 		for _, f := range row.Result.Finish {
 			for _, e := range row.Input.Entries {
 				if e.Horse.ID != f.HorseID {
@@ -76,7 +77,7 @@ func walkRacingStarts(tx RacingReadSnapshot, scope *RacingAsOf, visit func(Racin
 					TrainerID: e.Trainer.ID, Trainer: e.Trainer.Name, Start: row.Start,
 					Rank: f.Rank, Field: len(row.Result.Finish), Grade: row.Input.Race.Grade, Gap: f.GapDisplay,
 					PlaceCutoff: places, ObservedStyle: styles[f.HorseID], Generated: generated,
-				})
+				}, gates[f.HorseID])
 				break
 			}
 		}
@@ -201,6 +202,9 @@ func racingTerms(in *racing.EngineInput, conditions []FinanceCondition, odds *ra
 		// Weather stays unknown until a versioned observation exists.
 		if c := saved[id]; c.HorseID == id {
 			t.Comment = c.Snapshot.Public().Comment
+			if t.Comment != "" {
+				t.CommentVersion = c.Snapshot.Version
+			}
 			t.Rest, t.Interval = racingRest(start, asOf, c)
 		}
 		out[id] = t

@@ -17,6 +17,7 @@ type racingDBPromptStore struct{ db *sql.DB }
 type racingPromptData struct {
 	Action, Race, Alias            string
 	Horse, Odds                    int
+	Trainer                        int `json:",omitempty"`
 	Amount, Ticket, Cursor         int64
 	Kind, OddsVersion, RuleVersion string
 	Selection                      []int
@@ -34,7 +35,7 @@ func (s *racingDBPromptStore) addContext(ctx context.Context, p racingPrompt, no
 		return "", err
 	}
 	id := racingPromptPrefix + base64.RawURLEncoding.EncodeToString(random[:])
-	data, err := json.Marshal(racingPromptData{Action: p.action, Race: p.race, Alias: p.alias, Horse: p.horse, Odds: p.odds, Amount: p.amount, Ticket: p.ticket, Cursor: p.cursor, Kind: p.kind, OddsVersion: p.oddsVersion, RuleVersion: p.ruleVersion, Selection: p.selection, Tickets: p.tickets})
+	data, err := json.Marshal(racingPromptData{Action: p.action, Race: p.race, Alias: p.alias, Horse: p.horse, Trainer: p.trainer, Odds: p.odds, Amount: p.amount, Ticket: p.ticket, Cursor: p.cursor, Kind: p.kind, OddsVersion: p.oddsVersion, RuleVersion: p.ruleVersion, Selection: p.selection, Tickets: p.tickets})
 	if err != nil {
 		return "", err
 	}
@@ -77,5 +78,5 @@ func (s *racingDBPromptStore) claimContext(ctx context.Context, id string, actor
 	if err := json.Unmarshal(raw, &d); err != nil {
 		return racingPrompt{}, err
 	}
-	return racingPrompt{actor: actor, expires: time.UnixMicro(expires), action: d.Action, race: d.Race, alias: d.Alias, horse: d.Horse, odds: d.Odds, amount: d.Amount, ticket: d.Ticket, cursor: d.Cursor, kind: d.Kind, oddsVersion: d.OddsVersion, ruleVersion: d.RuleVersion, selection: d.Selection, tickets: d.Tickets, interaction: req}, nil
+	return racingPrompt{actor: actor, expires: time.UnixMicro(expires), action: d.Action, race: d.Race, alias: d.Alias, horse: d.Horse, trainer: d.Trainer, odds: d.Odds, amount: d.Amount, ticket: d.Ticket, cursor: d.Cursor, kind: d.Kind, oddsVersion: d.OddsVersion, ruleVersion: d.RuleVersion, selection: d.Selection, tickets: d.Tickets, interaction: req}, nil
 }

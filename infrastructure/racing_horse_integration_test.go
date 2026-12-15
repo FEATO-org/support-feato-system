@@ -29,11 +29,22 @@ func TestHistoricalReadDistinguishesZeroFromMissing(t *testing.T) {
 	}
 }
 
+type racingProfileYear struct {
+	master           racing.Master
+	horses           map[int]racing.Horse
+	starts           map[int]int
+	lastID           string
+	lastHorse, total int
+	lastOpened       time.Time
+}
+
+const profileWeeks = 52
+
 // Whole-year read benchmark on actual persisted, four-market snapshots. This
 // fixture writes to a dedicated local P5 test schema only. No scheduler, bets,
 // deliveries or external Discord connection are involved.
-func TestHorseProfilesMariaDB(t *testing.T) {
-	db := p5Database(t, "SFS_RACING_HORSE_TEST_DSN")
+func seedRacingProfileYear(t *testing.T, db *sql.DB) racingProfileYear {
+	t.Helper()
 	db.SetMaxOpenConns(1) // keep session counters on the measured connection
 	ctx := t.Context()
 	master, err := racing.GenerateMasterVersion(7301, racing.V9MasterVersion)
@@ -51,7 +62,7 @@ func TestHorseProfilesMariaDB(t *testing.T) {
 	}
 	profile, err := racing.NewStandardProfile("R4X1", "B")
 	mustFinance(t, err)
-	const weeks = 52
+	const weeks = profileWeeks
 	week := time.Date(2024, 1, 1, 0, 0, 0, 0, usecase.RacingJST())
 	previous := map[int]time.Time{}
 	var schedules []racing.Schedule
@@ -117,15 +128,23 @@ func TestHorseProfilesMariaDB(t *testing.T) {
 		}
 		week = week.AddDate(0, 0, 7)
 	}
+	return racingProfileYear{master: master, horses: horses, starts: starts, lastID: lastID, lastHorse: lastHorse, total: total, lastOpened: lastOpened}
+}
+
+func profileSelects(t *testing.T, db *sql.DB) int {
+	t.Helper()
+	var key string
+	var n int
+	mustFinance(t, db.QueryRowContext(t.Context(), "SHOW SESSION STATUS LIKE 'Com_select'").Scan(&key, &n))
+	return n
+}
+
+func TestHorseProfilesMariaDB(t *testing.T) {
+	db := p5Database(t, "SFS_RACING_HORSE_TEST_DSN")
+	year := seedRacingProfileYear(t, db)
+	ctx := t.Context()
 	reads := NewRacingReadRepository(db)
 	service := usecase.NewRacingRead(reads)
-	selects := func() int {
-		t.Helper()
-		var key string
-		var n int
-		mustFinance(t, db.QueryRowContext(ctx, "SHOW SESSION STATUS LIKE 'Com_select'").Scan(&key, &n))
-		return n
-	}
 	begin := time.Now()
 	walked := 0
 	mustFinance(t, reads.View(ctx, func(tx usecase.RacingReadSnapshot) error {
@@ -137,26 +156,26 @@ func TestHorseProfilesMariaDB(t *testing.T) {
 			return nil
 		})
 	}))
-	t.Logf("WalkRaces: %d races, %d starts, %s", walked, total, time.Since(begin))
-	if walked != weeks*14 {
+	t.Logf("WalkRaces: %d races, %d starts, %s", walked, year.total, time.Since(begin))
+	if walked != profileWeeks*14 {
 		t.Fatalf("incomplete walk: %d", walked)
 	}
-	for _, id := range []string{"", lastID} {
-		before := selects()
+	for _, id := range []string{"", year.lastID} {
+		before := profileSelects(t, db)
 		begin = time.Now()
 		b, err := service.HorseProfiles(ctx, id)
 		elapsed := time.Since(begin)
 		mustFinance(t, err)
-		delta := selects() - before
+		delta := profileSelects(t, db) - before
 		t.Logf("race=%q: %d profiles, %d SELECT, %s", id, len(b.Horses), delta, elapsed)
 		if delta != 3 {
 			t.Fatalf("expected clock + master/target + one history walk; got %d", delta)
 		}
-		if id == "" && len(b.Horses) != len(master.Horses) || id != "" && (len(b.Horses) < 4 || !b.AsOf.Equal(lastOpened) || b.Provisional) {
+		if id == "" && len(b.Horses) != len(year.master.Horses) || id != "" && (len(b.Horses) < 4 || !b.AsOf.Equal(year.lastOpened) || b.Provisional) {
 			t.Fatal("wrong field or as-of boundary")
 		}
 		for _, h := range b.Horses {
-			want := starts[h.ID]
+			want := year.starts[h.ID]
 			if id != "" {
 				want--
 			}
@@ -182,8 +201,8 @@ func TestHorseProfilesMariaDB(t *testing.T) {
 		Type: discordgo.InteractionApplicationCommand, Data: discordgo.ApplicationCommandInteractionData{
 			Name: "race", Options: []*discordgo.ApplicationCommandInteractionDataOption{
 				{Name: "horse", Type: discordgo.ApplicationCommandOptionSubCommand, Options: []*discordgo.ApplicationCommandInteractionDataOption{
-					{Name: "id", Type: discordgo.ApplicationCommandOptionInteger, Value: float64(lastHorse)},
-					{Name: "race-id", Type: discordgo.ApplicationCommandOptionString, Value: lastID},
+					{Name: "id", Type: discordgo.ApplicationCommandOptionInteger, Value: float64(year.lastHorse)},
+					{Name: "race-id", Type: discordgo.ApplicationCommandOptionString, Value: year.lastID},
 				}},
 			},
 		},
@@ -191,8 +210,8 @@ func TestHorseProfilesMariaDB(t *testing.T) {
 	started := time.Now()
 	ok, err := discord.Handle(ctx, client, event)
 	mustFinance(t, err)
-	if !ok || !client.private || !strings.Contains(client.text, "発売時点") || !strings.Contains(client.text, lastID) ||
-		!strings.Contains(client.text, horses[lastHorse].Name) || !strings.Contains(client.text, "直近5走") || len(client.buttons) != 1 {
+	if !ok || !client.private || !strings.Contains(client.text, "発売時点") || !strings.Contains(client.text, year.lastID) ||
+		!strings.Contains(client.text, year.horses[year.lastHorse].Name) || !strings.Contains(client.text, "直近5走") || len(client.buttons) != 1 {
 		t.Fatal("could not open historical horse profile")
 	}
 	t.Logf("slash: ack=%s complete=%s", client.ack.Sub(started), time.Since(started))
@@ -202,7 +221,7 @@ func TestHorseProfilesMariaDB(t *testing.T) {
 	client.private = false
 	ok, err = discord.Handle(ctx, client, event)
 	mustFinance(t, err)
-	if !ok || !client.private || !strings.Contains(client.text, lastID) || !strings.Contains(client.text, "天候不明") || !strings.Contains(client.text, "★") {
+	if !ok || !client.private || !strings.Contains(client.text, year.lastID) || !strings.Contains(client.text, "天候不明") || !strings.Contains(client.text, "★") {
 		t.Fatal("persistent tab lost original race")
 	}
 }
