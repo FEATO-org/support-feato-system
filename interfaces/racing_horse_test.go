@@ -32,17 +32,20 @@ func TestHorseDiscordPrivateRaceBoundTabs(t *testing.T) {
 	now := at
 	service.now = func() time.Time { return now }
 	client := new(racingFakeDiscord)
-	if err := service.Register(t.Context(), client); err != nil {
-		t.Fatal(err)
-	}
 	found := false
-	for _, opt := range client.registered["race"].Options {
-		if opt.Name == "horse" {
-			found = len(opt.Options) == 3 && opt.Options[0].Required && opt.Options[1].Name == "race-id" && opt.Options[2].Name == "period"
+	for _, root := range RacingDiscordCommands() {
+		if root.Name != "race" {
+			continue
+		}
+		for _, opt := range root.Options {
+			if opt.Name == "horse" {
+				found = len(opt.Options) == 3 && opt.Options[0].Name == "id" && opt.Options[0].Required &&
+					opt.Options[1].Name == "race-id" && opt.Options[2].Name == "period"
+			}
 		}
 	}
 	if !found {
-		t.Fatal("horse options not registered")
+		t.Fatal("missing /race horse options")
 	}
 	handle := func(i *discordgo.InteractionCreate, parts ...string) {
 		t.Helper()
