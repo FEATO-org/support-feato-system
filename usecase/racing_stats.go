@@ -15,54 +15,174 @@ import (
 	"github.com/FEATO-org/support-feato-system/domain/racing"
 )
 
-type RacingPerformance struct {
-	Starts, Wins int
-	Grades       map[string]int
+// RacingRecord is a single denominator, either all starts or one independent
+// bucket. Only a race with a saved, valid place market contributes to PlaceStarts.
+type RacingRecord struct {
+	Starts, Wins, Seconds, Thirds, Others int
+	PlaceStarts, PlaceHits, Generated     int
+	Grades                                map[string]int
 }
 
-func (p *RacingPerformance) observe(rank int, grade string) {
+func (p *RacingRecord) observe(s RacingStart) {
 	p.Starts++
-	if rank == 1 {
+	if s.Generated {
+		p.Generated++
+	}
+	if s.PlaceCutoff > 0 {
+		p.PlaceStarts++
+		if s.Rank <= s.PlaceCutoff {
+			p.PlaceHits++
+		}
+	}
+	switch s.Rank {
+	case 1:
 		p.Wins++
-		if grade != "" && grade != "none" {
+		if s.Grade != "" && s.Grade != "none" {
 			if p.Grades == nil {
 				p.Grades = map[string]int{}
 			}
-			p.Grades[grade]++
+			p.Grades[s.Grade]++
 		}
+	case 2:
+		p.Seconds++
+	case 3:
+		p.Thirds++
+	default:
+		p.Others++
 	}
 }
 
-func (p RacingPerformance) WinRate() float64 {
+// WinRate retains the ranking contract (only records with >= 5 starts qualify).
+func (p RacingRecord) WinRate() float64 {
 	if p.Starts == 0 {
 		return 0
 	}
 	return float64(p.Wins) / float64(p.Starts)
 }
 
+type RacingRates struct{ Win, TopTwo, TopThree, Place *float64 }
+
+// Rates never turns a missing observation into a loss or sums rounded rates.
+func (p RacingRecord) Rates() RacingRates {
+	return RacingRates{
+		Win: racingRatio(p.Wins, p.Starts), TopTwo: racingRatio(p.Wins+p.Seconds, p.Starts),
+		TopThree: racingRatio(p.Wins+p.Seconds+p.Thirds, p.Starts), Place: racingRatio(p.PlaceHits, p.PlaceStarts),
+	}
+}
+
+func racingRatio(n, d int) *float64 {
+	if d == 0 {
+		return nil
+	}
+	v := float64(n) / float64(d)
+	return &v
+}
+
+// RacingPerformance uses the same keys as each entrant's RacingTerms.
+// Missing map keys have the zero record, i.e. no starts, not a 0% rate.
+type RacingPerformance struct {
+	RacingRecord
+	ByDistance, ByMeters, ByCourse, ByDivision, ByHorseDivision map[int]RacingRecord
+	ByDirection, ByGoing, ByWeather                             map[string]RacingRecord
+	ByRest                                                      map[racing.RestInterval]RacingRecord
+	Styles                                                      RacingObservedStyles
+}
+
+type RacingObservedStyles struct {
+	Observed int
+	Counts   [4]int // 逃げ・先行・差し・追込。未観測はどの脚質にも算入しない。
+}
+
+func (s RacingObservedStyles) Leaders() []int {
+	var out []int
+	for i, count := range s.Counts {
+		if count > 0 && count == slices.Max(s.Counts[:]) {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+func observeBucket[K comparable](b *map[K]RacingRecord, key K, detail RacingStart) {
+	if *b == nil {
+		*b = make(map[K]RacingRecord)
+	}
+	m := (*b)[key]
+	m.observe(detail)
+	(*b)[key] = m
+}
+
+func (p *RacingPerformance) observe(s RacingStart) {
+	p.RacingRecord.observe(s)
+	observeBucket(&p.ByDistance, s.DistanceGroup(), s)
+	observeBucket(&p.ByMeters, s.Distance, s)
+	observeBucket(&p.ByDirection, s.Direction, s)
+	observeBucket(&p.ByGoing, s.Going, s)
+	observeBucket(&p.ByWeather, s.Weather, s)
+	observeBucket(&p.ByCourse, s.CourseID, s)
+	observeBucket(&p.ByDivision, s.RaceDivision, s)
+	observeBucket(&p.ByHorseDivision, s.HorseDivision, s)
+	observeBucket(&p.ByRest, s.Rest, s)
+	if s.ObservedStyle != nil {
+		p.Styles.Observed++
+		p.Styles.Counts[*s.ObservedStyle]++
+	}
+}
+
+// RacingTerms contains no outcome, internal score, aptitude or realized state.
+// Rest and Interval use the planned start on the target and actual starts on history.
+type RacingTerms struct {
+	Number, RaceDivision, Distance, CourseID int
+	Course, Direction, Going, Weather        string
+	Rest                                     racing.RestInterval
+	Interval                                 time.Duration
+	Evaluation, Comment, CommentVersion      string
+	OddsTenths, OddsRank                     int
+}
+
+func (t RacingTerms) DistanceGroup() int {
+	if t.Distance <= 0 {
+		return -1
+	}
+	return racing.DistanceGroup(t.Distance)
+}
+
 type RacingStart struct {
-	RaceID, Horse string
-	Start         time.Time
-	Rank, Field   int
-	Grade, Gap    string
+	RacingTerms
+	RaceID, Name, Horse, Trainer      string
+	HorseID, HorseDivision, TrainerID int
+	Start                             time.Time
+	Rank, Field                       int
+	Grade, Gap                        string
+	PlaceCutoff                       int
+	ObservedStyle                     *int
+	Generated                         bool
+	ScheduledOnly                     bool // 旧記録で実発走が欠測。一般プロフィールに限り予定日で扱う。
 }
 
 type RacingProfile struct {
-	ID                 int
-	Name, Sex, Trainer string
-	Division           int
-	Horses             []string
-	Total, FourWeeks   RacingPerformance
-	Recent             []RacingStart
+	Owner               RacingOwnerRef
+	ID                  int
+	Name, Sex, Trainer  string
+	Division, TrainerID int
+	TrainerType         RacingTrainerType
+	Horses              []string
+	Target              *RacingTerms
+	Total, FourWeeks    RacingPerformance
+	Recent              []RacingStart
 }
 
-func (p *RacingProfile) observe(at time.Time, recent RacingPeriod, rank int, detail RacingStart) {
-	p.Total.observe(rank, detail.Grade)
-	if !at.Before(recent.From) && at.Before(recent.To) {
-		p.FourWeeks.observe(rank, detail.Grade)
+func (p *RacingProfile) observe(recent RacingPeriod, detail RacingStart) {
+	p.Total.observe(detail)
+	if !detail.Start.Before(recent.From) && detail.Start.Before(recent.To) {
+		p.FourWeeks.observe(detail)
 	}
-	p.Recent = append(p.Recent, detail)
-	slices.SortStableFunc(p.Recent, func(a, b RacingStart) int {
+	p.Recent = recentRacingStarts(p.Recent, detail)
+}
+
+func recentRacingStarts(recent []RacingStart, detail RacingStart) []RacingStart {
+	recent = append(recent, detail)
+	slices.SortStableFunc(recent, func(a, b RacingStart) int {
 		if n := b.Start.Compare(a.Start); n != 0 {
 			return n
 		}
@@ -71,63 +191,18 @@ func (p *RacingProfile) observe(at time.Time, recent RacingPeriod, rank int, det
 		}
 		return cmp.Compare(a.Rank, b.Rank)
 	})
-	if len(p.Recent) > 5 {
-		p.Recent = p.Recent[:5]
+	if len(recent) > 5 {
+		recent = recent[:5]
 	}
+	return recent
 }
 
 func racingProfiles(tx RacingReadSnapshot, trainer bool) (map[int]*RacingProfile, error) {
-	master, err := tx.Master()
-	if err != nil {
-		return nil, err
+	if trainer {
+		return legacyTrainerProfiles(tx)
 	}
-	info := map[int]*RacingProfile{}
-	trainers := map[int]string{}
-	for _, t := range master.Trainers {
-		trainers[t.ID] = t.Name
-		if trainer {
-			info[t.ID] = &RacingProfile{ID: t.ID, Name: t.Name}
-		}
-	}
-	for _, h := range master.Horses {
-		if trainer {
-			if t := info[h.TrainerID]; t != nil {
-				t.Horses = append(t.Horses, h.Name)
-			}
-		} else {
-			info[h.ID] = &RacingProfile{ID: h.ID, Name: h.Name, Sex: h.Sex, Trainer: trainers[h.TrainerID], Division: h.Division}
-		}
-	}
-	period := racingWeekPeriod(tx.Now())
-	period.From = period.From.AddDate(0, 0, -21)
-	err = tx.WalkRaces(RacingPeriod{}, func(r FinanceRace) error {
-		if r.Result == nil || r.Input == nil || (r.State != Settled && r.State != ResultConfirmed) {
-			return nil
-		}
-		fields := map[int]racing.EngineEntry{}
-		for _, e := range r.Input.Entries {
-			fields[e.Horse.ID] = e
-		}
-		at := r.ActualStart
-		if at.IsZero() {
-			at = r.Scheduled
-		}
-		for _, f := range r.Result.Finish {
-			e, ok := fields[f.HorseID]
-			if !ok {
-				return ErrFinanceInvariant
-			}
-			id := e.Horse.ID
-			if trainer {
-				id = e.Trainer.ID
-			}
-			if p := info[id]; p != nil {
-				p.observe(at, period, f.Rank, RacingStart{RaceID: r.ID, Horse: e.Horse.Name, Start: at, Rank: f.Rank, Field: len(fields), Grade: r.Input.Race.Grade, Gap: f.GapDisplay})
-			}
-		}
-		return nil
-	})
-	return info, err
+	ctx := RacingAsOf{AsOf: tx.Now()}
+	return racingProfileBatch(tx, &ctx, nil)
 }
 
 func (s *RacingRead) Profile(ctx context.Context, id int, trainer bool) (out RacingProfile, err error) {
@@ -149,6 +224,7 @@ type RacingRank struct {
 	Rank         int
 	Name         string
 	Starts, Wins int
+	Generated    int `json:",omitempty"`
 	NetWorth     int64
 	AccountROI   *float64
 }
@@ -177,7 +253,7 @@ func (s *RacingRead) RacingRanking(ctx context.Context, trainer bool) (out []Rac
 			if i == 0 || p.Total.WinRate() != eligible[i-1].Total.WinRate() {
 				rank = i + 1
 			}
-			out = append(out, RacingRank{Rank: rank, Name: p.Name, Starts: p.Total.Starts, Wins: p.Total.Wins})
+			out = append(out, RacingRank{Rank: rank, Name: p.Name, Starts: p.Total.Starts, Wins: p.Total.Wins, Generated: p.Total.Generated})
 		}
 		return nil
 	})

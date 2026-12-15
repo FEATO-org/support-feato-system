@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,10 +43,6 @@ type racingDiscordFinance interface {
 type RacingInteractionClient interface {
 	Acknowledge(context.Context, *discordgo.Interaction, bool) error
 	Edit(context.Context, *discordgo.Interaction, string, []discordgo.MessageComponent) error
-}
-
-type RacingCommandRegistrar interface {
-	RegisterRacingCommand(context.Context, string, *discordgo.ApplicationCommand) error
 }
 
 type RacingDiscord struct {
@@ -96,26 +91,9 @@ func (s *RacingDiscord) SetDMSettings(settings interface {
 	s.dmSettings = settings
 }
 
-func (s *RacingDiscord) Register(ctx context.Context, client RacingCommandRegistrar) error {
-	if s.guild == "" {
-		return errors.New("racing command scope is missing")
-	}
-	for _, command := range RacingDiscordCommands() {
-		if err := client.RegisterRacingCommand(ctx, s.guild, command); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 type RacingDiscordSession struct {
 	Session       *discordgo.Session
 	ApplicationID string
-}
-
-func (s RacingDiscordSession) RegisterRacingCommand(ctx context.Context, guild string, c *discordgo.ApplicationCommand) error {
-	_, err := s.Session.ApplicationCommandCreate(s.ApplicationID, guild, c, discordgo.WithContext(ctx))
-	return err
 }
 
 func racingMentions() *discordgo.MessageAllowedMentions {
@@ -195,13 +173,19 @@ func RacingDiscordCommands() []*discordgo.ApplicationCommand {
 			Options: []*discordgo.ApplicationCommandOption{
 				racingSlash("next", "次競走と発売状況"),
 				racingSlash("course", "競馬場ガイド", racingCourseOption()),
+				racingSlash("owners", "馬主一覧・検索", ownerSearchOption(), ownerPageOption()),
+				racingSlash("owner", "馬主の戦績と現在の所有馬", id(), ownerPageOption()),
 				racingSlash("schedule", "確定番組", page(), racingTextOption("week", "対象週の月曜日 YYYY-MM-DD（既定は今週）", false)),
 				racingSlash("bet", "馬券を管理する", racingTextOption("action", "旧単勝操作", false, "buy", "change", "cancel"),
 					racingIntOption("number", "馬番（購入・変更）", false, 1, 8), racingIntOption("stake", "金額 F$（10単位）", false, 10, 1000)),
 				racingSlash("tickets", "自分の馬券", racingTextOption("race-id", "競走ID", false)),
 				racingSlash("notifications", "馬券結果の本人DM設定", racingTextOption("action", "確認・有効・無効", true, "status", "on", "off")),
-				racingSlash("horse", "競走馬プロフィール", id()),
-				racingSlash("trainer", "調教師プロフィール", id()),
+				racingSlash("horse", "競走馬の近走・脚質・条件別成績", id(),
+					racingTextOption("race-id", "指定競走の発売時点で比較（JST月曜/枠、例：2026-12-07/01）", false),
+					racingTextOption("period", "集計期間", false, horseAll, horseRecent)),
+				racingSlash("trainer", "調教師の担当馬・条件別成績・ゲート実績", id(),
+					racingTextOption("race-id", "指定競走の発売時点で比較（JST月曜/枠、例：2026-12-07/01）", false),
+					racingTextOption("period", "集計期間", false, horseAll, horseRecent)),
 				racingSlash("result", "確定結果", racingTextOption("race-id", "JST月曜と枠（YYYY-MM-DD/01）", true)),
 				racingSlash("ranking", "通算勝率ランキング", racingTextOption("kind", "対象", true, "horse", "trainer"), page()),
 			}},
@@ -222,12 +206,13 @@ type racingPrompt struct {
 	actor                          racingActor
 	expires                        time.Time
 	action, race, alias            string
-	horse, odds                    int
+	horse, trainer, odds           int
 	amount, ticket, cursor         int64
 	interaction                    string
 	kind, oddsVersion, ruleVersion string
 	selection                      []int
 	tickets                        []int64
+	paper                          *racingPaperView
 }
 type racingPromptRepository interface {
 	add(racingPrompt, time.Time) (string, error)
@@ -320,6 +305,12 @@ func (s *RacingDiscord) Handle(ctx context.Context, client RacingInteractionClie
 	if i == nil || i.Interaction == nil {
 		return false, nil
 	}
+	// 登録済みアダプターを直接更新すると、同時実行中の別要求まで取り消してしまう。
+	if tokens, ok := s.tokens.(*racingDBPromptStore); ok {
+		scoped := *s
+		scoped.tokens = &racingDBPromptStore{db: tokens.db, request: ctx}
+		s = &scoped
+	}
 	var call racingInvocation
 	var custom, publicAction, publicRace, value string
 	var modalOpen bool
@@ -381,6 +372,16 @@ func (s *RacingDiscord) Handle(ctx context.Context, client RacingInteractionClie
 	if id, action, ok := splitStandardEditorID(custom); ok {
 		return true, s.handleStandardEditorInteraction(ctx, client, i.Interaction, id, action, value, modalOpen, scopeOK)
 	}
+	// Only private prompt buttons may update their source message. Claim the
+	// token before acknowledging so expired or foreign clicks cannot overwrite it.
+	if !modalOpen && custom != "" && i.Type == discordgo.InteractionMessageComponent &&
+		i.Message != nil && i.Message.Flags&discordgo.MessageFlagsEphemeral != 0 {
+		if d, ok := i.Data.(discordgo.MessageComponentInteractionData); ok && d.ComponentType == discordgo.ButtonComponent {
+			if updater, ok := client.(racingUpdateClient); ok {
+				return true, s.handlePrivatePromptButton(ctx, client, updater, i.Interaction, custom, value, scopeOK)
+			}
+		}
+	}
 	if modalOpen && scopeOK {
 		actor := racingActor{i.GuildID, i.ChannelID, i.Member.User.ID}
 		if opener, ok := client.(racingModalClient); ok {
@@ -433,13 +434,18 @@ func (s *RacingDiscord) Handle(ctx context.Context, client RacingInteractionClie
 	var err error
 	if scopeOK {
 		if err := s.ready(ctx); err != nil {
+			if call.root == "race" && (call.name == "owner" || call.name == "owners") && errors.Is(err, usecase.ErrFinanceState) {
+				return true, client.Edit(ctx, i.Interaction, "競馬は初期設定中です。馬主情報は初週番組の準備後に表示します。", nil)
+			}
 			return true, client.Edit(ctx, i.Interaction, "競馬の準備状況を確認できません。運用状況をご確認ください。", nil)
 		}
 		actor := racingActor{i.GuildID, i.ChannelID, i.Member.User.ID}
-		if publicAction != "" {
+		if (publicAction == "paper" || publicAction == "horse" || publicAction == "trainer") && !racingSourceButton(i.Interaction) {
+			err = errRacingPrompt
+		} else if publicAction != "" {
 			result, buttons, err = s.handlePublic(ctx, publicAction, publicRace, actor)
 		} else if custom != "" {
-			result, buttons, err = s.handlePrompt(ctx, custom, actor, i.ID, value)
+			result, buttons, err = s.handlePrompt(ctx, custom, actor, i.Interaction, value)
 		} else if call.root == "race" && call.name == "notifications" {
 			result, err = s.racingDMSettingsCommand(ctx, call, actor, i.ID)
 		} else {
@@ -473,7 +479,7 @@ func limitRacingText(s string) string {
 func racingError(err error, call racingInvocation) string {
 	switch {
 	case errors.Is(err, errRacingPrompt):
-		return "この確認は期限切れ、操作済み、または本人のものではありません。コマンドから開き直してください。"
+		return "この操作は期限切れ、操作済み、または本人のものではありません。元の投稿またはコマンドから開き直してください。"
 	case errors.Is(err, usecase.ErrParticipation):
 		return "参加と同意が必要です。入力と /fgb join を確認してください。"
 	case errors.Is(err, usecase.ErrInsufficientFunds):
@@ -484,6 +490,8 @@ func racingError(err error, call racingInvocation) string {
 		return "この競走は中止です。"
 	case errors.Is(err, usecase.ErrRacingUnopened):
 		return "この競走はまだ発売していません。"
+	case errors.Is(err, usecase.ErrRacingOpeningUnknown):
+		return "発売時刻を確認できないため、この競走の時点比較はできません。"
 	case errors.Is(err, usecase.ErrBettingClosed):
 		return "この競走は締切済みです。/race next を確認してください。"
 	case errors.Is(err, usecase.ErrFinanceConflict):
@@ -506,13 +514,34 @@ func racingError(err error, call racingInvocation) string {
 	}
 }
 
-func (s *RacingDiscord) handlePrompt(ctx context.Context, custom string, actor racingActor, req, value string) (string, []discordgo.MessageComponent, error) {
-	p, err := s.tokens.claim(custom, actor, req, s.now())
+func (s *RacingDiscord) handlePrompt(ctx context.Context, custom string, actor racingActor, i *discordgo.Interaction, value string) (string, []discordgo.MessageComponent, error) {
+	p, err := s.tokens.claim(custom, actor, i.ID, s.now())
 	if err != nil {
 		return "", nil, err
 	}
+	return s.handleClaimedPrompt(ctx, p, i, value)
+}
+
+func (s *RacingDiscord) handleClaimedPrompt(ctx context.Context, p racingPrompt, i *discordgo.Interaction, value string) (string, []discordgo.MessageComponent, error) {
+	if p.paper != nil && !validEntryInteraction(i, p.action) {
+		return "", nil, errRacingPrompt
+	}
+	req, actor := i.ID, p.actor
+	var err error
+	if strings.HasPrefix(p.action, "paper:") {
+		return s.handlePaperPrompt(ctx, p, value)
+	}
 	if strings.HasPrefix(p.action, "course:") {
 		return s.handleCoursePrompt(ctx, p, value)
+	}
+	if strings.HasPrefix(p.action, "horse:") {
+		return s.showHorse(ctx, p)
+	}
+	if strings.HasPrefix(p.action, "trainer:") {
+		return s.showTrainer(ctx, p)
+	}
+	if strings.HasPrefix(p.action, "owner:") {
+		return s.ownerPrompt(ctx, p, value)
 	}
 	if strings.HasPrefix(p.action, "page:") {
 		return s.handlePagePrompt(ctx, p)
@@ -566,9 +595,6 @@ func (s *RacingDiscord) handlePrompt(ctx context.Context, custom string, actor r
 		}
 		return "", nil, err
 	}
-	if p.action == "cancel" {
-		return "単勝券を取消し、拘束額を返還しました。", nil, nil
-	}
-	t := receipt.Ticket
-	return fmt.Sprintf("単勝券を確定しました。競走 %s、馬ID %d、%d F$、%s。", t.RaceID, t.HorseID, t.Stake, racingOddsLabel(t.OddsTenths, t.RuleVersion == "2")), nil, nil
+	card, _ := s.reader.Card(ctx, p.race)
+	return racingTicketCompletion(p, receipt.Ticket, card), nil, nil
 }

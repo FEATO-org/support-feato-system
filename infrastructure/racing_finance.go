@@ -112,6 +112,7 @@ func ticketSchemaReady(ctx context.Context, tx *sql.Tx) error {
 }
 
 type racingFinanceTx struct {
+	readOnly         bool
 	standardManifest []racing.StandardRelease
 	tx               *sql.Tx
 	ctx              context.Context
@@ -283,20 +284,24 @@ type financeFrozen struct {
 	Odds          *racing.OddsSnapshot
 }
 
-const financeRaceColumns = "id,CAST(week_start AS CHAR),slot,scheduled_us,opened_us,pre_activation_skip,actual_start_us,settled_us,state,schedule_version,frozen,result,result_id,cancellation_reason"
+const financeRaceColumns = "id,CAST(week_start AS CHAR),slot,scheduled_us,opened_us,result_ready_us,pre_activation_skip,actual_start_us,settled_us,state,schedule_version,frozen,result,result_id,cancellation_reason"
 
-func scanFinanceRace(row financeScanner) (usecase.FinanceRace, error) {
+func (t *racingFinanceTx) scanFinanceRace(row financeScanner) (usecase.FinanceRace, error) {
 	var r usecase.FinanceRace
-	var scheduled, opened, actual, settled int64
+	var scheduled, opened, ready, actual, settled int64
 	var frozen, result []byte
 	var resultID sql.NullString
-	err := row.Scan(&r.ID, &r.Week, &r.Slot, &scheduled, &opened, &r.PreActivationSkip, &actual, &settled, &r.State,
+	err := row.Scan(&r.ID, &r.Week, &r.Slot, &scheduled, &opened, &ready, &r.PreActivationSkip, &actual, &settled, &r.State,
 		&r.ScheduleVersion, &frozen, &result, &resultID, &r.CancellationReason)
 	if err != nil {
 		return r, financeRowError(err)
 	}
 	r.Scheduled, r.ActualStart, r.SettledAt = financeTime(scheduled), financeTime(actual), financeTime(settled)
-	r.ResultID, r.OpenedAt = resultID.String, financeTime(opened)
+	r.ResultID, r.OpenedAt, r.ResultReadyAt = resultID.String, financeTime(opened), financeTime(ready)
+	if t.readOnly {
+		err = decodeRacingReadEvidence(&r, frozen, result)
+		return r, err
+	}
 	if len(frozen) != 0 {
 		var snapshot financeFrozen
 		if err := json.Unmarshal(frozen, &snapshot); err != nil {
@@ -311,11 +316,11 @@ func scanFinanceRace(row financeScanner) (usecase.FinanceRace, error) {
 }
 
 func (t *racingFinanceTx) Race(id string) (usecase.FinanceRace, error) {
-	return scanFinanceRace(t.tx.QueryRowContext(t.ctx, "SELECT "+financeRaceColumns+" FROM racing_finance_races WHERE id=?", id))
+	return t.scanFinanceRace(t.tx.QueryRowContext(t.ctx, "SELECT "+financeRaceColumns+" FROM racing_finance_races WHERE id=?", id))
 }
 
 func (t *racingFinanceTx) LatestRace() (usecase.FinanceRace, error) {
-	return scanFinanceRace(t.tx.QueryRowContext(t.ctx, "SELECT "+financeRaceColumns+" FROM racing_finance_races ORDER BY week_start DESC,slot DESC LIMIT 1"))
+	return t.scanFinanceRace(t.tx.QueryRowContext(t.ctx, "SELECT "+financeRaceColumns+" FROM racing_finance_races ORDER BY week_start DESC,slot DESC LIMIT 1"))
 }
 
 func (t *racingFinanceTx) PreviousStarts(horseIDs []int) (map[int]time.Time, error) {
@@ -381,6 +386,9 @@ func (t *racingFinanceTx) SaveRace(r usecase.FinanceRace) error {
 		cancellation_reason=IF(cancellation_reason='',VALUES(cancellation_reason),cancellation_reason)`,
 		r.ID, r.Week, r.Slot, financeMicros(r.Scheduled), financeMicros(r.OpenedAt), resultReady, r.PreActivationSkip, financeMicros(r.ActualStart), financeMicros(r.SettledAt),
 		r.State, r.ScheduleVersion, frozen, result, r.ResultID, r.CancellationReason)
+	if err == nil && (r.State == usecase.BettingOpen || r.State == usecase.Running) {
+		return t.freezeOwners(r)
+	}
 	return err
 }
 

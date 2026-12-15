@@ -18,11 +18,12 @@ import (
 const racingDate = "2006-01-02"
 
 type RacingRepository struct {
-	db *sql.DB
+	db    *sql.DB
+	clock func(context.Context, *sql.Tx) (time.Time, error)
 }
 
 func NewRacingRepository(db *sql.DB) *RacingRepository {
-	return &RacingRepository{db: db}
+	return &RacingRepository{db: db, clock: financeDatabaseTime}
 }
 
 var _ repository.Racing = (*RacingRepository)(nil)
@@ -53,6 +54,9 @@ func (r *RacingRepository) Initialize(ctx context.Context, master racing.Master)
 	}
 	if err != nil {
 		return fmt.Errorf("insert racing master: %w", err)
+	}
+	if err = r.prepareOwners(ctx, tx, master); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -113,6 +117,9 @@ func (r *RacingRepository) Confirm(ctx context.Context, schedule racing.Schedule
 	raw, err := queries.LockRacingMaster(ctx)
 	master, err := decodeRacingMaster(raw, err)
 	if err != nil {
+		return err
+	}
+	if _, err = currentOwnerRows(ctx, queries, master); err != nil {
 		return err
 	}
 	history, err := recentSchedules(ctx, queries)

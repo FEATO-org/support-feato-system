@@ -1,13 +1,15 @@
 package infrastructure
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"github.com/FEATO-org/support-feato-system/usecase"
-	"github.com/bwmarrin/discordgo"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/FEATO-org/support-feato-system/usecase"
+	"github.com/bwmarrin/discordgo"
 )
 
 type EEWSender interface {
@@ -22,22 +24,58 @@ type EEWDiscordNotifier struct {
 func NewEEWDiscordNotifier(sender EEWSender, channel string) *EEWDiscordNotifier {
 	return &EEWDiscordNotifier{sender: sender, channel: channel}
 }
-func (n *EEWDiscordNotifier) Send(m usecase.EEWEvent, kind string, issue time.Time) (usecase.EEWMessageRef, error) {
-	msg, err := n.sender.ChannelMessageSendComplex(n.channel, &discordgo.MessageSend{Embeds: []*discordgo.MessageEmbed{makeEmbed(m, kind, issue)}, AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{}}})
+
+// SDK 内の 429 待機は time.Sleep で取り消せない。明確なレート制限だけは
+// 同じ通知の期限内で Retry-After を待ち、結果不明のエラーは再送しない。
+func notifyEEW(ctx context.Context, send func(...discordgo.RequestOption) (*discordgo.Message, error)) (*discordgo.Message, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		msg, err := send(discordgo.WithContext(ctx), discordgo.WithRetryOnRatelimit(false))
+		var limit *discordgo.RateLimitError
+		if !errors.As(err, &limit) || limit == nil || limit.RateLimit == nil || limit.TooManyRequests == nil || limit.RetryAfter <= 0 {
+			return msg, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(limit.RetryAfter):
+		}
+	}
+}
+
+func (n *EEWDiscordNotifier) Send(ctx context.Context, m usecase.EEWEvent, kind string, issue time.Time) (usecase.EEWMessageRef, error) {
+	msg, err := notifyEEW(ctx, func(options ...discordgo.RequestOption) (*discordgo.Message, error) {
+		return n.sender.ChannelMessageSendComplex(n.channel, &discordgo.MessageSend{
+			Embeds:          []*discordgo.MessageEmbed{makeEmbed(m, kind, issue)},
+			AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{}},
+		}, options...)
+	})
 	if err != nil {
 		return usecase.EEWMessageRef{}, err
 	}
+	if msg == nil || msg.ID == "" {
+		return usecase.EEWMessageRef{}, errors.New("missing EEW message reference")
+	}
 	return usecase.EEWMessageRef{ID: msg.ID, Channel: n.channel}, nil
 }
-func (n *EEWDiscordNotifier) Edit(ref usecase.EEWMessageRef, m usecase.EEWEvent, kind string, issue time.Time) error {
+
+func (n *EEWDiscordNotifier) Edit(ctx context.Context, ref usecase.EEWMessageRef, m usecase.EEWEvent, kind string, issue time.Time) error {
 	embeds := []*discordgo.MessageEmbed{makeEmbed(m, kind, issue)}
-	_, err := n.sender.ChannelMessageEditComplex(&discordgo.MessageEdit{ID: ref.ID, Channel: ref.Channel, Embeds: &embeds, AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{}}})
+	_, err := notifyEEW(ctx, func(options ...discordgo.RequestOption) (*discordgo.Message, error) {
+		return n.sender.ChannelMessageEditComplex(&discordgo.MessageEdit{
+			ID: ref.ID, Channel: ref.Channel, Embeds: &embeds,
+			AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{}},
+		}, options...)
+	})
 	var rest *discordgo.RESTError
-	if errors.As(err, &rest) && rest.Response != nil && rest.Response.StatusCode == http.StatusNotFound && rest.Message != nil && rest.Message.Code == 10008 {
+	if errors.As(err, &rest) && rest != nil && rest.Response != nil && rest.Response.StatusCode == http.StatusNotFound && rest.Message != nil && rest.Message.Code == 10008 {
 		return usecase.ErrEEWMessageNotFound
 	}
 	return err
 }
+
 func makeEmbed(m usecase.EEWEvent, kind string, issue time.Time) *discordgo.MessageEmbed {
 	title := "緊急地震速報（警報）"
 	description := ""

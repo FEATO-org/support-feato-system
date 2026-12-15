@@ -106,10 +106,22 @@ func racingCard(c usecase.PublicRacingCard) string {
 		return lines[0]
 	}
 	lines = append(lines, "締切 "+racingTime(c.Cutoff))
+	switch {
+	case c.Owners.Legacy:
+		lines = append(lines, "馬主（発売時）：記録なし")
+	case c.Owners.Current:
+		lines = append(lines, "馬主は現在の名義です。")
+	case len(c.Owners.Open) > 0:
+		lines = append(lines, "馬主は発売時の名義です。")
+	}
 	entries := append([]usecase.PublicFinanceEntry(nil), c.Entries...)
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Number < entries[j].Number })
 	for _, e := range entries {
-		line := fmt.Sprintf("%d. %s（ID %d、%s、D%d）｜%s（調教師ID %d）", e.Number, e.Name, e.HorseID, racingSex(e.Sex), e.Division, e.Trainer, e.TrainerID)
+		line := fmt.Sprintf("%d. %s（ID %d、%s、D%d）｜%s（%s・調教師ID %d）",
+			e.Number, e.Name, e.HorseID, racingSex(e.Sex), e.Division, e.Trainer, e.TrainerType.Label(), e.TrainerID)
+		if ref := c.Owners.Open[e.HorseID]; ref.ID > 0 {
+			line += "｜馬主 " + ref.Name
+		}
 		if e.OddsTenths > 0 {
 			line += fmt.Sprintf("｜%s｜%s｜%s", e.Rank, racingOddsLabel(e.OddsTenths, c.Standard != nil && c.Standard.Limit > 0), e.Comment)
 		}
@@ -130,6 +142,11 @@ func racingResult(c usecase.PublicRacingCard) string {
 		names[entry.HorseID] = entry.Name
 	}
 	lines := []string{heading}
+	if c.Owners.Legacy {
+		lines = append(lines, "馬主（発走時）：記録なし")
+	} else if len(c.Owners.Start) > 0 {
+		lines = append(lines, "馬主は発走時の名義です。")
+	}
 	for _, f := range c.Result.Finish {
 		gap := f.GapDisplay
 		if gap == "" {
@@ -139,7 +156,11 @@ func racingResult(c usecase.PublicRacingCard) string {
 		if name == "" {
 			name = fmt.Sprintf("馬ID %d", f.HorseID)
 		}
-		lines = append(lines, fmt.Sprintf("%d着　%d番 %s　%s", f.Rank, f.Number, name, gap))
+		line := fmt.Sprintf("%d着　%d番 %s　%s", f.Rank, f.Number, name, gap)
+		if ref := c.Owners.Start[f.HorseID]; ref.ID > 0 {
+			line += "｜馬主 " + ref.Name
+		}
+		lines = append(lines, line)
 	}
 	return strings.Join(lines, "\n")
 }
@@ -155,45 +176,6 @@ func racingPages[T any](items []T, page int) ([]T, string) {
 	}
 	start := (page - 1) * usecase.RacingPageSize
 	return items[start:min(start+usecase.RacingPageSize, len(items))], fmt.Sprintf("%d / %d ページ", page, n)
-}
-
-func racingProfileText(p usecase.RacingProfile, trainer bool) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "**%s**（ID %d）\n", p.Name, p.ID)
-	unit := "出走"
-	if trainer {
-		fmt.Fprintf(&b, "所属馬 %s\n", strings.Join(p.Horses, "、"))
-		unit = "所属馬の延べ出走"
-	} else {
-		fmt.Fprintf(&b, "%s・D%d・調教師 %s\n", racingSex(p.Sex), p.Division, p.Trainer)
-	}
-	writeStat := func(label string, m usecase.RacingPerformance) {
-		rate := "N/A"
-		if m.Starts != 0 {
-			v := m.WinRate()
-			rate = racingRate(&v)
-		}
-		fmt.Fprintf(&b, "%s　%d勝 / %d%s（%s）", label, m.Wins, m.Starts, unit, rate)
-		grades := make([]string, 0, len(m.Grades))
-		for g := range m.Grades {
-			grades = append(grades, g)
-		}
-		sort.Strings(grades)
-		for _, g := range grades {
-			fmt.Fprintf(&b, "｜%s %d勝", g, m.Grades[g])
-		}
-		b.WriteByte('\n')
-	}
-	writeStat("通算", p.Total)
-	writeStat("当週を含む直近4週", p.FourWeeks)
-	if len(p.Recent) == 0 {
-		return b.String() + "成立した出走はありません。"
-	}
-	b.WriteString("直近5走\n")
-	for _, st := range p.Recent {
-		fmt.Fprintf(&b, "%s %s %s｜%d着/%d頭 %s\n", racingTime(st.Start), st.RaceID, st.Horse, st.Rank, st.Field, st.Gap)
-	}
-	return b.String()
 }
 
 var racingTicketStatuses = map[string]string{"open": "拘束中", "lost": "失券", "won": "的中", "cancelled": "取消", "replaced": "改券前", "refunded": "中止返還"}
@@ -251,6 +233,12 @@ func ledgerDisplay(kind string) string {
 
 func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation, actor racingActor) (string, []discordgo.MessageComponent, error) {
 	switch call.root + "/" + call.name {
+	case "race/owner", "race/owners":
+		id := call.integer("id")
+		if call.name == "owner" && id <= 0 {
+			return "", nil, usecase.ErrFinanceState
+		}
+		return s.showOwners(ctx, actor, id, max(1, call.integer("page")), call.text("search"))
 	case "race/next":
 		c, err := s.reader.Next(ctx)
 		if err != nil {
@@ -259,7 +247,7 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 		if !validRacingPublicRace(c.ID) {
 			return racingCard(c), nil, nil
 		}
-		return racingCard(c), []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{racingCourseButton(c.ID)}}}, nil
+		return racingCard(c), []discordgo.MessageComponent{racingCardInfoRow(c.ID)}, nil
 	case "race/course":
 		option, supplied := call.options["name"]
 		if !supplied {
@@ -310,10 +298,20 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 			return "", nil, err
 		}
 		return s.racingResultPage(c, actor, 1)
-	case "race/horse", "race/trainer":
-		trainer := call.name == "trainer"
-		p, err := s.reader.Profile(ctx, call.integer("id"), trainer)
-		return racingProfileText(p, trainer), nil, err
+	case "race/horse":
+		period := call.text("period")
+		if period == "" {
+			period = horseAll
+		}
+		return s.showHorse(ctx, racingPrompt{actor: actor, action: horseSummary,
+			horse: call.integer("id"), race: call.text("race-id"), alias: period})
+	case "race/trainer":
+		period := call.text("period")
+		if period == "" {
+			period = horseAll
+		}
+		return s.showTrainer(ctx, racingPrompt{actor: actor, action: trainerSummary,
+			trainer: call.integer("id"), race: call.text("race-id"), alias: period})
 	case "race/ranking":
 		kind := call.text("kind")
 		if kind != "horse" && kind != "trainer" {
@@ -326,7 +324,11 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 		items, heading := racingPages(ranks, call.integer("page"))
 		lines := []string{"**通算勝率**（最低5出走、調教師は所属馬の延べ出走） " + heading}
 		for _, r := range items {
-			lines = append(lines, fmt.Sprintf("%d位　%s｜%d/%d勝（%.2f%%）", r.Rank, r.Name, r.Wins, r.Starts, 100*float64(r.Wins)/float64(r.Starts)))
+			line := fmt.Sprintf("%d位　%s｜%d/%d勝（%.2f%%）", r.Rank, r.Name, r.Wins, r.Starts, 100*float64(r.Wins)/float64(r.Starts))
+			if r.Generated > 0 {
+				line += fmt.Sprintf("｜うち生成履歴%d走", r.Generated)
+			}
+			lines = append(lines, line)
 		}
 		buttons, err := s.racingPageButtons(actor, "race-ranking", kind, call.integer("page"), len(ranks))
 		return strings.Join(lines, "\n"), buttons, err
@@ -355,7 +357,7 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 		return s.renderPrivatePage(ctx, call.name, actor, 0)
 	case "fgb/join":
 		buttons, err := s.prompt(s.now(), racingPrompt{actor: actor, action: "join"}, "同意して参加")
-		return "**FGB試験運用・参加同意 v" + usecase.FGBConsentVersion + "**\nF$は購入・換金・譲渡できないゲーム内通貨です。初回のみ1000 F$。活動中は毎日00:00 JSTに保有100 F$まで自動融資され、日曜最終競走後に利用可能残高から返済します。債務は繰り越します。週次返済後も債務がある場合、権限のない負け犬ロールが付きます。離脱後も債務・記録が残り、既発券は精算されます。負け犬の名前・状態・連続週数は週間報告に公開されます。馬券・残高・債務は本人へ表示します。公開ランキングは別途の明示同意が必要です。\n競走別収支の公開が有効な場合、適用後に発売した競走の購入者について、表示名・純収支・購入者数を結果と精算の後に掲載します。本人への精算DMは /race notifications で選択できます。", buttons, err
+		return "**FGB試験運用・参加同意 v" + usecase.FGBConsentVersion + "**\nF$は購入・換金・譲渡できないゲーム内通貨です。初回のみ1000 F$。活動中は毎日00:00 JSTに保有100 F$まで自動融資され、日曜最終競走後に利用可能残高から返済します。債務は繰り越します。週次返済後も債務がある場合、権限のない負け犬ロールが付きます。離脱後も債務・記録が残り、既発券は精算されます。負け犬の名前・状態・連続週数は週間報告に公開されます。馬券・残高・債務は本人へ表示します。公開ランキングは別途の明示同意が必要です。\n競走別収支の公開が有効な場合、適用後の競走では精算後に表示名・純収支・購入者数・総購入枚数を掲載します。複数券対応の競走では事前告知後に各購入者の確定購入枚数も掲載します。本人への精算DMは /race notifications で選択できます。", buttons, err
 	case "fgb/leave":
 		buttons, err := s.prompt(s.now(), racingPrompt{actor: actor, action: "leave"}, "離脱する")
 		return "離脱すると日次・週次の対象から外れます。既発券は精算され、残高・債務・過去の記録は残ります。負け犬ロールの希望状態は解除されます。", buttons, err

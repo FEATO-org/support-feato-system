@@ -14,10 +14,14 @@ import (
 
 type standardFakeReader struct {
 	*racingFakeReader
-	view usecase.RacingTicketManagement
+	view    usecase.RacingTicketManagement
+	readErr error
 }
 
 func (r *standardFakeReader) TicketManagement(_ context.Context, user, race string) (usecase.RacingTicketManagement, error) {
+	if r.readErr != nil {
+		return usecase.RacingTicketManagement{}, r.readErr
+	}
 	if user != "300" || race != "" && race != r.view.Card.ID {
 		return usecase.RacingTicketManagement{}, usecase.ErrInvalidBet
 	}
@@ -96,25 +100,39 @@ func TestStandardManagementPaginatesAndSuspendedAllowsOnlyCancellation(t *testin
 
 type standardFakeFinance struct {
 	racingFakeFinance
-	bet       usecase.FinanceBet
-	cancelled []int64
+	bet           usecase.FinanceBet
+	cancelled     []int64
+	receipt       usecase.FinanceBetReceipt
+	cancelReceipt usecase.FinanceCancelReceipt
+	err           error
+	calls         int
 }
 
 func (f *standardFakeFinance) PurchaseStandard(_ context.Context, bet usecase.FinanceBet) (usecase.FinanceBetReceipt, error) {
 	f.bet = bet
-	return usecase.FinanceBetReceipt{}, nil
+	f.calls++
+	if f.receipt.Ticket.Stake > 0 || f.err != nil {
+		return f.receipt, f.err
+	}
+	return usecase.FinanceBetReceipt{Ticket: usecase.FinanceTicket{RaceID: bet.RaceID, Kind: bet.Kind, Selection: bet.Selection, Stake: bet.Stake, OddsTenths: bet.ExpectedOddsTenths, RuleVersion: bet.ExpectedRuleVersion}}, nil
 }
 func (f *standardFakeFinance) ChangeStandard(_ context.Context, bet usecase.FinanceBet) (usecase.FinanceBetReceipt, error) {
 	f.bet = bet
-	return usecase.FinanceBetReceipt{}, nil
+	f.calls++
+	if f.receipt.Ticket.Stake > 0 || f.err != nil {
+		return f.receipt, f.err
+	}
+	return usecase.FinanceBetReceipt{Ticket: usecase.FinanceTicket{RaceID: bet.RaceID, Kind: bet.Kind, Selection: bet.Selection, Stake: bet.Stake, OddsTenths: bet.ExpectedOddsTenths, RuleVersion: bet.ExpectedRuleVersion}}, nil
 }
 func (f *standardFakeFinance) CancelStandard(_ context.Context, _, _, _ string, id int64) (usecase.FinanceBetReceipt, error) {
 	f.cancelled = []int64{id}
-	return usecase.FinanceBetReceipt{}, nil
+	f.calls++
+	return f.receipt, f.err
 }
 func (f *standardFakeFinance) CancelAll(_ context.Context, _, _, _ string, ids []int64) (usecase.FinanceCancelReceipt, error) {
 	f.cancelled = append([]int64(nil), ids...)
-	return usecase.FinanceCancelReceipt{}, nil
+	f.calls++
+	return f.cancelReceipt, f.err
 }
 
 func TestStandardConfirmationCarriesQuoteAndCancelSet(t *testing.T) {
@@ -169,7 +187,7 @@ func TestStandardDiscordPurchaseFlow(t *testing.T) {
 			t.Fatalf("interaction %t %v %s", ok, err, client.text)
 		}
 	}
-	public := RacingPublicButtons(view.Card.ID)[0].(discordgo.ActionsRow).Components[2].(discordgo.Button).CustomID
+	public := RacingPublicButtons(view.Card.ID)[0].(discordgo.ActionsRow).Components[1].(discordgo.Button).CustomID
 	interact(racingClick("300", "901", public))
 	click := func(action, interaction string) {
 		t.Helper()
@@ -204,12 +222,29 @@ func TestStandardDiscordPurchaseFlow(t *testing.T) {
 		t.Fatalf("confirmation: %s", client.text)
 	}
 	confirm := racingButton(t, &client.racingFakeDiscord)
-	interact(racingClick("300", "907", confirm))
+	i := racingClick("300", "907", confirm)
+	i.Message = &discordgo.Message{Flags: discordgo.MessageFlagsEphemeral}
+	i.Data = discordgo.MessageComponentInteractionData{CustomID: confirm, ComponentType: discordgo.ButtonComponent}
+	interact(i)
 	if finance.bet.RaceID != view.Card.ID || finance.bet.Kind != racing.TicketQuinella || fmt.Sprint(finance.bet.Selection) != "[12 25]" || finance.bet.Stake != 50 {
 		t.Fatalf("confirmed bet %+v response %s", finance.bet, client.text)
 	}
-	if !strings.Contains(client.text, "操作を完了") {
-		t.Fatalf("missing return to list %s", client.text)
+	if !strings.Contains(client.text, "50 F$購入しました") || client.updates != 6 {
+		t.Fatalf("missing in-place completion %s (updates %d)", client.text, client.updates)
+	}
+	for _, row := range client.buttons {
+		for _, component := range row.(discordgo.ActionsRow).Components {
+			if b, ok := component.(discordgo.Button); ok && b.CustomID == confirm {
+				t.Fatal("used confirmation button remained")
+			}
+		}
+	}
+	// A second interaction with the consumed token must not update the result.
+	stale := new(standardEditorFakeClient)
+	i.ID = "908"
+	if _, err := a.Handle(context.Background(), stale, i); err != nil || stale.updates != 0 ||
+		!strings.Contains(stale.text, "期限切れ") || finance.calls != 1 {
+		t.Fatalf("repeated click: %v %s", err, stale.text)
 	}
 }
 

@@ -3,6 +3,7 @@ package infrastructure
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -29,7 +30,7 @@ func (r *RacingReadRepository) View(ctx context.Context, work func(usecase.Racin
 	if err != nil {
 		return err
 	}
-	if err := work(&racingFinanceTx{tx: tx, ctx: ctx, now: now}); err != nil {
+	if err := work(&racingFinanceTx{tx: tx, ctx: ctx, now: now, readOnly: true}); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -87,6 +88,62 @@ func financeRange(column string, p usecase.RacingPeriod) (string, []any) {
 	return " AND " + strings.Join(conditions, " AND "), args
 }
 
+// decodeRacingReadEvidence distinguishes omitted legacy fields from valid
+// zeroes (debut, front runner). This projection is never saved or replayed.
+// The write/settlement path keeps its original decoder.
+func decodeRacingReadEvidence(r *usecase.FinanceRace, frozen, result []byte) error {
+	if len(frozen) != 0 {
+		var saved struct {
+			financeFrozen
+			Conditions []struct {
+				usecase.FinanceCondition
+				PreviousStart *time.Time
+			}
+		}
+		if err := json.Unmarshal(frozen, &saved); err != nil {
+			return err
+		}
+		r.MasterVersion, r.Input, r.Odds = saved.MasterVersion, saved.Input, saved.Odds
+		for _, c := range saved.Conditions {
+			row := c.FinanceCondition
+			row.PreviousStartUnknown = c.PreviousStart == nil
+			if c.PreviousStart != nil {
+				row.PreviousStart = *c.PreviousStart
+			}
+			r.Conditions = append(r.Conditions, row)
+		}
+	}
+	if len(result) == 0 {
+		return nil
+	}
+	var saved *struct {
+		racing.EngineResult
+		Phases []struct {
+			Name   string
+			Horses []struct {
+				racing.EngineHorseState
+				Style *int
+			}
+		}
+	}
+	if err := json.Unmarshal(result, &saved); err != nil || saved == nil {
+		return err
+	}
+	r.Result = &saved.EngineResult
+	for _, phase := range saved.Phases {
+		p := racing.EnginePhase{Name: phase.Name, Horses: make([]racing.EngineHorseState, len(phase.Horses))}
+		for i, h := range phase.Horses {
+			p.Horses[i] = h.EngineHorseState
+			p.Horses[i].Style = -1
+			if h.Style != nil {
+				p.Horses[i].Style = *h.Style
+			}
+		}
+		r.Result.Phases = append(r.Result.Phases, p)
+	}
+	return nil
+}
+
 func (t *racingFinanceTx) WalkRaces(p usecase.RacingPeriod, visit func(usecase.FinanceRace) error) error {
 	where, args := financeRange("scheduled_us", p)
 	rows, err := t.tx.QueryContext(t.ctx, "SELECT "+financeRaceColumns+
@@ -96,7 +153,7 @@ func (t *racingFinanceTx) WalkRaces(p usecase.RacingPeriod, visit func(usecase.F
 	}
 	defer rows.Close()
 	for rows.Next() {
-		race, err := scanFinanceRace(rows)
+		race, err := t.scanFinanceRace(rows)
 		if err != nil {
 			return err
 		}

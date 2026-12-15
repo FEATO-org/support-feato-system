@@ -115,12 +115,12 @@ func TestV9ShortlistAndFallback(t *testing.T) {
 	m := Master{Horses: horses}
 	s := Schedule{Version: SlotScheduleVersion, Week: week, Races: []Race{first, adjacent}}
 	trace := ScheduleSearchTrace{}
-	reconcileChallenges(m, &s, nil, &trace)
+	publishedCalendar(week, s.Version).reconcileChallenges(m, &s, nil, &trace)
 	if !s.Races[0].Entries[0].Challenge {
 		t.Fatal("adjacent-slot competitor not excluded")
 	}
 	s.Races[1].Start = first.Start.Add(24 * time.Hour)
-	reconcileChallenges(m, &s, nil, &trace)
+	publishedCalendar(week, s.Version).reconcileChallenges(m, &s, nil, &trace)
 	if s.Races[0].Entries[0].Challenge || s.Races[0].ChallengeFallback != challengeFinalFallback || trace.ChallengeInvalidated != 1 {
 		t.Fatal("no fallback after final shortlist changed")
 	}
@@ -153,7 +153,7 @@ func TestV9MixedHistoryAndFinalSelection(t *testing.T) {
 	}
 	race := Race{Start: week.Add(12 * time.Hour), Division: 2, CourseID: 1, Distance: 1600, FilliesOnly: true}
 	for _, version := range []string{LegacyScheduleVersion, V9ScheduleVersion, SlotScheduleVersion} {
-		entries, _ := selectEntriesExcluding(m, race, nil, nil, rand.New(rand.NewSource(8)), true, 0, nil, version)
+		entries, _ := publishedCalendar(week, version).selectEntriesExcluding(m, race, nil, nil, rand.New(rand.NewSource(8)), true, 0, nil, version)
 		for _, e := range entries {
 			h := m.Horses[e.HorseID-1]
 			if e.Challenge || h.Division != 2 || h.Sex != "female" {

@@ -21,7 +21,7 @@ func TestRacingR01MariaDBStartsEverySlot(t *testing.T) {
 			monday := racing.WeekStart(time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC))
 			clock.set(monday)
 			repo, store := NewRacingRepository(db), NewRacingFinanceRepository(db)
-			store.clock = clock.now
+			store.clock, repo.clock = clock.now, clock.now
 			finance := usecase.NewRacingFinance(store)
 			ops := usecase.NewRacingOperations(store, finance)
 			actor := usecase.RacingAdminActor{GuildID: "101", UserID: "102", InteractionID: "1001"}
@@ -145,6 +145,21 @@ func TestRacingR01MariaDBStartsEverySlot(t *testing.T) {
 			if got := p5Count(t, db, "SELECT COUNT(*) FROM fgb_ledger WHERE kind='grant'"); got != 1 {
 				t.Fatalf("initial grants: %d", got)
 			}
+			if slot == 1 {
+				// 金融監査が正常でも、過去週の receipt が異なるキーなら再開できない。
+				// 接続の大文字小文字を区別しない照合順序に引きずられないこと。
+				actor.InteractionID = "1020"
+				mustFinance(t, store.SetRacingSuspended(ctx, true, actor))
+				date := week.Format(racingDate)
+				const change = "UPDATE fgb_receipts SET operation_key=? WHERE operation_key=?"
+				_, err = db.ExecContext(ctx, change, "Weekly:"+date, "weekly:"+date)
+				mustFinance(t, err)
+				actor.InteractionID = "1021"
+				expectFinance(t, store.SetRacingSuspended(ctx, false, actor), usecase.ErrFinanceInvariant)
+				_, err = db.ExecContext(ctx, change, "weekly:"+date, "Weekly:"+date)
+				mustFinance(t, err)
+				mustFinance(t, store.SetRacingSuspended(ctx, false, actor))
+			}
 		})
 	}
 }
@@ -156,6 +171,7 @@ func TestRacingR01StateMariaDB(t *testing.T) {
 	store, peer := NewRacingFinanceRepository(db), NewRacingFinanceRepository(db)
 	store.clock, peer.clock = clock.now, clock.now
 	repo, finance, competingFinance := NewRacingRepository(db), usecase.NewRacingFinance(store), usecase.NewRacingFinance(peer)
+	repo.clock = clock.now
 	ops := usecase.NewRacingOperations(store, finance)
 	monday := racing.WeekStart(time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC))
 	clock.set(monday.Add(11 * time.Hour))

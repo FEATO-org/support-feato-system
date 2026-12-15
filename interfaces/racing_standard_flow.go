@@ -87,6 +87,11 @@ func (s *RacingDiscord) standardManagement(ctx context.Context, actor racingActo
 	if err != nil {
 		return "", nil, err
 	}
+	return s.standardManagementView(ctx, actor, view, page)
+}
+
+func (s *RacingDiscord) standardManagementView(ctx context.Context, actor racingActor, view usecase.RacingTicketManagement, page int) (string, []discordgo.MessageComponent, error) {
+	var err error
 	card := view.Card
 	rows := view.Tickets
 	if card.State != usecase.BettingOpen && len(view.History) != 0 {
@@ -398,6 +403,9 @@ func (s *RacingDiscord) standardPreview(view usecase.RacingTicketManagement, p r
 		return "", nil, usecase.ErrInvalidBet
 	}
 	p.amount = stake
+	// The expected ticket ID binds this previous amount to an immutable ticket.
+	// Cursor is unused by confirmation tokens; zero also supports old tokens.
+	p.cursor = old
 	p.odds = odds
 	p.action = "standard:confirm-" + p.alias
 	message := fmt.Sprintf("**%sの確認**\n%s｜%s｜既存 %d F$｜入力 %d F$｜変更後 %d F$\n競走合計 %d / %s F$｜的中時払戻 %d F$（元本込み）", standardName(p.kind), standardSelection(card, p.kind, p.selection), racingOddsLabel(odds, limit == fgb.StandardStakeLimit), old, stake, total, view.Total-old+total, racingLimitLabel(limit), total*int64(odds)/10)
@@ -419,24 +427,41 @@ func (s *RacingDiscord) standardConfirm(ctx context.Context, p racingPrompt, req
 	}
 	bet := usecase.FinanceBet{User: p.actor.User, RaceID: p.race, Interaction: req, Kind: racing.StandardKind(p.kind), Selection: p.selection, Stake: p.amount, ExpectedTicketID: p.ticket, ExpectedOddsTenths: p.odds, ExpectedOddsVersion: p.oddsVersion, ExpectedRuleVersion: p.ruleVersion}
 	var err error
+	var receipt usecase.FinanceBetReceipt
+	var cancelled usecase.FinanceCancelReceipt
 	switch p.action {
 	case "standard:confirm-buy":
-		_, err = finance.PurchaseStandard(ctx, bet)
+		receipt, err = finance.PurchaseStandard(ctx, bet)
 	case "standard:confirm-change":
-		_, err = finance.ChangeStandard(ctx, bet)
+		receipt, err = finance.ChangeStandard(ctx, bet)
 	case "standard:confirm-cancel":
-		_, err = finance.CancelStandard(ctx, p.race, p.actor.User, req, p.ticket)
+		receipt, err = finance.CancelStandard(ctx, p.race, p.actor.User, req, p.ticket)
 	case "standard:confirm-all":
-		_, err = finance.CancelAll(ctx, p.race, p.actor.User, req, p.tickets)
+		cancelled, err = finance.CancelAll(ctx, p.race, p.actor.User, req, p.tickets)
 	default:
 		return "", nil, errRacingPrompt
 	}
 	if err != nil {
 		return "", nil, err
 	}
-	message, buttons, err := s.standardManagement(ctx, p.actor, p.race, 1)
-	if err != nil {
-		return "操作は完了しました。最新一覧を開いてください。", nil, nil
+	var view usecase.RacingTicketManagement
+	readErr := usecase.ErrFinanceState
+	if reader, ok := s.reader.(racingManagementReader); ok {
+		view, readErr = reader.TicketManagement(ctx, p.actor.User, p.race)
 	}
-	return "操作を完了しました。\n" + message, buttons, nil
+	completion := racingTicketCompletion(p, receipt.Ticket, view.Card)
+	if p.action == "standard:confirm-all" {
+		var returned int64
+		for _, ticket := range cancelled.Tickets {
+			returned += ticket.Stake
+		}
+		completion = fmt.Sprintf("**%d枚の馬券を取り消し、%d F$を返還しました。**", len(cancelled.Tickets), returned)
+	}
+	if readErr == nil {
+		message, buttons, err := s.standardManagementView(ctx, p.actor, view, 1)
+		if err == nil {
+			return completion + "\n\n" + message, buttons, nil
+		}
+	}
+	return completion + "\n最新一覧は /race tickets から確認してください。", nil, nil
 }

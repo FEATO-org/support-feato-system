@@ -214,18 +214,19 @@ func TestRacingCourseButtonDeliveryAndRecovery(t *testing.T) {
 				if err := w.deliver(t.Context(), job); err != nil {
 					t.Fatal(err)
 				}
-				if len(client.components) != 1 {
+				if len(client.components) != 2 {
 					t.Fatalf("components: %+v", client.components)
 				}
-				row := client.components[0].(discordgo.ActionsRow)
-				if len(row.Components) != 3 {
-					t.Fatalf("buttons: %+v", row.Components)
-				}
-				want := []string{"tickets", "bet", "course"}
-				for i, action := range want {
-					button := row.Components[i].(discordgo.Button)
-					if button.CustomID != racingPublicPrefix+action+":"+card.ID {
-						t.Fatal(button.CustomID)
+				for n, want := range [][]string{{"tickets", "bet"}, {"course", "paper", "horse", "trainer"}} {
+					row := client.components[n].(discordgo.ActionsRow)
+					if len(row.Components) != len(want) {
+						t.Fatalf("buttons: %+v", row.Components)
+					}
+					for i, action := range want {
+						button := row.Components[i].(discordgo.Button)
+						if button.CustomID != racingPublicPrefix+action+":"+card.ID {
+							t.Fatal(button.CustomID)
+						}
 					}
 				}
 				if existing == "" && client.sends != 1 || existing != "" && client.edits != 1 {

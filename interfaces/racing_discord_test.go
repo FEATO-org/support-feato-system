@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -55,10 +56,9 @@ func (f *racingFakeFinance) Leave(_ context.Context, user, req string) error {
 }
 
 type racingFakeDiscord struct {
-	private    bool
-	text       string
-	buttons    []discordgo.MessageComponent
-	registered map[string]*discordgo.ApplicationCommand
+	private bool
+	text    string
+	buttons []discordgo.MessageComponent
 }
 
 func (c *racingFakeDiscord) Acknowledge(_ context.Context, _ *discordgo.Interaction, private bool) error {
@@ -69,17 +69,6 @@ func (c *racingFakeDiscord) Edit(_ context.Context, _ *discordgo.Interaction, ms
 	c.text, c.buttons = msg, buttons
 	return nil
 }
-func (c *racingFakeDiscord) RegisterRacingCommand(_ context.Context, guild string, command *discordgo.ApplicationCommand) error {
-	if guild != "100" {
-		return errors.New("bad guild")
-	}
-	if c.registered == nil {
-		c.registered = map[string]*discordgo.ApplicationCommand{}
-	}
-	c.registered[command.Name] = command
-	return nil
-}
-
 func racingCommand(user, root, sub string, options ...*discordgo.ApplicationCommandInteractionDataOption) *discordgo.InteractionCreate {
 	return &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
 		ID: "903", GuildID: "100", ChannelID: "200", Member: &discordgo.Member{User: &discordgo.User{ID: user}},
@@ -120,8 +109,22 @@ func TestRacingDiscordScopeAndConfirmation(t *testing.T) {
 	initial := card.Cutoff.Add(-time.Hour)
 	a.now = func() time.Time { return initial }
 	c := new(racingFakeDiscord)
-	if err := a.Register(ctx, c); err != nil || len(c.registered) != 2 || len(c.registered["race"].Options) != 10 || len(c.registered["fgb"].Options) != 6 {
-		t.Fatalf("command registration: %v", err)
+	commands := RacingDiscordCommands()
+	if len(commands) != 2 || commands[0].Name != "race" || commands[1].Name != "fgb" {
+		t.Fatal("unexpected public command definitions")
+	}
+	// サブコマンド追加時にも、既存の操作が欠落していないことを名前で確かめる。
+	for index, required := range [][]string{
+		{"next", "course", "schedule", "bet", "tickets", "notifications", "horse", "trainer", "result", "ranking"},
+		{"join", "leave", "balance", "history", "ranking", "report"},
+	} {
+		for _, name := range required {
+			if !slices.ContainsFunc(commands[index].Options, func(o *discordgo.ApplicationCommandOption) bool {
+				return o != nil && o.Name == name && o.Type == discordgo.ApplicationCommandOptionSubCommand
+			}) {
+				t.Fatalf("missing /%s %s", commands[index].Name, name)
+			}
+		}
 	}
 	call := racingCommand("300", "race", "bet",
 		&discordgo.ApplicationCommandInteractionDataOption{Name: "action", Type: discordgo.ApplicationCommandOptionString, Value: "buy"},
@@ -308,16 +311,17 @@ func TestRacingNarratorCheckpointAndCancel(t *testing.T) {
 func TestRacingPublicButtonsAreBoundToRaceAndPrivate(t *testing.T) {
 	card := racingRaceCard()
 	buttons := RacingPublicButtons(card.ID)
-	if len(buttons) != 1 {
+	if len(buttons) != 2 {
 		t.Fatalf("missing buttons for %q", card.ID)
 	}
 	row := buttons[0].(discordgo.ActionsRow)
-	if len(row.Components) != 4 {
+	if len(row.Components) != 2 || len(buttons[1].(discordgo.ActionsRow).Components) != 4 {
 		t.Fatal("missing entry points")
 	}
 	a := NewRacingDiscord(&racingFakeReader{card: card}, new(racingFakeFinance), "100")
 	client := new(racingFakeDiscord)
-	click := racingClick("300", "900", row.Components[0].(discordgo.Button).CustomID)
+	// 旧投稿の出走表ボタンは新しい投稿から省いた後も動く。
+	click := racingClick("300", "900", racingPublicPrefix+"card:"+card.ID)
 	click.ChannelID = "201"
 	ok, err := a.Handle(t.Context(), client, click)
 	if !ok || err != nil || !client.private || !strings.Contains(client.text, card.ID) {
@@ -414,7 +418,7 @@ func TestRacingPublicPurchaseFlow(t *testing.T) {
 					t.Fatalf("handle %t %v", ok, err)
 				}
 			}
-			public := RacingPublicButtons(r.card.ID)[0].(discordgo.ActionsRow).Components[2].(discordgo.Button).CustomID
+			public := RacingPublicButtons(r.card.ID)[0].(discordgo.ActionsRow).Components[1].(discordgo.Button).CustomID
 			handle(racingClick("300", "901", public))
 			if !c.private {
 				t.Fatal("public interaction response")
@@ -463,7 +467,7 @@ func TestRacingPublicFlowModalAndStaleRace(t *testing.T) {
 			t.Fatalf("handle %t %v", ok, err)
 		}
 	}
-	public := RacingPublicButtons(r.card.ID)[0].(discordgo.ActionsRow).Components[2].(discordgo.Button).CustomID
+	public := RacingPublicButtons(r.card.ID)[0].(discordgo.ActionsRow).Components[1].(discordgo.Button).CustomID
 	handle(racingClick("300", "901", public))
 	handle(racingSelect(flowSelectID(t, c), "buy"))
 	horse := racingSelect(flowSelectID(t, c), "1")
@@ -536,7 +540,7 @@ func TestRacingPublicFlowRejectsInvalidAmountAndChangedRace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	public := RacingPublicButtons(r.card.ID)[0].(discordgo.ActionsRow).Components[2].(discordgo.Button).CustomID
+	public := RacingPublicButtons(r.card.ID)[0].(discordgo.ActionsRow).Components[1].(discordgo.Button).CustomID
 	handle(racingClick("300", "901", public))
 	handle(racingSelect(flowSelectID(t, c), "buy"))
 	horse := racingSelect(flowSelectID(t, c), "1")

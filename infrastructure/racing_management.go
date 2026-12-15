@@ -275,8 +275,9 @@ func (t *racingFinanceTx) verifyRacingHealth() error {
 		return usecase.ErrFinanceInvariant
 	}
 	var outside int
+	// 監査後の再開判定でも、週次キーを receipt と同じ ascii_bin で照合する。
 	if err := t.tx.QueryRowContext(t.ctx, `SELECT COUNT(*) FROM racing_finance_races r
-		LEFT JOIN fgb_receipts w ON w.operation_key=CONCAT('weekly:',CAST(r.week_start AS CHAR))
+		LEFT JOIN fgb_receipts w ON w.operation_key=CAST(CONCAT('weekly:',r.week_start) AS CHAR CHARACTER SET ascii) COLLATE ascii_bin
 		WHERE r.week_start<? OR ((r.week_start<? OR (r.week_start=? AND r.slot<?)) AND r.state NOT IN ('Settled','Refunded'))
 		  OR (r.week_start<? AND r.slot=14 AND w.operation_key IS NULL)`,
 		b.week, latest.Week, latest.Week, latest.Slot, latest.Week).Scan(&outside); err != nil {

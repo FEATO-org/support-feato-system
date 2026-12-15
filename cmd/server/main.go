@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
-	"fmt"
+	"errors"
 	"log"
 	"os"
 	"os/signal"
@@ -28,102 +28,75 @@ func main() {
 }
 
 func run() error {
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer cancel()
-	dbtx, err := config.NewDB()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return runServer(ctx, os.Getenv)
+}
+
+func runServer(ctx context.Context, getenv func(string) string) error {
+	settings, err := config.LoadDiscordSettings(getenv)
 	if err != nil {
 		return err
 	}
-	defer dbtx.Close()
-	checkDatabase(ctx, dbtx)
-	discordToken := os.Getenv("DISCORD_TOKEN")
-	guildIDList := strings.Split(os.Getenv("GUILD_IDS"), ",")
-	racingConfig := config.DefaultRacingOperationsConfig()
-	discordConfig := config.NewDiscordConfig()
-	p2pEarthquakeConfig := config.NewP2PEarthquake()
+	// Bot の必須値の検証は CLI・マイグレーターの接続方法に影響させない。
+	dbEnv := make(map[string]string)
+	for _, key := range []string{"DBUSER", "DBHOST", "DBPASSWORD", "DBPASSWORD_FILE"} {
+		dbEnv[key] = getenv(key)
+	}
+	if strings.TrimSpace(dbEnv["DBUSER"]) == "" || strings.TrimSpace(dbEnv["DBHOST"]) == "" {
+		return errors.New("DBUSER and DBHOST are required")
+	}
+	db, err := config.NewDBWithEnv(func(k string) string { return dbEnv[k] })
+	if err != nil {
+		return err
+	}
+	return newServer(db, settings, config.DefaultRacingOperationsConfig(), *config.NewP2PEarthquake()).serve(ctx)
+}
 
+func ordinaryCommands(dbtx *sql.DB, guildIDList []string) []interfaces.DiscordCommand {
 	dice := usecase.NewDice()
 	character := usecase.NewCharacter(infrastructure.NewCharacterGenerator())
 	systemUser := usecase.NewSystemUser(infrastructure.NewSystemUserRepository(dbtx))
 
-	discordCommandInterfaces := interfaces.NewDiscordCommandInterfaces(ctx, dice, character, systemUser)
-
-	discordInterfaces := interfaces.NewDiscordInterfaces(discordCommandInterfaces, guildIDList, *discordConfig)
-
-	var racingWorkers sync.WaitGroup
-	defer func() {
-		cancel()
-		racingWorkers.Wait()
-	}()
-	financeStore := infrastructure.NewRacingFinanceRepository(dbtx)
-	finance := usecase.NewRacingFinance(financeStore)
-	ops := usecase.NewRacingOperations(financeStore, finance)
-	startRacingFinance(ctx, &racingWorkers, ops, racingConfig)
-
-	// discordへの接続と初期化処理
-	dg, err := discordgo.New("Bot " + discordToken)
-	if err != nil {
-		return fmt.Errorf("create Discord session: %w", err)
-	}
-	dg.AddHandlerOnce(func(s *discordgo.Session, r *discordgo.Ready) {
-		log.Printf("Logged in as: %v#%v", s.State.User.Username, s.State.User.Discriminator)
-	})
-	if err := dg.Open(); err != nil {
-		for err != nil && ctx.Err() == nil {
-			log.Print("Discord gateway unavailable; racing finance worker remains active")
-			timer := time.NewTimer(15 * time.Second)
-			select {
-			case <-timer.C:
-				err = dg.Open()
-			case <-ctx.Done():
-				timer.Stop()
-			}
-		}
-		if err != nil {
-			return nil
-		}
-	}
-	fmt.Println("Bot open connection.  Press CTRL-C to exit.")
-	startRacingDiscord(ctx, &racingWorkers, dbtx, dg, guildIDList, racingConfig, financeStore, ops, finance)
-
-	notifier := infrastructure.NewEEWDiscordNotifier(dg, discordConfig.NotifyChannelID)
-	p2pEarthquakeInterfaces := interfaces.NewP2PEarthquakeInterfaces(*p2pEarthquakeConfig, ctx, usecase.NewEEW(notifier))
-
-	// コマンドやハンドラーの登録
-	discordInterfaces.CreateApplicationCommand(dg)
-	discordInterfaces.AddCommandHandler(dg)
-	discordInterfaces.AddMessageHandler(dg)
-	discordInterfaces.AddGuildLeaveHandler(dg)
-	discordInterfaces.AddComponentHandler(dg)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		if err := p2pEarthquakeInterfaces.ReceiveEEW(); err != nil {
-			log.Printf("EEW receiver: %v", err)
-		}
-	}()
-
-	fmt.Println("Bot is now running.")
-
-	<-ctx.Done()
-	<-done
-	racingWorkers.Wait()
-	// discordInterfaces.DeleteApplicationCommands(dg)
-	dg.Close()
-	fmt.Println("Bot is shutdown.")
-	return nil
+	return interfaces.NewDiscordCommandInterfaces(dice, character, systemUser, guildIDList...).Commands()
 }
 
-// checkDatabase reports a bounded startup probe without preventing the bot from
-// starting during a transient database outage. Racing workers retain their retries.
-func checkDatabase(ctx context.Context, db *sql.DB) {
-	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if err := db.PingContext(probe); err != nil {
-		if ctx.Err() == nil {
-			log.Printf("database job=startup_ping %s", racingFailureFields(err))
-		}
+func newServer(db *sql.DB, settings config.DiscordSettings, racing config.RacingOperationsConfig, p2p config.P2PEarthquake) *server {
+	store := infrastructure.NewRacingFinanceRepository(db)
+	finance := usecase.NewRacingFinance(store)
+	ops := usecase.NewRacingOperations(store, finance)
+
+	return &server{
+		db: db, shutdownLimit: 8 * time.Second, retryDelay: 15 * time.Second,
+		mode: settings.AppMode, cleanupEnabled: settings.DeleteCommandsOnShutdown,
+		newGateway: func(ctx context.Context) (*gateway, error) {
+			return newDiscordGateway(ctx, settings.Token)
+		},
+		startFinance: func(ctx context.Context, workers *sync.WaitGroup) {
+			startRacingFinance(ctx, workers, ops, racing)
+		},
+		startDiscord: func(ctx context.Context, workers *sync.WaitGroup, dg *discordgo.Session, id botIdentity, begin interfaces.BeginDiscordRequest) commandOwner {
+			events := interfaces.NewDiscordInterfaces(settings.DiscordConfig)
+			events.AddMessageHandler(dg, begin)
+			events.AddGuildLeaveHandler(dg, begin)
+			routes := startRacingDiscord(ctx, workers, db, dg, id, settings.GuildIDs, racing, store, ops, finance)
+			startEEW(ctx, workers, dg, settings.NotifyChannelID, p2p)
+			timer := interfaces.RacingTimer{Poll: racing.Poll, RetryMax: racing.RetryMax, Timeout: racing.FinanceTimeout}
+			return newCommandOwner(settings, ordinaryCommands(db, settings.GuildIDs), routes, begin, timer)
+		},
+	}
+}
+
+func startEEW(ctx context.Context, workers *sync.WaitGroup, dg *discordgo.Session, channel string, cfg config.P2PEarthquake) {
+	if channel == "" {
+		log.Print("discord job=notifications status=disabled reason=no_channel")
 		return
 	}
-	log.Print("database job=startup_ping status=ok")
+	notifier := infrastructure.NewEEWDiscordNotifier(dg, channel)
+	receiver := interfaces.NewP2PEarthquakeInterfaces(cfg, ctx, usecase.NewEEW(notifier))
+	workers.Go(func() {
+		if err := receiver.ReceiveEEW(); err != nil && ctx.Err() == nil {
+			log.Print("eew job=receiver failure=stopped")
+		}
+	})
 }

@@ -79,8 +79,9 @@ func TestRacingFinanceMariaDB(t *testing.T) {
 	store.fixtureUnmanaged = true
 	master, err := racing.GenerateMasterVersion(7301, racing.V9MasterVersion)
 	mustFinance(t, err)
-	mustFinance(t, repo.Initialize(ctx, master))
 	week := racing.WeekStart(time.Date(2027, 1, 4, 0, 0, 0, 0, time.UTC))
+	repo.clock = func(context.Context, *sql.Tx) (time.Time, error) { return week.AddDate(0, 0, -1), nil }
+	mustFinance(t, repo.Initialize(ctx, master))
 	schedule, err := racing.GenerateScheduleVersion(ctx, master, week, 100, nil, racing.OptimizedScheduleVersion, nil)
 	mustFinance(t, err)
 	mustFinance(t, repo.Confirm(ctx, schedule, time.Time{}))

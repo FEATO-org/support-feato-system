@@ -93,10 +93,11 @@ const (
 )
 
 type FinanceCondition struct {
-	HorseID       int
-	PreviousStart time.Time
-	Seed          int64
-	Snapshot      racing.ConditionSnapshot
+	PreviousStartUnknown bool `json:"-"`
+	HorseID              int
+	PreviousStart        time.Time
+	Seed                 int64
+	Snapshot             racing.ConditionSnapshot
 }
 
 type FinanceRace struct {
@@ -104,6 +105,7 @@ type FinanceRace struct {
 	Slot                              int
 	State                             FinanceRaceState
 	OpenedAt                          time.Time
+	ResultReadyAt                     time.Time `json:"-"` // 保存された結果確定時刻。精算・通知の時刻ではない。
 	PreActivationSkip                 bool
 	Scheduled, ActualStart, SettledAt time.Time
 	MasterVersion, ScheduleVersion    string

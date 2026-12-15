@@ -1,6 +1,7 @@
 package usecase
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -13,11 +14,11 @@ type fakeNotifier struct {
 	sendErr, editErr error
 }
 
-func (f *fakeNotifier) Send(_ EEWEvent, _ string, _ time.Time) (EEWMessageRef, error) {
+func (f *fakeNotifier) Send(_ context.Context, _ EEWEvent, _ string, _ time.Time) (EEWMessageRef, error) {
 	f.sends++
 	return EEWMessageRef{ID: fmt.Sprint(f.sends), Channel: "c"}, f.sendErr
 }
-func (f *fakeNotifier) Edit(_ EEWMessageRef, _ EEWEvent, _ string, _ time.Time) error {
+func (f *fakeNotifier) Edit(_ context.Context, _ EEWMessageRef, _ EEWEvent, _ string, _ time.Time) error {
 	f.edits++
 	return f.editErr
 }
@@ -35,7 +36,7 @@ func TestEEWSerializesDuplicateEvents(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := p.Handle(m, now); err != nil {
+			if err := p.Handle(t.Context(), m, now); err != nil {
 				t.Error(err)
 			}
 		}()
@@ -51,16 +52,16 @@ func TestEEWFailedSendAndExpiry(t *testing.T) {
 	f := &fakeNotifier{sendErr: failure}
 	p := NewEEW(f)
 	m := eventAt(now)
-	if err := p.Handle(m, now); !errors.Is(err, failure) {
+	if err := p.Handle(t.Context(), m, now); !errors.Is(err, failure) {
 		t.Fatalf("got %v", err)
 	}
 	f.sendErr = nil
-	if err := p.Handle(m, now); err != nil || f.sends != 1 {
+	if err := p.Handle(t.Context(), m, now); err != nil || f.sends != 1 {
 		t.Fatalf("duplicate send: %d, %v", f.sends, err)
 	}
 	later := now.Add(25 * time.Hour)
 	m = eventAt(later)
-	if err := p.Handle(m, later); err != nil || f.sends != 2 {
+	if err := p.Handle(t.Context(), m, later); err != nil || f.sends != 2 {
 		t.Fatalf("expired attempt: %d, %v", f.sends, err)
 	}
 }
@@ -69,13 +70,13 @@ func TestEEWMissingEditFallsBack(t *testing.T) {
 	f := &fakeNotifier{}
 	p := NewEEW(f)
 	m := eventAt(now)
-	if err := p.Handle(m, now); err != nil {
+	if err := p.Handle(t.Context(), m, now); err != nil {
 		t.Fatal(err)
 	}
 	m.ID = "two"
 	m.Issue.Serial = "2"
 	f.editErr = ErrEEWMessageNotFound
-	if err := p.Handle(m, now); err != nil || f.sends != 2 || f.edits != 1 {
+	if err := p.Handle(t.Context(), m, now); err != nil || f.sends != 2 || f.edits != 1 {
 		t.Fatalf("sends=%d edits=%d err=%v", f.sends, f.edits, err)
 	}
 }

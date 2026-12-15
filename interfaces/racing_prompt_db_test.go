@@ -1,6 +1,7 @@
 package interfaces
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net"
@@ -46,6 +47,17 @@ func TestRacingPromptMariaDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer first.Exec("DELETE FROM racing_discord_prompts WHERE id=?", id)
+	// 停止中の要求が、次のプロセスで使う確認トークンを先に消費しない。
+	stopped, cancel := context.WithCancel(ctx)
+	cancel()
+	interrupted := &racingDBPromptStore{db: first, request: stopped}
+	if _, err := interrupted.add(want, now); !errors.Is(err, context.Canceled) {
+		t.Fatalf("add after shutdown: %v", err)
+	}
+	if _, err := interrupted.claim(id, actor, "2000", now); !errors.Is(err, context.Canceled) {
+		t.Fatalf("claim after shutdown: %v", err)
+	}
+
 	if _, err := peer.claimContext(ctx, id, racingActor{"101", "102", "104"}, "2001", now); !errors.Is(err, errRacingPrompt) {
 		t.Fatalf("another user claimed: %v", err)
 	}

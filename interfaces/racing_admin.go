@@ -49,14 +49,15 @@ type racingAdminConfirmations interface {
 	ClaimAdminConfirmation(context.Context, string, string, string, string, string) (string, error)
 }
 type RacingAdminDiscord struct {
-	store      RacingAdminStore
-	jobs       racingAdminQueue
-	jobReader  racingAdminJobReader
-	operations *usecase.RacingOperations
-	allowed    map[string]bool
-	validate   RacingAdminValidateSettings
-	finance    *usecase.RacingFinance
-	delivery   interface {
+	ownerPrompts ownerPromptCache
+	store        RacingAdminStore
+	jobs         racingAdminQueue
+	jobReader    racingAdminJobReader
+	operations   *usecase.RacingOperations
+	allowed      map[string]bool
+	validate     RacingAdminValidateSettings
+	finance      *usecase.RacingFinance
+	delivery     interface {
 		AdminDeliverySummary(context.Context) (string, error)
 		RetryAs(context.Context, string, string, bool, usecase.RacingAdminActor) error
 	}
@@ -89,6 +90,7 @@ func RacingAdminCommand() *discordgo.ApplicationCommand {
 	}
 	return &discordgo.ApplicationCommand{Name: "race-admin", Description: "競馬運用管理", Type: discordgo.ChatApplicationCommand, DefaultMemberPermissions: &permissions, DMPermission: &dm, Options: []*discordgo.ApplicationCommandOption{
 		racingSlash("setup", "導入と通知設定", channel, role, boolean("notifications", "通知を有効にする"), boolean("role-sync", "ロール同期を有効にする")),
+		racingOwnerAdminOption(),
 		racingSlash("standard", "通常馬券基盤の発売設定", racingTextOption("action", "操作", true, "status", "enable", "disable")),
 		racingSlash("status", "運用状況とジョブ"), racingSlash("init", "マスターを初期化または採用", racingTextOption("seed", "再現用の整数（省略時は乱数）", false)),
 		racingSlash("schedule", "初週番組を作成または採用", racingTextOption("week", "月曜日 YYYY-MM-DD（省略時は開始候補週）", false)),
@@ -104,14 +106,6 @@ func RacingAdminCommand() *discordgo.ApplicationCommand {
 			&discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionInteger, Name: "available", Description: "残高の増減", Required: true},
 			&discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionInteger, Name: "debt", Description: "債務の増減", Required: true}, racingTextOption("reason", "訂正理由", true)),
 	}}
-}
-func (a *RacingAdminDiscord) Register(ctx context.Context, c RacingCommandRegistrar) error {
-	for g := range a.allowed {
-		if err := c.RegisterRacingCommand(ctx, g, RacingAdminCommand()); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 const adminPromptPrefix = "sfs-racing-admin:"
@@ -177,6 +171,16 @@ func (a *RacingAdminDiscord) Handle(ctx context.Context, c RacingInteractionClie
 	if settings.GuildID != "" && settings.GuildID != actor.Guild {
 		return true, c.Edit(ctx, i, msg, nil)
 	}
+	if strings.HasPrefix(custom, ownerPromptPrefix) || sub != nil && sub.Type == discordgo.ApplicationCommandOptionSubCommand && sub.Name == "owner" {
+		if settings.GuildID != actor.Guild {
+			return true, c.Edit(ctx, i, "先に /race-admin setup を実行してください。", nil)
+		}
+		msg, buttons, err = a.ownerAdmin(ctx, sub, custom, actor, admin)
+		if err != nil {
+			return true, c.Edit(ctx, i, ownerError(err), nil)
+		}
+		return true, c.Edit(ctx, i, msg, buttons)
+	}
 	if custom != "" {
 		store, ok := a.jobReader.(racingAdminConfirmations)
 		if !ok {
@@ -226,7 +230,11 @@ func (a *RacingAdminDiscord) Handle(ctx context.Context, c RacingInteractionClie
 			} else {
 				err = a.delivery.RetryAs(ctx, p.DeliveryKey, p.DeliveryMessage, p.DeliveryAbsent, admin)
 			}
-		case "pnl":
+		case "pnl", "pnl-counts":
+			// 旧版の確認ボタンでは個人別の購入枚数を公開しない。停止は旧版でも受け付ける。
+			if p.PNLEnabled != (p.Action == "pnl-counts") {
+				return true, c.Edit(ctx, i, "公開項目が変更されました。/race-admin pnl から再確認してください。", nil)
+			}
 			settings, ok := a.store.(interface {
 				SetRacingPNLEnabled(context.Context, bool, usecase.RacingAdminActor) error
 			})
@@ -343,8 +351,13 @@ func (a *RacingAdminDiscord) Handle(ctx context.Context, c RacingInteractionClie
 		if !ok {
 			break
 		}
-		msg = fmt.Sprintf("競走別収支の公開を %t に設定します。有効化する場合、事前にサーバーへ告知してください。有効化後に発売した競走から適用します。", enabled)
-		buttons, err = a.prompt(ctx, actor, racingAdminPrompt{Action: "pnl", PNLEnabled: enabled})
+		action := "pnl"
+		msg = "競走別収支の公開を停止します。"
+		if enabled {
+			action = "pnl-counts"
+			msg = "競走別収支を公開します。表示名・純収支・購入者数・総購入枚数に加え、複数券対応の競走では各購入者の確定購入枚数も掲載します。事前告知を済ませてから確定してください。追加項目は初回確認後に発売した競走から適用します。"
+		}
+		buttons, err = a.prompt(ctx, actor, racingAdminPrompt{Action: action, PNLEnabled: enabled})
 	case "setup":
 		ch, role, n, s := opts["channel"], opts["role"], opts["notifications"], opts["role-sync"]
 		if ch == nil || role == nil || n == nil || s == nil {
