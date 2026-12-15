@@ -166,6 +166,12 @@ type racingObservedWeek struct {
 	counts map[int]int
 }
 
+// 通常の RecentRacingSchedules と同じ期間を番組生成器に渡す。
+func appendRacingSchedule(history []racing.Schedule, schedule racing.Schedule) []racing.Schedule {
+	history = append(history, schedule)
+	return history[max(0, len(history)-8):]
+}
+
 func simulateRacingSeasons(ctx context.Context, master racing.Master, seed int64, weeks int, metrics *RacingMetrics) error {
 	return simulateRacingSeasonsWith(ctx, master, seed, weeks, metrics, racing.ScheduleVersion, nil)
 }
@@ -257,10 +263,7 @@ func simulateRacingSeasonsWith(ctx context.Context, master racing.Master, seed i
 				lastStart[entry.HorseID] = race.Start
 			}
 		}
-		history = append(history, schedule)
-		if len(history) > 8 {
-			history = history[1:]
-		}
+		history = appendRacingSchedule(history, schedule)
 
 		observations = append(observations, metrics.observeWeek(master, seed, schedule, observations))
 		if len(observations) > 3 {

@@ -86,6 +86,38 @@ CREATE TABLE racing_schedules (
   CONSTRAINT fk_racing_schedules_to_master FOREIGN KEY (master_id) REFERENCES racing_master(id)
 ) ENGINE=InnoDB;
 
+-- 予想用の生成履歴。通常開催、金融、通知の外部キーにはしない。
+CREATE TABLE racing_backfill_batches (
+  id CHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+  first_week DATE NOT NULL,
+  before_week DATE NOT NULL CHECK (first_week < before_week),
+  generation_seed BIGINT NOT NULL,
+  master_snapshot LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (JSON_VALID(master_snapshot)),
+  manifest LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (JSON_VALID(manifest)),
+  generated_us BIGINT NOT NULL,
+  imported_us BIGINT NOT NULL DEFAULT 0
+) ENGINE=InnoDB;
+
+CREATE TABLE racing_backfill_weeks (
+  week_start DATE PRIMARY KEY,
+  batch_id CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  snapshot LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (JSON_VALID(snapshot)),
+  CONSTRAINT fk_racing_backfill_batch FOREIGN KEY (batch_id) REFERENCES racing_backfill_batches(id)
+) ENGINE=InnoDB;
+
+CREATE TABLE racing_backfill_races (
+  id VARCHAR(80) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+  week_start DATE NOT NULL,
+  slot SMALLINT NOT NULL CHECK (slot > 0),
+  started_us BIGINT NOT NULL UNIQUE,
+  frozen LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (JSON_VALID(frozen)),
+  result LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (JSON_VALID(result)),
+  input_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  result_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  UNIQUE KEY uq_racing_backfill_slot (week_start, slot),
+  CONSTRAINT fk_racing_backfill_week FOREIGN KEY (week_start) REFERENCES racing_backfill_weeks(week_start)
+) ENGINE=InnoDB;
+
 CREATE TABLE fgb_accounts (
   discord_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
   available BIGINT NOT NULL CHECK (available >= 0),

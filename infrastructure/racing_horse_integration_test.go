@@ -172,8 +172,8 @@ func TestHorseProfilesMariaDB(t *testing.T) {
 		mustFinance(t, err)
 		delta := profileSelects(t, db) - before
 		t.Logf("race=%q: %d profiles, %d SELECT, %s", id, len(b.Horses), delta, elapsed)
-		if delta != 4 {
-			t.Fatalf("expected clock + master/target + one history walk + one ownership batch; got %d", delta)
+		if delta != 5 {
+			t.Fatalf("expected clock + master/target + one live walk + one generated history walk + one ownership batch; got %d", delta)
 		}
 		if id == "" && len(b.Horses) != len(year.master.Horses) || id != "" && (len(b.Horses) < 4 || !b.AsOf.Equal(year.lastOpened) || b.Provisional) {
 			t.Fatal("wrong field or as-of boundary")

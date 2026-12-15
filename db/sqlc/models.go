@@ -92,6 +92,34 @@ type RacingAdminJob struct {
 	UpdatedUs     int64
 }
 
+type RacingBackfillBatch struct {
+	ID             string
+	FirstWeek      time.Time
+	BeforeWeek     time.Time
+	GenerationSeed int64
+	MasterSnapshot string
+	Manifest       string
+	GeneratedUs    int64
+	ImportedUs     int64
+}
+
+type RacingBackfillRace struct {
+	ID           string
+	WeekStart    time.Time
+	Slot         int16
+	StartedUs    int64
+	Frozen       string
+	Result       string
+	InputDigest  string
+	ResultDigest string
+}
+
+type RacingBackfillWeek struct {
+	WeekStart time.Time
+	BatchID   string
+	Snapshot  string
+}
+
 type RacingDeliveryJob struct {
 	JobKey        string
 	Kind          string

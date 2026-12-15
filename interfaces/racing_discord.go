@@ -186,7 +186,7 @@ func RacingDiscordCommands() []*discordgo.ApplicationCommand {
 				racingSlash("trainer", "調教師の担当馬・条件別成績・ゲート実績", id(),
 					racingTextOption("race-id", "指定競走の発売時点で比較（JST月曜/枠、例：2026-12-07/01）", false),
 					racingTextOption("period", "集計期間", false, horseAll, horseRecent)),
-				racingSlash("result", "確定結果", racingTextOption("race-id", "JST月曜と枠（YYYY-MM-DD/01）", true)),
+				racingSlash("result", "確定結果", racingTextOption("race-id", "YYYY-MM-DD/01（生成履歴は history: を前置）", true)),
 				racingSlash("ranking", "通算勝率ランキング", racingTextOption("kind", "対象", true, "horse", "trainer"), page()),
 			}},
 		{Name: "fgb", Description: "Fドル試験運用", Type: discordgo.ChatApplicationCommand,

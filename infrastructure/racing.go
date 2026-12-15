@@ -131,6 +131,17 @@ func (r *RacingRepository) Confirm(ctx context.Context, schedule racing.Schedule
 		latest = history[len(history)-1].Week
 	}
 	weekKey := racing.WeekStart(schedule.Week).Format(racingDate)
+	if latest.IsZero() {
+		// 番組未確定時に先に生成履歴を投入した場合だけ、逆順の期間衝突も防ぐ。
+		// 履歴を番組編成・出走間隔の入力にはしない。
+		blocked, err := queries.RacingHistoryBlocksFirstWeek(ctx, weekKey)
+		if err != nil {
+			return err
+		}
+		if blocked != 0 {
+			return repository.ErrRacingWeekExists
+		}
+	}
 	if !latest.IsZero() && !schedule.Week.After(latest) {
 		_, err := queries.ReadRacingWeek(ctx, weekKey)
 		switch {

@@ -94,6 +94,9 @@ func racingCardTitle(c usecase.PublicRacingCard) string {
 		c.Name = c.Course + " " + c.ID
 	}
 	state := racingState(c.State)
+	if strings.HasPrefix(c.ID, usecase.RacingHistoryIDPrefix) {
+		state = "生成履歴・馬券発売なし"
+	}
 	if c.PreActivationSkip {
 		state = "開始前のため未開催"
 	}
@@ -293,6 +296,9 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 		buttons, err := s.racingPageButtons(actor, "schedule", week, call.integer("page"), len(rows))
 		return strings.Join(lines, "\n"), buttons, err
 	case "race/result":
+		if id := call.text("race-id"); strings.HasPrefix(id, usecase.RacingHistoryIDPrefix) {
+			return s.historyResultPage(ctx, id, actor, 1)
+		}
 		c, err := s.reader.Card(ctx, call.text("race-id"))
 		if err != nil {
 			return "", nil, err

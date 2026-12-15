@@ -66,8 +66,8 @@ func TestTrainerProfilesMariaDB(t *testing.T) {
 		g := b.AllStables.Total.Gate
 		t.Logf("race=%q: %d horses, %d trainers, %d SELECT, %s; starts=%d observed=%d delayed=%d timed=%d recovered=%d/%d",
 			id, len(b.Horses), len(b.Trainers), delta, elapsed, b.AllStables.Total.Starts, g.Observed, g.Delayed, g.Timed, g.Recovered, g.RecoveryAttempts)
-		if delta != 3 {
-			t.Fatalf("expected clock + master/target + one history walk; got %d", delta)
+		if delta != 4 {
+			t.Fatalf("expected clock + master/target + one live walk + one generated history walk; got %d", delta)
 		}
 		if id == "" {
 			if b.AllStables.Total.Starts != year.total || len(b.Trainers) != 10 || len(b.Horses) != 40 ||

@@ -115,7 +115,7 @@ func walkRacingStarts(tx RacingReadSnapshot, scope *RacingAsOf, visit func(Racin
 	if !ok {
 		return nil
 	}
-	return history.WalkRacingHistory(func(h RacingHistoryRace) error {
+	visitHistory := func(h RacingHistoryRace) error {
 		if seen[h.ID] || !validHistoryID(h.ID) || h.Start.IsZero() || h.ImportedAt.IsZero() ||
 			h.Start.After(h.ImportedAt) || h.ImportedAt.After(scope.AsOf) || occupied[h.Start.UnixMicro()] {
 			return nil
@@ -125,7 +125,13 @@ func walkRacingStarts(tx RacingReadSnapshot, scope *RacingAsOf, visit func(Racin
 			occupied[h.Start.UnixMicro()] = true
 		}
 		return nil
-	})
+	}
+	if reader, ok := history.(interface {
+		WalkRacingHistoryAsOf(time.Time, func(RacingHistoryRace) error) error
+	}); ok {
+		return reader.WalkRacingHistoryAsOf(scope.AsOf, visitHistory)
+	}
+	return history.WalkRacingHistory(visitHistory)
 }
 
 // Horse IDs, numbers and any saved schedule entries must form a bijection.
