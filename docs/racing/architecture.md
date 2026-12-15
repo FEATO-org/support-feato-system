@@ -11,7 +11,7 @@
 | Go モジュール | `github.com/FEATO-org/support-feato-system` の単一モジュール。`go.mod` の最小バージョンは 1.26.0、CIとComposeは 1.27.4。Discordは discordgo 0.29.0、DBは go-sql-driver/mysql 1.10.2。 |
 | Domain / Usecase | `domain/model` が既存モデル、`domain/repository` が永続化契約を持つ。`usecase` にダイス、キャラクター、ユーザー登録、EEWの処理を持つ。EEW通知ポートも利用側で定義する。 |
 | Interfaces / Infrastructure | `interfaces` はDiscordとP2P地震情報の処理・入力変換を担当する。`infrastructure` はDB、OAuth、名前生成、Discord通知に接続する。 |
-| DBと移行 | `config/database.go` が環境変数 DBUSER / DBPASSWORD / DBHOST から `database/sql` を開く。ComposeのDBはMariaDB。`db/schema.sql` の実定義には guilds、system_users、その中間表、tokens がある。 `Makefile` の mysqldef が宣言型差分を適用し、sqlcが `db/query.sql` から既存クエリ型を生成する。本番DBのバージョンと適用済みDDLは運用環境で確認が必要。 |
+| DBと移行 | `config/database.go` が DBUSER / DBHOST と [DBPASSWORD_FILE または DBPASSWORD](../database-connection.md) から `database/sql` を開く。ComposeのDBはMariaDB。`db/schema.sql` の実定義には guilds、system_users、その中間表、tokens がある。 `Makefile` の mysqldef が宣言型差分を適用し、sqlcが `db/query.sql` から既存クエリ型を生成する。本番DBのバージョンと適用済みDDLは運用環境で確認が必要。 |
 | トランザクション | `infrastructure/system_user.go` で `BeginTx`、`sqlc.New(tx)`、defer Rollback、Commit。共通Unit of Workは存在しない。 |
 | Discord | `interfaces` が定義とハンドラーを提供し、`cmd/server` で種別・名前をキーに登録と実行を接続する。コンポーネントの処理は CustomID で分ける。 |
 | バックグラウンド | `cmd/server/main.go` がEEW受信をgoroutineで起動し、signal context終了時に待ち合わせる。`interfaces/p2p_earthquake.go` はWebSocketを再接続する。永続ジョブスケジューラは存在せず、EEWの重複判定はプロセス内。 |
