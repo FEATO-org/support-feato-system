@@ -11,16 +11,20 @@ import (
 // AnalyzeQuinella は試験運用の4券種から馬連の上限だけを反実仮想で比較する。
 // 100/250/500倍の発売profileは追加せず、発券・精算経路にも接続しない。
 func AnalyzeQuinella(in io.Reader) (LinkedStudy, error) {
+	return analyzePair(in, racing.TicketQuinella, []int{1000, 2000, 2500, 5000})
+}
+
+func analyzePair(in io.Reader, market racing.StandardKind, ceilings []int) (LinkedStudy, error) {
 	const profile racing.StandardProfile = "r4x1-b-v1"
 	report := LinkedStudy{
 		Cutoffs: map[int]map[int]LinkedSample{},
 		Digests: map[racing.StandardProfile]string{profile: racing.StandardProfileDigest(profile)},
 	}
 	var caps []*linkedCap
-	for _, ceiling := range []int{1000, 2000, 2500, 5000} {
-		caps = append(caps, newLinkedCap(racing.TicketQuinella, ceiling))
+	for _, ceiling := range ceilings {
+		caps = append(caps, newLinkedCap(market, ceiling))
 	}
-	return analyzeLinked(in, report, profile, racing.TicketQuinella, caps)
+	return analyzeLinked(in, report, profile, market, caps)
 }
 
 // 馬単の両順序を丸める前に合計する。共通Qの的中質量は精算と同じHitで
@@ -50,7 +54,12 @@ func observeQuinella(d racing.RankDistribution, spec racing.StandardProfileSpec,
 			pop = "favorite12"
 		}
 	}
-	keys = append(keys, pop, linkedBand(p))
+	return observePairPrice(p, spec, cert, price, q, append(keys, pop, linkedBand(p)), caps)
+}
+
+// 馬連と馬単で同じQ、切捨て、係数の対照、口座用の価格補正を使う。
+// 昇順の候補のうち最大の上限で計算し、小さい上限は集計時に適用する。
+func observePairPrice(p float64, spec racing.StandardProfileSpec, cert *racing.StandardCertificate, price racing.StandardPrice, q *linkedQuote, keys []string, caps []*linkedCap) (float64, error) {
 	coefficient := spec.PriceCoefficient(price.Kind)
 	maximum := caps[len(caps)-1].ceiling
 	raw, err := racing.PriceTenths(p, coefficient, 11, maximum)

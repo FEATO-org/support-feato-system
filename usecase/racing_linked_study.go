@@ -19,7 +19,7 @@ type LinkedPriceBin struct {
 	Events, Hits, AtCap, SafetyClips int64
 	Probability, ExpectedTenths      float64
 	ReturnedTenths                   int64
-	// 馬連の比較専用。従来の三連単レポートの形式・ハッシュを維持する。
+	// 馬連・馬単の比較専用。従来の三連単レポートの形式・ハッシュを維持する。
 	Base90Tenths    int64   `json:",omitempty"`
 	UnroundedTenths float64 `json:",omitempty"`
 	Even            int64   `json:",omitempty"`
@@ -311,7 +311,8 @@ func analyzeLinked(in io.Reader, report LinkedStudy, profile racing.StandardProf
 			if price.Kind == focus {
 				var p float64
 				keys := []string{"all", field, division}
-				if focus == racing.TicketTrifecta {
+				switch focus {
+				case racing.TicketTrifecta:
 					i := len(markets[price.Kind])
 					if i >= len(d.Third) || d.Third[i].Horses != [3]int(price.Selection) {
 						return ErrFinanceInvariant
@@ -331,11 +332,15 @@ func analyzeLinked(in io.Reader, report LinkedStudy, profile racing.StandardProf
 					for _, cap := range caps {
 						cap.observe(keys, p, q, raw)
 					}
-				} else {
+				case racing.TicketQuinella:
 					p, err = observeQuinella(d, spec, snapshot.Standard.Certificate, price, &q, top3, keys, caps)
-					if err != nil {
-						return err
-					}
+				case racing.TicketExacta:
+					p, err = observeExacta(d, spec, snapshot.Standard.Certificate, price, &q, top3, keys, caps)
+				default:
+					return ErrFinanceInvariant
+				}
+				if err != nil {
+					return err
 				}
 				sum += p
 				if q.hit {
@@ -351,8 +356,11 @@ func analyzeLinked(in io.Reader, report LinkedStudy, profile racing.StandardProf
 			markets[price.Kind] = append(markets[price.Kind], q)
 		}
 		expected := len(d.Third)
-		if focus == racing.TicketQuinella {
+		switch focus {
+		case racing.TicketQuinella:
 			expected = len(d.Second) / 2
+		case racing.TicketExacta:
+			expected = len(d.Second)
 		}
 		if hits != 1 || math.Abs(sum-1) > 1e-12 || len(markets[focus]) != expected {
 			return ErrFinanceInvariant
@@ -379,8 +387,11 @@ func analyzeLinked(in io.Reader, report LinkedStudy, profile racing.StandardProf
 			pair, ordered := draw(racing.TicketQuinella), draw(racing.TicketExacta)
 			four := append(wp, pair, ordered)
 			selected := pair
-			if focus == racing.TicketTrifecta {
+			switch focus {
+			case racing.TicketTrifecta:
 				selected = markets[focus][third]
+			case racing.TicketExacta:
+				selected = ordered
 			}
 			plans := map[string][]linkedQuote{
 				"random": {selected}, "top": {best}, "tail": {worst},

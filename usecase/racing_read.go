@@ -365,7 +365,7 @@ func (s *RacingRead) Tickets(ctx context.Context, user string, before int64) (ou
 				ID: t.ID, RaceID: t.RaceID, Kind: string(t.Kind), RuleVersion: t.RuleVersion, Status: t.Status,
 				OddsTenths: t.OddsTenths, Stake: t.Stake, Payout: t.Payout, Created: t.Created,
 			}
-			if t.Kind == racing.TicketQuinella {
+			if t.Kind == racing.TicketQuinella || t.Kind == racing.TicketExacta {
 				item.Horse, err = cache.label(tx, t)
 				if err != nil {
 					return err

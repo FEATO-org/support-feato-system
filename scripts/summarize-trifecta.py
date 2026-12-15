@@ -29,7 +29,8 @@ def interval(rows, num, den, scale=100):
 
 def summarize(directory, seeds, market):
     caps = {"trifecta": ("100", "500", "1000"),
-            "quinella": ("100", "200", "250", "500")}[market]
+            "quinella": ("100", "200", "250", "500"),
+            "exacta": ("100", "250", "400", "500", "1000")}[market]
     digest = hashlib.sha256()
     runs = []
     for seed in seeds:
@@ -53,7 +54,7 @@ def summarize(directory, seeds, market):
                 n = total["Events"]
                 if key == "all":
                     assert total["Hits"] == len(runs) * int(weeks) * 14
-                    if market == "quinella":
+                    if market != "trifecta":
                         print("price even/plus1/base90ROI/unroundedROI", total.get("Even", 0),
                               total.get("PlusOne", 0), round(total["Base90Tenths"] * 10 / n, 3),
                               round(total["UnroundedTenths"] * 10 / n, 3))
@@ -76,7 +77,7 @@ def summarize(directory, seeds, market):
                     "Weeks", "RoleWeeks", "Low", "High", "Insufficient")],
                     round(total["Payout"] * 100 / total["Stake"], 3), interval(rows, "Payout", "Stake"),
                     [quantile(gross, p) for p in (.5, .95, .99, 1)])
-                if market == "quinella":
+                if market != "trifecta":
                     roi = collections.Counter(v for x in rows for v in x["AccountROI"])
                     assert sum(roi.values()) == len(runs) * 20
                     print("account", key, "ROI P05/50/95",
@@ -89,10 +90,12 @@ if __name__ == "__main__":
     # 既存のファイル名・引数なしの三連単集計を維持し、追加券種は明示指定する。
     parser = argparse.ArgumentParser()
     parser.add_argument("directory", type=pathlib.Path)
-    parser.add_argument("--market", choices=("trifecta", "quinella"), default="trifecta")
+    parser.add_argument("--market", choices=("trifecta", "quinella", "exacta"), default="trifecta")
     args = parser.parse_args()
     cohorts = [range(25001, 25016), range(31001, 31009), range(73001, 73009)]
-    if args.market == "quinella":
+    if args.market != "trifecta":
         cohorts.append(range(86001, 86009))
+    if args.market == "exacta":
+        cohorts.append(range(87001, 87009))
     for cohort in cohorts:
         summarize(args.directory, cohort, args.market)
