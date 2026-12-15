@@ -82,7 +82,7 @@ func startRacingFinance(ctx context.Context, workers *sync.WaitGroup, ops *useca
 
 func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB, dg *discordgo.Session, id botIdentity, allowed []string, cfg config.RacingOperationsConfig, store *infrastructure.RacingFinanceRepository, ops *usecase.RacingOperations, finance *usecase.RacingFinance) racingCommands {
 	reader := usecase.NewRacingRead(infrastructure.NewRacingReadRepository(db))
-	client := interfaces.RacingDiscordSession{Session: dg, ApplicationID: id.application}
+	client := interfaces.RacingDiscordSession{Session: dg, ApplicationID: id.application, BotUserID: id.user}
 	jobsRepo := infrastructure.NewRacingAdminJobRepository(db)
 	jobs := usecase.NewRacingAdminJobs(jobsRepo, usecase.NewRacing(infrastructure.NewRacingRepository(db)), finance)
 	jobs.SetOperations(ops)

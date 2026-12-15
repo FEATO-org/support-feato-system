@@ -277,6 +277,25 @@ type RacingTicket struct {
 	CreatedUs    int64
 }
 
+type RacingTipsSetting struct {
+	ID             int8
+	PostMode       string
+	PreviousMode   string
+	EnabledSinceUs int64
+	ChangedUs      int64
+	CycleID        int64
+}
+
+type RacingTipsSnapshot struct {
+	JobKey      string
+	GuildID     string
+	ScheduledUs int64
+	CycleID     int64
+	TipNumber   int32
+	BodyVersion int32
+	Payload     string
+}
+
 type RacingWeeklyDeliveryPage struct {
 	JobKey  string
 	Content string

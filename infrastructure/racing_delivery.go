@@ -91,7 +91,13 @@ func (r *RacingDeliveryRepository) Reconcile(ctx context.Context, channel, guild
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if err := r.reconcileTips(ctx, channel, guild, messages); err != nil {
+		return errors.Join(usecase.ErrRacingTips, err)
+	}
+	return nil
 }
 
 func (r *RacingDeliveryRepository) Claim(ctx context.Context, lease time.Duration, channel, guild, role string) (job usecase.RacingDeliveryJob, ok bool, err error) {
@@ -117,7 +123,8 @@ func (r *RacingDeliveryRepository) Claim(ctx context.Context, lease time.Duratio
 		err = tx.QueryRowContext(ctx, `SELECT job_key,kind,subject,destination,attempts,message_id,stage,send_uncertain,created_us,published_us,last_error='manual_retry' FROM racing_delivery_jobs
 			WHERE ((status='pending' AND due_us<=?) OR (status='working' AND lease_until_us<=?))
 			AND ((kind='role' AND destination=? AND job_key=CONCAT('role:',subject,':',?,':',?))
-				OR (kind<>'role' AND destination=?))
+				OR (kind<>'role' AND destination<>'' AND destination=?)
+				OR (kind='tips' AND send_uncertain=1 AND message_id<>''))
 			AND (kind<>'race_pnl_page' OR send_uncertain=1 OR published_us>0 OR EXISTS (
 				SELECT 1 FROM racing_pnl_delivery_pages page
 				JOIN racing_pnl_delivery_pages previous ON previous.root_key=page.root_key AND previous.page_no=page.page_no-1
@@ -173,6 +180,9 @@ func (r *RacingDeliveryRepository) Claim(ctx context.Context, lease time.Duratio
 }
 
 func (r *RacingDeliveryRepository) Checkpoint(ctx context.Context, j usecase.RacingDeliveryJob) error {
+	if j.Kind == "tips" {
+		return r.checkpointTip(ctx, j)
+	}
 	if j.ResultPublished && j.Kind != "result" ||
 		(j.ResultPublished || j.NoticePublished) && (j.SendUncertain || j.MessageID == "") {
 		return usecase.ErrFinanceState
@@ -268,6 +278,12 @@ func (r *RacingDeliveryRepository) Retry(ctx context.Context, key, messageID str
 	now, err := financeDatabaseTime(ctx, tx)
 	if err != nil {
 		return err
+	}
+	if j.Kind == "tips" {
+		if err := retryTip(ctx, tx, key, "", messageID, confirmedAbsent); err != nil {
+			return err
+		}
+		return tx.Commit()
 	}
 	if err := r.guardTimedNoticeRetry(ctx, tx, j, "", now.UnixMicro()); err != nil {
 		return err
