@@ -344,6 +344,9 @@ func TestRacingFinanceMariaDB(t *testing.T) {
 	mustFinance(t, err)
 	_, err = service.PurchaseStandard(ctx, mixedBets[3])
 	expectFinance(t, err, usecase.ErrInvalidBet)
+	// 移行中の旧同意版でも返還・日次融資・週次返済・離脱を継続する。
+	_, err = db.ExecContext(ctx, "UPDATE fgb_accounts SET consent_version='2' WHERE discord_id IN ('111','112','114')")
+	mustFinance(t, err)
 	_, err = service.CancelRace(ctx, secondRace, "test cancellation")
 	mustFinance(t, err)
 	_, err = service.CancelRace(ctx, secondRace, "different reason")

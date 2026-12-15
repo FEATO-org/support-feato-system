@@ -47,17 +47,21 @@ func TestRacingP4MariaDB(t *testing.T) {
 	const user2 = "909000002"
 	mustFinance(t, f.Join(ctx, user1, "100", usecase.FGBConsentVersion))
 	mustFinance(t, f.Join(ctx, user2, "101", usecase.FGBConsentVersion))
-	before, err := read.FGRanking(ctx, false)
+	// 旧版で同意済みの1人と撤回済みの1人。版や旧同意表を移行しなくても両者が復帰する。
+	_, err = db.ExecContext(ctx, "INSERT INTO fgb_ranking_consents (discord_id,alias,granted_us) VALUES (?, 'HorseFan', ?)", user1, now.UnixMicro())
 	mustFinance(t, err)
-	if len(before) != 0 {
-		t.Fatal("implicitly opted in")
-	}
-	mustFinance(t, f.SetRankingConsent(ctx, user1, "110", "HorseFan"))
-	mustFinance(t, f.SetRankingConsent(ctx, user1, "110", "HorseFan"))
-	expectFinance(t, f.SetRankingConsent(ctx, user2, "111", "HorseFan"), usecase.ErrFinanceConflict)
+	_, err = db.ExecContext(ctx, "UPDATE fgb_accounts SET consent_version='2' WHERE discord_id IN (?,?)", user1, user2)
+	mustFinance(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO fgb_receipts (operation_key,fingerprint,response,created_us) VALUES
+        ('interaction:110',SHA2(CONCAT('ranking:',?,':'),256),'null',?),
+        ('interaction:111',SHA2(CONCAT('participation:',?,':true'),256),'null',?)`, user2, now.UnixMicro(), user1, now.UnixMicro())
+	mustFinance(t, err)
+	expectFinance(t, f.Join(ctx, user2, "110", usecase.FGBConsentVersion), usecase.ErrFinanceConflict)
+	expectFinance(t, f.Join(ctx, user1, "111", usecase.FGBConsentVersion), usecase.ErrFinanceConflict)
+	expectFinance(t, f.Join(ctx, user1, "121", "2"), usecase.ErrParticipation)
 	ranks, err := read.FGRanking(ctx, false)
 	mustFinance(t, err)
-	if len(ranks) != 1 || ranks[0].Name != "HorseFan" || ranks[0].NetWorth != 1000 {
+	if len(ranks) != 2 || ranks[0].User != user1 || ranks[1].User != user2 || ranks[0].Rank != 1 || ranks[1].Rank != 1 || ranks[1].NetWorth != 1000 {
 		t.Fatal(ranks)
 	}
 	opened, err := f.Open(ctx, id)
@@ -72,6 +76,18 @@ func TestRacingP4MariaDB(t *testing.T) {
 		}
 	}
 	entry := opened.Entries[0]
+	_, err = read.BetPreview(ctx, user1, "buy", entry.Number, 30)
+	expectFinance(t, err, usecase.ErrParticipation)
+	_, err = f.Purchase(ctx, usecase.FinanceBet{User: user1, RaceID: id, HorseID: entry.HorseID, Stake: 30, Interaction: "121"})
+	expectFinance(t, err, usecase.ErrParticipation)
+	for range 2 {
+		mustFinance(t, f.Join(ctx, user1, "122", usecase.FGBConsentVersion))
+	}
+	current, err := read.Account(ctx, user1)
+	mustFinance(t, err)
+	if current.ConsentVersion != "3" || current.Balance.Available != 1000 {
+		t.Fatalf("unexpected renewal: %+v", current)
+	}
 	preview, err := read.BetPreview(ctx, user1, "buy", entry.Number, 30)
 	mustFinance(t, err)
 	if preview.Entry.HorseID != entry.HorseID || preview.Payout != int64(3*entry.OddsTenths) {
@@ -87,10 +103,17 @@ func TestRacingP4MariaDB(t *testing.T) {
 	if !replay.Replay || replay.Ticket.ID != changed.Ticket.ID {
 		t.Fatal("incorrect replay")
 	}
+	// 運用切替時点で発券済み。旧同意のまま変更は不可だが、締切前の取消は維持する。
+	_, err = db.ExecContext(ctx, "UPDATE fgb_accounts SET consent_version='2' WHERE discord_id=?", user1)
+	mustFinance(t, err)
+	change.Interaction, change.ExpectedTicketID = "123", changed.Ticket.ID
+	_, err = f.Change(ctx, change)
+	expectFinance(t, err, usecase.ErrParticipation)
 	_, err = f.CancelConfirmedTicket(ctx, id, user1, "114", ticket.Ticket.ID)
 	expectFinance(t, err, usecase.ErrFinanceConflict)
 	_, err = f.CancelConfirmedTicket(ctx, id, user1, "115", changed.Ticket.ID)
 	mustFinance(t, err)
+	mustFinance(t, f.Join(ctx, user1, "124", usecase.FGBConsentVersion))
 	_, err = f.Purchase(ctx, usecase.FinanceBet{User: user1, RaceID: id, HorseID: entry.HorseID, Stake: 20, Interaction: "116"})
 	mustFinance(t, err)
 	history, err := read.Tickets(ctx, user1, 0)
@@ -104,8 +127,10 @@ func TestRacingP4MariaDB(t *testing.T) {
 		t.Fatal("cross-account ticket disclosure")
 	}
 	now = opened.Cutoff
-	_, err = read.BetPreview(ctx, user2, "buy", entry.Number, 30)
+	_, err = read.BetPreview(ctx, user1, "buy", entry.Number, 30)
 	expectFinance(t, err, usecase.ErrBettingClosed)
+	_, err = db.ExecContext(ctx, "UPDATE fgb_accounts SET consent_version='2' WHERE discord_id=?", user1)
+	mustFinance(t, err)
 	_, err = f.Close(ctx, id)
 	mustFinance(t, err)
 	now = opened.Scheduled
@@ -151,18 +176,21 @@ func TestRacingP4MariaDB(t *testing.T) {
 		t.Fatal(profile)
 	}
 	mustFinance(t, f.Leave(ctx, user1, "117"))
+	ranks, err = read.FGRanking(ctx, false)
+	mustFinance(t, err)
+	if len(ranks) != 1 || ranks[0].User != user2 {
+		t.Fatal("left account still visible", ranks)
+	}
 	mustFinance(t, f.Join(ctx, user1, "118", usecase.FGBConsentVersion))
 	ranks, err = read.FGRanking(ctx, false)
 	mustFinance(t, err)
-	if len(ranks) != 0 {
-		t.Fatal("rejoin restored revoked consent")
+	if len(ranks) != 2 {
+		t.Fatal("rejoined participant missing", ranks)
 	}
-	mustFinance(t, f.SetRankingConsent(ctx, user1, "119", "HorseFan"))
-	mustFinance(t, f.SetRankingConsent(ctx, user1, "120", ""))
-	ranks, err = read.FGRanking(ctx, false)
-	mustFinance(t, err)
-	if len(ranks) != 0 {
-		t.Fatal("withdrawal did not remove alias")
+	var alias string
+	mustFinance(t, db.QueryRowContext(ctx, "SELECT alias FROM fgb_ranking_consents WHERE discord_id=?", user1).Scan(&alias))
+	if alias != "HorseFan" {
+		t.Fatal("legacy alias was changed")
 	}
 	now = week.AddDate(0, 0, 7).Add(time.Minute)
 	pub, err := read.Weekly(ctx, "")
@@ -174,6 +202,14 @@ func TestRacingP4MariaDB(t *testing.T) {
 	mustFinance(t, err)
 	if personal.OwnFinance == nil || personal.OwnFinance.Bets != 1 || personal.OwnBank == nil || personal.OwnBank.Initial.Int64() != 1000 {
 		t.Fatalf("private report %+v", personal)
+	}
+	now = week.AddDate(0, 0, 30)
+	dormant, err := read.Account(ctx, user2)
+	mustFinance(t, err)
+	ranks, err = read.FGRanking(ctx, false)
+	mustFinance(t, err)
+	if dormant.Active(now) || dormant.ConsentVersion != "2" || len(ranks) != 2 {
+		t.Fatal("dormant account changed or missing", dormant, ranks)
 	}
 	audit, err := f.Audit(ctx)
 	mustFinance(t, err)

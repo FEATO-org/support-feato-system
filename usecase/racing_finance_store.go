@@ -39,7 +39,6 @@ type RacingFinanceTx interface {
 	LastPurchaseAt(user string, at time.Time) (time.Time, error)
 	BalanceAt(user string, at time.Time) (fgb.Balances, error)
 	SaveAccount(FinanceAccount) error
-	SaveRankingConsent(user, alias string) error
 	Race(id string) (FinanceRace, error)
 	LatestRace() (FinanceRace, error)
 	PreviousStarts(horseIDs []int) (map[int]time.Time, error)
@@ -57,7 +56,8 @@ type RacingFinanceTx interface {
 	Audit() (FinanceAudit, error)
 }
 
-const FGBConsentVersion = "2"
+// v3: 告知後のランキング公開は参加条件。既存の同意版は /fgb join でのみ更新する。
+const FGBConsentVersion = "3"
 
 type FinanceAccount struct {
 	User                           string

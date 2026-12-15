@@ -31,7 +31,7 @@ func (s *RacingDiscord) racingPageButtons(actor racingActor, action, alias strin
 		if alias == other {
 			other, label = "trainer", "調教師"
 		}
-	case "fgb-ranking":
+	case fgbRankingPage:
 		other, label = "net", "純資産"
 		if alias == other {
 			other, label = "roi", "回収率"
@@ -78,12 +78,6 @@ func (s *RacingDiscord) handlePagePrompt(ctx context.Context, p racingPrompt) (s
 		}
 		call.root, call.name = "race", "ranking"
 		call.options["kind"] = &discordgo.ApplicationCommandInteractionDataOption{Type: discordgo.ApplicationCommandOptionString, Value: p.alias}
-	case "page:fgb-ranking":
-		if p.alias != "net" && p.alias != "roi" {
-			return "", nil, errRacingPrompt
-		}
-		call.root, call.name = "fgb", "ranking"
-		call.options["action"] = &discordgo.ApplicationCommandInteractionDataOption{Type: discordgo.ApplicationCommandOptionString, Value: p.alias}
 	default:
 		return "", nil, errRacingPrompt
 	}

@@ -869,7 +869,8 @@ func recordWeeklyRole(tx RacingFinanceTx, key, week string, a FinanceAccount, be
 	if !ok {
 		return nil
 	}
-	if kind != "snapshot" && a.ConsentVersion != FGBConsentVersion {
+	// 週報のロール掲載は v2 で同意済み。ランキング移行で過去の同意範囲は変えない。
+	if kind != "snapshot" && a.ConsentVersion != "2" && a.ConsentVersion != FGBConsentVersion {
 		kind = "withheld"
 	}
 	return writer.SaveWeeklyRoleTransition(key, week, a.User, kind, before, a.Role)

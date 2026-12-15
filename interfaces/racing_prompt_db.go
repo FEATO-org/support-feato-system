@@ -57,7 +57,12 @@ func (s *racingDBPromptStore) claimContext(ctx context.Context, id string, actor
 	if req == "" {
 		return racingPrompt{}, errRacingPrompt
 	}
-	result, err := s.db.ExecContext(ctx, `UPDATE racing_discord_prompts SET interaction_id = ? WHERE id = ? AND guild_id = ? AND channel_id = ? AND user_id = ? AND expires_us > CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(6)) * 1000000 AS UNSIGNED) AND (interaction_id IS NULL OR interaction_id = ?)`, req, id, actor.Guild, actor.Channel, actor.User, req)
+	// 旧同意・旧参加・旧ランキング操作は claim 自体を行わず、既に取得済みの再送も下で拒否する。
+	const currentPrompt = ` AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.Action')) NOT IN ('ranking','join','page:fgb-ranking')`
+	result, err := s.db.ExecContext(ctx, `UPDATE racing_discord_prompts SET interaction_id = ?
+        WHERE id = ? AND guild_id = ? AND channel_id = ? AND user_id = ?
+          AND expires_us > CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(6)) * 1000000 AS UNSIGNED)
+          AND (interaction_id IS NULL OR interaction_id = ?)`+currentPrompt, req, id, actor.Guild, actor.Channel, actor.User, req)
 	if err != nil {
 		return racingPrompt{}, err
 	}
@@ -66,7 +71,7 @@ func (s *racingDBPromptStore) claimContext(ctx context.Context, id string, actor
 	_ = result
 	var raw []byte
 	var expires int64
-	err = s.db.QueryRowContext(ctx, `SELECT payload, expires_us FROM racing_discord_prompts WHERE id = ? AND guild_id = ? AND channel_id = ? AND user_id = ? AND interaction_id = ? AND expires_us > CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(6)) * 1000000 AS UNSIGNED)`, id, actor.Guild, actor.Channel, actor.User, req).Scan(&raw, &expires)
+	err = s.db.QueryRowContext(ctx, `SELECT payload, expires_us FROM racing_discord_prompts WHERE id = ? AND guild_id = ? AND channel_id = ? AND user_id = ? AND interaction_id = ? AND expires_us > CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(6)) * 1000000 AS UNSIGNED)`+currentPrompt, id, actor.Guild, actor.Channel, actor.User, req).Scan(&raw, &expires)
 	if err == sql.ErrNoRows {
 		return racingPrompt{}, errRacingPrompt
 	}

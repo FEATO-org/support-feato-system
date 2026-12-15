@@ -63,7 +63,9 @@
 
 ## P4のDiscord、読み取りと通知
 
-Discord adapterは設定済みguildとチャンネルに限定する。本人確認済みのIDとinteraction IDでP3取引を呼ぶ。表示用Usecaseは読み取り専用の一貫したMariaDBスナップショットから公開DTOや本人向けページを作る。P3の取引ロックは購入・改券確認・取消・公開同意の変更にのみ使用する。公開同意の行は本人離脱と同時に消す。
+Discord adapterは許可済みの導入先Guildに限定し、本人確認済みのIDとinteraction IDでP3取引を呼ぶ。表示用Usecaseは読み取り専用の一貫したMariaDBスナップショットから公開DTOや本人向けページを作る。FGBランキングは同じ取引の `Accounts` と `WalkSettledTickets` から参加状態と通算成績を得る。本人IDは整列と表示名照合に限り、JSONには含めない。旧ランキング同意表は互換用に保持し、離脱時も書き換えない。
+
+[ランキング公開](fgb-ranking.md)は非公開の初回応答を編集して操作ボタンを確定した後、ランキング本文だけを公開の追加応答で送る。非公開の遅延応答直後に追加応答を送ると元の非公開フラグを引き継ぐため、必ずこの順序を守る。[Discord の追加応答の仕様](https://docs.discord.com/developers/interactions/receiving-and-responding#create-followup-message)
 
 実況は結果の公開イベントと着順から単一メッセージを編集し、ロールはdesired stateから同期する。どちらも金融状態と独立。P5の呼び出し口には実況のチェックポイントと再送、ロールの失敗分類、先週報告、管理集計期間を提供する。[P4引き継ぎ](handoff/p04.md)
 

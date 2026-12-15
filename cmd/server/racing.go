@@ -94,6 +94,7 @@ func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB
 	jobsRepo := infrastructure.NewRacingAdminJobRepository(db)
 	jobs := usecase.NewRacingAdminJobs(jobsRepo, usecase.NewRacing(infrastructure.NewRacingRepository(db)), finance)
 	jobs.SetOperations(ops)
+	rankGuild, rankFrom := config.FGBRankingPublication()
 	jobs.SetRead(reader)
 	admin := interfaces.NewRacingAdminDiscord(store, jobs, jobsRepo, ops, allowed, interfaces.NewRacingAdminValidator(client, client.ApplicationID))
 	admin.SetFinance(finance)
@@ -144,6 +145,7 @@ func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB
 			}
 			adapter := interfaces.NewRacingDiscord(reader, finance, settings.GuildID)
 			adapter.SetPromptDB(db)
+			adapter.SetFGBRanking(rankGuild, rankFrom, store.RacingSettings)
 			adapter.SetDMSettings(store)
 			adapter.SetModeReader(store.RacingMode)
 			if err := adapter.Register(task, client); err != nil {

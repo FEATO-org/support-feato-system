@@ -221,65 +221,79 @@ func (t *RacingTotals) rate() {
 	}
 }
 
-func (s *RacingRead) FGRanking(ctx context.Context, roi bool) (out []RacingRank, err error) {
-	err = s.store.View(ctx, func(tx RacingReadSnapshot) error {
-		aliases, err := tx.RankingConsents()
+// FGBRank は出力する指標だけを保持する。User は同率時の整列と Guild 表示名の解決専用。
+type FGBRank struct {
+	User     string `json:"-"`
+	Rank     int
+	NetWorth int64
+	Tickets  int64
+	ROI      *float64
+}
+
+func (s *RacingRead) FGRanking(ctx context.Context, roi bool) ([]FGBRank, error) {
+	var out []FGBRank
+	err := s.store.View(ctx, func(tx RacingReadSnapshot) error {
+		accounts, err := tx.Accounts()
 		if err != nil {
 			return err
 		}
-		totals := map[string]*RacingTotals{}
-		if roi {
-			err = tx.WalkSettledTickets(RacingPeriod{}, "", func(t FinanceTicket) error {
-				if _, ok := aliases[t.User]; ok {
-					m := totals[t.User]
-					if m == nil {
-						m = new(RacingTotals)
-						totals[t.User] = m
-					}
-					return m.add(t)
-				}
-				return nil
-			})
-			if err != nil {
-				return err
+		// 参加状態と通算成績を同じスナップショットで読む。活動状況・旧公開名・同意版は条件にしない。
+		totals := make(map[string]*RacingTotals)
+		for _, a := range accounts {
+			if !a.Joined {
+				continue
 			}
-		}
-		for user, alias := range aliases {
-			a, err := tx.Account(user)
-			if err != nil {
-				return err
+			if !snowflake(a.User) {
+				return ErrFinanceInvariant
 			}
 			if roi {
-				m := totals[user]
-				if m == nil || m.Bets < RacingROIMinTickets {
-					continue
-				}
-				m.rate()
-				out = append(out, RacingRank{Name: alias, Starts: int(m.Bets), AccountROI: m.ROI})
+				totals[a.User] = new(RacingTotals)
 			} else {
-				out = append(out, RacingRank{Name: alias, NetWorth: a.Balance.NetWorth()})
+				out = append(out, FGBRank{User: a.User, NetWorth: a.Balance.NetWorth()})
 			}
 		}
-		sort.Slice(out, func(i, j int) bool {
-			a, b := out[i], out[j]
-			if roi && *a.AccountROI != *b.AccountROI {
-				return *a.AccountROI > *b.AccountROI
+		if !roi || len(totals) == 0 {
+			return nil
+		}
+		err = tx.WalkSettledTickets(RacingPeriod{}, "", func(t FinanceTicket) error {
+			if m := totals[t.User]; m != nil {
+				return m.add(t)
 			}
-			if !roi && a.NetWorth != b.NetWorth {
-				return a.NetWorth > b.NetWorth
-			}
-			return a.Name < b.Name
+			return nil
 		})
-		rank := 0
-		for i := range out {
-			if i == 0 || roi && *out[i].AccountROI != *out[i-1].AccountROI || !roi && out[i].NetWorth != out[i-1].NetWorth {
-				rank = i + 1
+		if err != nil {
+			return err
+		}
+		for user, m := range totals {
+			if m.Bets < RacingROIMinTickets {
+				continue
 			}
-			out[i].Rank = rank
+			m.rate()
+			out = append(out, FGBRank{User: user, Tickets: m.Bets, ROI: m.ROI})
 		}
 		return nil
 	})
-	return
+	if err != nil {
+		return nil, err
+	}
+	// 同率の並びだけをIDで固定し、順位は従来どおり 1, 1, 3 とする。
+	compare := func(a, b FGBRank) int {
+		if roi {
+			return cmp.Compare(*b.ROI, *a.ROI)
+		}
+		return cmp.Compare(b.NetWorth, a.NetWorth)
+	}
+	slices.SortFunc(out, func(a, b FGBRank) int {
+		return cmp.Or(compare(a, b), cmp.Compare(a.User, b.User))
+	})
+	rank := 0
+	for i := range out {
+		if i == 0 || compare(out[i], out[i-1]) != 0 {
+			rank = i + 1
+		}
+		out[i].Rank = rank
+	}
+	return out, nil
 }
 
 type RacingWeekly struct {

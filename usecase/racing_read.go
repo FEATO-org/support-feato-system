@@ -3,11 +3,8 @@ package usecase
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/FEATO-org/support-feato-system/domain/fgb"
 	"github.com/FEATO-org/support-feato-system/domain/racing"
@@ -37,7 +34,6 @@ type RacingReadSnapshot interface {
 	WalkRaces(RacingPeriod, func(FinanceRace) error) error
 	WalkSettledTickets(RacingPeriod, string, func(FinanceTicket) error) error
 	WalkLedger(RacingPeriod, string, func(RacingLedgerRow) error) error
-	RankingConsents() (map[string]string, error)
 }
 
 type RacingLedgerRow struct {
@@ -482,46 +478,4 @@ func (s *RacingRead) Ledger(ctx context.Context, user string, before int64) (out
 		return nil
 	})
 	return
-}
-
-func RacingRankingAlias(alias string) bool {
-	n := utf8.RuneCountInString(alias)
-	if n < 2 || n > 24 {
-		return false
-	}
-	return strings.IndexFunc(alias, func(r rune) bool {
-		return !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-')
-	}) == -1
-}
-
-// SetRankingConsent records a purpose-specific opt-in. Empty alias revokes
-// the permission even after leaving the bank.
-func (s *RacingFinance) SetRankingConsent(ctx context.Context, user, request, alias string) error {
-	if !snowflake(user) || !snowflake(request) || alias != "" && !RacingRankingAlias(alias) {
-		return ErrParticipation
-	}
-	key, fingerprint := "interaction:"+request, fmt.Sprintf("ranking:%s:%s", user, alias)
-	return s.store.Transact(ctx, func(tx RacingFinanceTx) error {
-		if replay, err := financeReplay(tx, key, fingerprint, nil); replay || err != nil {
-			return err
-		}
-		permission, err := racingPermission(tx)
-		if err != nil {
-			return err
-		}
-		if !permission.CanJoin() && permission.Mode != RacingSuspended {
-			return ErrFinanceState
-		}
-		a, err := tx.Account(user)
-		if err != nil {
-			return err
-		}
-		if alias != "" && !a.Joined {
-			return ErrParticipation
-		}
-		if err := tx.SaveRankingConsent(user, alias); err != nil {
-			return err
-		}
-		return saveFinanceReceipt(tx, key, fingerprint, nil)
-	})
 }
