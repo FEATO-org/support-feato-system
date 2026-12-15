@@ -296,6 +296,8 @@ type RacingWeekly struct {
 	PublicFinance                   *RacingTotals
 	OwnFinance                      *RacingTotals
 	OwnBank                         *RacingBankDelta
+	PublicBonus                     *WeeklyBonusPublic
+	OwnBonus                        *WeeklyBonusAward
 }
 
 // User is used only to resolve a consented display name and must never be rendered.
@@ -343,7 +345,7 @@ func weeklyWinRanks(wins map[string]int) []RacingRank {
 }
 
 type RacingBankDelta struct {
-	NetChange, Betting, Loan, Repayment, Initial, Correction big.Int
+	NetChange, Betting, Loan, Repayment, Initial, Correction, Bonus big.Int
 }
 
 func (b *RacingBankDelta) observe(l RacingLedgerRow) {
@@ -354,6 +356,8 @@ func (b *RacingBankDelta) observe(l RacingLedgerRow) {
 	switch l.Kind {
 	case "payout", "loss":
 		b.Betting.Add(&b.Betting, d)
+	case WeeklyBonusKind:
+		b.Bonus.Add(&b.Bonus, d)
 	case "grant":
 		b.Initial.Add(&b.Initial, d)
 	case "correction":
@@ -489,6 +493,10 @@ func (s *RacingRead) weekly(ctx context.Context, user string, week *time.Time) (
 				return err
 			}
 			out.OwnFinance.rate()
+			out.OwnBonus, _, err = readWeeklyBonus(tx, out.Period.From.Format(financeDate), user)
+			if err != nil {
+				return err
+			}
 			return tx.WalkLedger(out.Period, user, func(l RacingLedgerRow) error { out.OwnBank.observe(l); return nil })
 		}
 		bettors := map[string]bool{}
@@ -502,6 +510,10 @@ func (s *RacingRead) weekly(ctx context.Context, user string, week *time.Time) (
 		if len(bettors) >= minPublicFGB {
 			total.rate()
 			out.PublicFinance = total
+			_, out.PublicBonus, err = readWeeklyBonus(tx, out.Period.From.Format(financeDate), "")
+			if err != nil {
+				return err
+			}
 		}
 		return nil
 	})

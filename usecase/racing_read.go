@@ -33,6 +33,7 @@ type RacingReadSnapshot interface {
 	CurrentTicket(raceID, user string) (FinanceTicket, error)
 	TicketPage(user string, before int64, limit int) ([]FinanceTicket, error)
 	LedgerPage(user string, before int64, limit int) ([]RacingLedgerRow, error)
+	Receipt(key string) (FinanceReceipt, error)
 	WalkRaces(RacingPeriod, func(FinanceRace) error) error
 	WalkSettledTickets(RacingPeriod, string, func(FinanceTicket) error) error
 	WalkLedger(RacingPeriod, string, func(RacingLedgerRow) error) error
@@ -322,6 +323,7 @@ type RacingOwnTicket struct {
 }
 
 type RacingOwnLedger struct {
+	Bonus           *WeeklyBonusAward
 	ID              int64
 	Kind, Reference string
 	Delta           fgb.Delta
@@ -466,7 +468,11 @@ func (s *RacingRead) Ledger(ctx context.Context, user string, before int64) (out
 			return err
 		}
 		for _, row := range rows[:min(len(rows), RacingPageSize)] {
-			out.Rows = append(out.Rows, RacingOwnLedger{
+			bonus, err := ledgerWeeklyBonus(tx, user, row)
+			if err != nil {
+				return err
+			}
+			out.Rows = append(out.Rows, RacingOwnLedger{Bonus: bonus,
 				ID: row.ID, Kind: row.Kind, Reference: row.Reference, Delta: row.Delta, After: row.After, At: row.At,
 			})
 		}

@@ -2,6 +2,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"flag"
@@ -9,6 +10,7 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"github.com/FEATO-org/support-feato-system/usecase"
@@ -29,12 +31,17 @@ func run(ctx context.Context) error {
 	weeks := flag.Int("weeks", 520, "weeks per master")
 	workers := flag.Int("workers", 4, "number of concurrent masters")
 	economy := flag.Bool("economy", false, "simulate 100 accounts on the first master")
+	bonus := flag.Bool("weekly-bonus", false, "offline V0–V3 weekly bonus comparison, including P3's 100 accounts")
+	cache := flag.String("schedules", "", "optional directory of synthetic R00-SEED.jsonl.gz schedules for -weekly-bonus")
 	flag.Parse()
+	if *bonus && *economy || !*bonus && *cache != "" {
+		return fmt.Errorf("conflicting simulation modes")
+	}
 	if *masters < 1 || *weeks < 1 || *workers < 1 || flag.NArg() != 0 || *seed > math.MaxInt64-int64(*masters-1) {
 		return fmt.Errorf("invalid simulation arguments")
 	}
 	type result struct {
-		report usecase.P3OddsReport
+		report any
 		err    error
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -46,9 +53,11 @@ func run(ctx context.Context) error {
 	for worker := range min(*workers, *masters) {
 		go func() {
 			for i := worker; i < *masters; i += min(*workers, *masters) {
-				var report usecase.P3OddsReport
+				var report any
 				var err error
-				if *economy && i == 0 {
+				if *bonus {
+					report, err = runBonusTrial(ctx, *seed+int64(i), *weeks, *cache)
+				} else if *economy && i == 0 {
 					report, err = usecase.SimulateRacingP3Economy(ctx, *seed+int64(i), *weeks)
 				} else {
 					report, err = usecase.SimulateRacingP3(ctx, *seed+int64(i), *weeks)
@@ -77,4 +86,21 @@ func run(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func runBonusTrial(ctx context.Context, seed int64, weeks int, cache string) (usecase.BonusTrialReport, error) {
+	if cache == "" {
+		return usecase.SimulateWeeklyBonus(ctx, seed, weeks, nil)
+	}
+	f, err := os.Open(filepath.Join(cache, fmt.Sprintf("R00-%d.jsonl.gz", seed)))
+	if err != nil {
+		return usecase.BonusTrialReport{}, err
+	}
+	defer f.Close()
+	z, err := gzip.NewReader(f)
+	if err != nil {
+		return usecase.BonusTrialReport{}, err
+	}
+	defer z.Close()
+	return usecase.SimulateWeeklyBonus(ctx, seed, weeks, z)
 }

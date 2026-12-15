@@ -46,6 +46,8 @@ type RacingFinanceTx interface {
 	SaveRace(FinanceRace) error
 	CurrentTickets(raceID, user string) ([]FinanceTicket, error)
 	RaceTickets(raceID string) ([]FinanceTicket, error)
+	WeeklyBonusTickets(week string) ([]FinanceTicket, error)
+	WeeklyBonusAuthorization() (WeeklyBonusPolicy, time.Time, error)
 	ValidateSettlementLedger(raceID string) error
 	InsertTicket(FinanceTicket) (int64, error)
 	FinishTicket(id int64, status string, payout int64, resultID string) error

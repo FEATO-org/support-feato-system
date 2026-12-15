@@ -801,6 +801,10 @@ func settleFinanceWeek(tx RacingFinanceTx, race FinanceRace) error {
 	if err != nil {
 		return err
 	}
+	summary, totals, err := prepareWeeklyBonus(tx, race.Week)
+	if err != nil {
+		return err
+	}
 	key := "weekly:" + race.Week
 	for _, a := range accounts {
 		ref := key + ":" + a.User
@@ -810,6 +814,11 @@ func settleFinanceWeek(tx RacingFinanceTx, race FinanceRace) error {
 				return err
 			}
 			continue
+		}
+		// 確定週の報奨で完済できる口座も、この一回のロール判定で解除する。
+		award, err := summary.award(tx, &a, totals[a.User])
+		if err != nil {
+			return err
 		}
 		d := fgb.Repay(a.Balance)
 		if d.Debt != 0 {
@@ -843,14 +852,14 @@ func settleFinanceWeek(tx RacingFinanceTx, race FinanceRace) error {
 		if err := tx.SaveAccount(a); err != nil {
 			return err
 		}
-		if err := saveFinanceReceipt(tx, ref, "weekly account settlement", nil); err != nil {
+		if err := saveFinanceReceipt(tx, ref, "weekly account settlement", award); err != nil {
 			return err
 		}
 	}
 	if err := recordWeeklyRole(tx, "weekly-snapshot:"+race.Week, race.Week, FinanceAccount{}, fgb.Role{}, "snapshot"); err != nil {
 		return err
 	}
-	return saveFinanceReceipt(tx, key, "weekly settlement", nil)
+	return saveFinanceReceipt(tx, key, "weekly settlement", summary)
 }
 
 func recordWeeklyRole(tx RacingFinanceTx, key, week string, a FinanceAccount, before fgb.Role, kind string) error {

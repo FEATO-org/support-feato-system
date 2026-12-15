@@ -16,17 +16,25 @@ import (
 
 func runOperations(ctx context.Context, args []string, getenv func(string) string, out, diagnostic io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: racing operations status|preview|activate|reconcile|retry-delivery|retry-dm|standard-sales|standard-profile-approve|standard-profile-digest [flags]")
+		return errors.New("usage: racing operations status|preview|activate|reconcile|retry-delivery|retry-dm|standard-sales|standard-profile-approve|standard-profile-digest|weekly-bonus [flags]")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(diagnostic)
 	var week, job, message, guild, actor, request, raceID, userID *string
+	var bonusWeek, reviewedSHA *string
 	var slot *int
 	var apply, admissions, confirmedAbsent *bool
 	var market, target, profile, profileDigest *string
 	var predictionReady *bool
 	switch args[0] {
 	case "status", "preview":
+	case "weekly-bonus":
+		bonusWeek = flags.String("week", "", "future JST Monday (immutable YYYY-MM-DD)")
+		reviewedSHA = flags.String("reviewed-sha", "", "reviewed V2 simulation result digest")
+		guild = flags.String("guild", "", "installed guild ID")
+		actor = flags.String("actor", "", "authorized administrator Discord ID")
+		request = flags.String("request", "", "unique maintenance interaction ID")
+		apply = flags.Bool("apply", false, "authorize one-time V2 start after economic review")
 	case "activate":
 		week = flags.String("week", "", "initial JST Monday YYYY-MM-DD (immutable after activation)")
 		slot = flags.Int("slot", 0, "confirmed initial slot from preview")
@@ -71,7 +79,7 @@ func runOperations(ctx context.Context, args []string, getenv func(string) strin
 		actor = flags.String("actor", "", "administrator Discord ID")
 		request = flags.String("request", "", "unique maintenance interaction ID")
 	case "-h", "--help":
-		fmt.Fprintln(out, "usage: racing operations status|preview|activate|reconcile|retry-delivery|retry-dm|standard-sales|standard-profile-approve|standard-profile-digest [flags]")
+		fmt.Fprintln(out, "usage: racing operations status|preview|activate|reconcile|retry-delivery|retry-dm|standard-sales|standard-profile-approve|standard-profile-digest|weekly-bonus [flags]")
 		return nil
 	default:
 		return errors.New("unknown racing operations command")
@@ -81,6 +89,9 @@ func runOperations(ctx context.Context, args []string, getenv func(string) strin
 	}
 	if flags.NArg() != 0 || apply != nil && !*apply || week != nil && (*week == "" || *slot < 1 || *slot > 14 || *guild == "" || *actor == "" || *request == "") || job != nil && (*job == "" || *message != "" && *confirmedAbsent) || raceID != nil && (*raceID == "" || *userID == "" || *guild == "" || *actor == "" || *request == "" || *message != "" && *confirmedAbsent) {
 		return errors.New("supply required flags and explicit -apply for state changes")
+	}
+	if bonusWeek != nil && (*bonusWeek == "" || *reviewedSHA != usecase.WeeklyBonusReviewSHA || *actor == "" || *guild == "" || *request == "") {
+		return errors.New("weekly-bonus requires a future Monday, reviewed-sha, guild, actor and request")
 	}
 	if market != nil && (*market == "" || *target != "on" && *target != "off" || *guild == "" || *actor == "" || *request == "") {
 		return errors.New("standard-sales requires market, state, guild, actor and request")
@@ -107,6 +118,11 @@ func runOperations(ctx context.Context, args []string, getenv func(string) strin
 	ops := usecase.NewRacingOperations(store, usecase.NewRacingFinance(store))
 	delivery := infrastructure.NewRacingDeliveryRepository(db)
 	switch args[0] {
+	case "weekly-bonus":
+		if err := usecase.NewRacingFinance(store).PlanWeeklyBonus(ctx, *bonusWeek, *reviewedSHA, usecase.RacingAdminActor{GuildID: *guild, UserID: *actor, InteractionID: *request}); err != nil {
+			return err
+		}
+		return writeJSON(out, map[string]string{"start_week": *bonusWeek, "reviewed_sha": *reviewedSHA})
 	case "preview":
 		preview, err := store.PreviewRacingActivation(ctx)
 		if err != nil {

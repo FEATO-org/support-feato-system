@@ -379,6 +379,7 @@ func (w *RacingDeliveryWorker) deliver(ctx context.Context, j usecase.RacingDeli
 		}
 		if t := report.PublicFinance; t != nil {
 			content += fmt.Sprintf("\n購入 %d件｜賭金 %d F$｜払戻 %d F$｜ROI %s", t.Bets, t.Stake, t.Payout, racingRate(t.ROI))
+			content += weeklyBonusText(report.PublicBonus)
 		} else {
 			content += "\n公開できる購入集計はありません（購入者5人以上の場合に表示）。"
 		}
@@ -508,4 +509,12 @@ func racingWeeklyPages(content string) []string {
 		}
 	}
 	return chunks
+}
+
+// 公開集計の既存条件を通過した場合にだけ呼ぶ。個人名やIDに依存しない。
+func weeklyBonusText(b *usecase.WeeklyBonusPublic) string {
+	if b == nil {
+		return ""
+	}
+	return fmt.Sprintf("\n週間報奨金｜獲得 %d人（500 F$ %d人・1,500 F$ %d人）｜総額 %d F$", b.Low+b.High, b.Low, b.High, b.Total)
 }

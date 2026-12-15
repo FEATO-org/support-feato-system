@@ -2,7 +2,7 @@ version: "2"
 sql:
   - schema: "./db/schema.sql"
     engine: "mysql"
-    queries: ["./db/query.sql", "./db/racing.sql"]
+    queries: ["./db/query.sql", "./db/racing.sql", "./db/queries"]
     gen:
       go:
         out: "db/sqlc"
