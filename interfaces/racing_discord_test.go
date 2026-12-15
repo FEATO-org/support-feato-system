@@ -308,11 +308,11 @@ func TestRacingNarratorCheckpointAndCancel(t *testing.T) {
 func TestRacingPublicButtonsAreBoundToRaceAndPrivate(t *testing.T) {
 	card := racingRaceCard()
 	buttons := RacingPublicButtons(card.ID)
-	if len(buttons) != 1 {
+	if len(buttons) != 2 {
 		t.Fatalf("missing buttons for %q", card.ID)
 	}
 	row := buttons[0].(discordgo.ActionsRow)
-	if len(row.Components) != 4 {
+	if len(row.Components) != 3 || len(buttons[1].(discordgo.ActionsRow).Components) != 2 {
 		t.Fatal("missing entry points")
 	}
 	a := NewRacingDiscord(&racingFakeReader{card: card}, new(racingFakeFinance), "100")

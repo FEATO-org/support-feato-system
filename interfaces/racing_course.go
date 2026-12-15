@@ -179,9 +179,17 @@ func (s *RacingDiscord) renderCourse(actor racingActor, course usecase.RacingCou
 	if err != nil {
 		return "", nil, err
 	}
-	return body, []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{
-		discordgo.Button{Label: "競馬場一覧", Style: discordgo.SecondaryButton, CustomID: token},
-	}}}, nil
+	buttons := []discordgo.MessageComponent{discordgo.Button{Label: "競馬場一覧", Style: discordgo.SecondaryButton, CustomID: token}}
+	// 新聞導入前の出走表にも「競馬場詳細」はある。投稿を書き換えず、
+	// 当該場の競走指定画面からだけ元の競走の新聞へ進めるようにする。
+	if raceContext != nil && raceContext.RaceID == race && validRacingPublicRace(race) {
+		id, err := s.flowToken(paperStart(actor, race))
+		if err != nil {
+			return "", nil, err
+		}
+		buttons = append(buttons, discordgo.Button{Label: "競馬新聞", Style: discordgo.SecondaryButton, CustomID: id})
+	}
+	return body, []discordgo.MessageComponent{discordgo.ActionsRow{Components: buttons}}, nil
 }
 
 func (s *RacingDiscord) raceCourse(ctx context.Context, actor racingActor, race string) (string, []discordgo.MessageComponent, error) {

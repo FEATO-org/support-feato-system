@@ -221,7 +221,7 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 		if !validRacingPublicRace(c.ID) {
 			return racingCard(c), nil, nil
 		}
-		return racingCard(c), []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{racingCourseButton(c.ID)}}}, nil
+		return racingCard(c), []discordgo.MessageComponent{racingCardInfoRow(c.ID)}, nil
 	case "race/course":
 		option, supplied := call.options["name"]
 		if !supplied {

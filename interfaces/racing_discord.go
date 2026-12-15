@@ -231,6 +231,7 @@ type racingPrompt struct {
 	kind, oddsVersion, ruleVersion string
 	selection                      []int
 	tickets                        []int64
+	paper                          *racingPaperView
 }
 type racingPromptRepository interface {
 	add(racingPrompt, time.Time) (string, error)
@@ -449,7 +450,9 @@ func (s *RacingDiscord) Handle(ctx context.Context, client RacingInteractionClie
 			return true, client.Edit(ctx, i.Interaction, "競馬の準備状況を確認できません。運用状況をご確認ください。", nil)
 		}
 		actor := racingActor{i.GuildID, i.ChannelID, i.Member.User.ID}
-		if publicAction != "" {
+		if publicAction == "paper" && !racingSourceButton(i.Interaction) {
+			err = errRacingPrompt
+		} else if publicAction != "" {
 			result, buttons, err = s.handlePublic(ctx, publicAction, publicRace, actor)
 		} else if custom != "" {
 			result, buttons, err = s.handlePrompt(ctx, custom, actor, i.ID, value)
@@ -486,7 +489,7 @@ func limitRacingText(s string) string {
 func racingError(err error, call racingInvocation) string {
 	switch {
 	case errors.Is(err, errRacingPrompt):
-		return "この確認は期限切れ、操作済み、または本人のものではありません。コマンドから開き直してください。"
+		return "この操作は期限切れ、操作済み、または本人のものではありません。元の投稿またはコマンドから開き直してください。"
 	case errors.Is(err, usecase.ErrParticipation):
 		return "参加と同意が必要です。入力と /fgb join を確認してください。"
 	case errors.Is(err, usecase.ErrInsufficientFunds):
@@ -532,6 +535,9 @@ func (s *RacingDiscord) handlePrompt(ctx context.Context, custom string, actor r
 func (s *RacingDiscord) handleClaimedPrompt(ctx context.Context, p racingPrompt, req, value string) (string, []discordgo.MessageComponent, error) {
 	actor := p.actor
 	var err error
+	if strings.HasPrefix(p.action, "paper:") {
+		return s.handlePaperPrompt(ctx, p, value)
+	}
 	if strings.HasPrefix(p.action, "course:") {
 		return s.handleCoursePrompt(ctx, p, value)
 	}

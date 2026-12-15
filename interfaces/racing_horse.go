@@ -60,13 +60,13 @@ func (s *RacingDiscord) renderHorse(scope usecase.RacingAsOf, h usecase.RacingPr
 		if tab.action == p.action && tab.period == p.alias {
 			continue
 		}
-		id, err := s.flowToken(racingPrompt{actor: p.actor, action: tab.action, race: scope.RaceID, horse: h.ID, alias: tab.period})
+		id, err := s.flowToken(racingPrompt{actor: p.actor, action: tab.action, race: scope.RaceID, horse: h.ID, alias: tab.period, paper: p.paper})
 		if err != nil {
 			return "", nil, err
 		}
 		buttons = append(buttons, discordgo.Button{Label: tab.label, Style: discordgo.SecondaryButton, CustomID: id})
 	}
-	return body, []discordgo.MessageComponent{discordgo.ActionsRow{Components: buttons}}, nil
+	return s.withPaperReturn(p, body, []discordgo.MessageComponent{discordgo.ActionsRow{Components: buttons}})
 }
 
 func horseSample(n int) string {
@@ -145,6 +145,14 @@ func horsePriceText(t usecase.RacingTerms) string {
 var horseStyles = [...]string{"逃げ", "先行", "差し", "追込"}
 
 func horseStyleText(stats usecase.RacingPerformance) string {
+	text := horseStyleObservation(stats)
+	if stats.Styles.Observed != 0 {
+		text += "。今回の脚質予測ではありません。"
+	}
+	return text
+}
+
+func horseStyleObservation(stats usecase.RacingPerformance) string {
 	s := stats.Styles
 	if s.Observed == 0 {
 		return fmt.Sprintf("序盤脚質：未観測（対象%d走）", stats.Starts)
@@ -160,7 +168,7 @@ func horseStyleText(stats usecase.RacingPerformance) string {
 	if len(leaders) > 1 {
 		tie = "（同率）"
 	}
-	return fmt.Sprintf("序盤脚質：最多 %s%s｜観測%d走%s・未観測%d走\n%s。今回の脚質予測ではありません。",
+	return fmt.Sprintf("序盤脚質：最多 %s%s｜観測%d走%s・未観測%d走\n%s",
 		strings.Join(leaders, "・"), tie, s.Observed, horseSample(s.Observed), stats.Starts-s.Observed, strings.Join(counts, " / "))
 }
 
