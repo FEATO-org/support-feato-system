@@ -62,6 +62,19 @@ func (r *RacingDeliveryRepository) RacePNLEligible(ctx context.Context, j usecas
 	return r.racePNLEligible(ctx, j, guild)
 }
 
+// RacePNLCountsAnnounced は初回の承認境界を管理監査から復元する。
+// 旧設定がONでも自動で公開範囲を広げず、再確認しても既存の収支報告を止めない。
+func (r *RacingDeliveryRepository) RacePNLCountsAnnounced(ctx context.Context, raceID, guild string) (bool, error) {
+	var announced bool
+	err := r.db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM racing_finance_races race
+		JOIN racing_pnl_settings p ON p.id=1 AND p.enabled=1 AND p.enabled_since_us>0
+		JOIN racing_management_audit a ON a.operation=? AND a.guild_id=?
+			AND a.created_us>=p.enabled_since_us AND a.created_us<race.opened_us
+		WHERE race.id=?)`, pnlCountsApproval, guild, raceID).Scan(&announced)
+	return announced, err
+}
+
 func racePNLPageReady(ctx context.Context, q racingDeliveryQuery, key string) (bool, error) {
 	var ready bool
 	err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM racing_pnl_delivery_pages page
