@@ -24,7 +24,7 @@ func validRacingPublicRace(id string) bool {
 		return false
 	}
 	slot, err := strconv.Atoi(parts[1])
-	return err == nil && slot >= 1 && slot <= 14
+	return err == nil && slot >= 1 && slot <= 14 && id == usecase.FinanceRaceID(parts[0], slot)
 }
 
 // RacingPublicButtons returns race-bound entry points for a public notice.
@@ -36,8 +36,15 @@ func RacingPublicButtons(raceID string) []discordgo.MessageComponent {
 		discordgo.Button{Label: "出走表", Style: discordgo.SecondaryButton, CustomID: racingPublicPrefix + "card:" + raceID},
 		discordgo.Button{Label: "購入済み馬券", Style: discordgo.SecondaryButton, CustomID: racingPublicPrefix + "tickets:" + raceID},
 		discordgo.Button{Label: "馬券購入・変更・取消", Style: discordgo.PrimaryButton, CustomID: racingPublicPrefix + "bet:" + raceID},
+	}}, racingCardInfoRow(raceID)}
+}
+
+// 購入操作と、出走表に紐付く読み取り専用の導線は別の行に置く。
+func racingCardInfoRow(raceID string) discordgo.ActionsRow {
+	return discordgo.ActionsRow{Components: []discordgo.MessageComponent{
 		racingCourseButton(raceID),
-	}}}
+		discordgo.Button{Label: "競馬新聞", Style: discordgo.SecondaryButton, CustomID: racingPublicPrefix + "paper:" + raceID},
+	}}
 }
 
 func racingCardButtons(raceID string) []discordgo.MessageComponent {
@@ -47,7 +54,8 @@ func racingCardButtons(raceID string) []discordgo.MessageComponent {
 	}
 	row := buttons[0].(discordgo.ActionsRow)
 	row.Components = row.Components[1:]
-	return []discordgo.MessageComponent{row}
+	buttons[0] = row
+	return buttons
 }
 
 func racingResultButtons(raceID string) []discordgo.MessageComponent {
@@ -64,9 +72,17 @@ func (s *RacingDiscord) handlePublic(ctx context.Context, action, race string, a
 	switch action {
 	case "course":
 		return s.raceCourse(ctx, actor, race)
+	case "paper":
+		return s.openPaper(ctx, actor, race)
 	case "card":
 		card, err := s.reader.Card(ctx, race)
-		return racingCard(card), nil, err
+		if err != nil {
+			return "", nil, err
+		}
+		if card.ID != race {
+			return "", nil, usecase.ErrFinanceMissing
+		}
+		return racingCard(card), []discordgo.MessageComponent{racingCardInfoRow(race)}, nil
 	case "tickets":
 		if _, ok := s.reader.(racingManagementReader); ok {
 			return s.standardManagement(ctx, actor, race, 1)

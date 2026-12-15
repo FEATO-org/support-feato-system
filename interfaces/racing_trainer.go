@@ -49,7 +49,7 @@ func (s *RacingDiscord) renderTrainer(batch usecase.RacingTrainerProfiles, p rac
 	}
 	var controls []discordgo.MessageComponent
 	add := func(action, label, period string, page int64) error {
-		id, err := s.flowToken(racingPrompt{actor: p.actor, action: action, race: batch.RaceID, trainer: t.ID, alias: period, cursor: page})
+		id, err := s.flowToken(racingPrompt{actor: p.actor, action: action, race: batch.RaceID, trainer: t.ID, alias: period, cursor: page, paper: p.paper})
 		if err != nil {
 			return err
 		}
@@ -88,7 +88,7 @@ func (s *RacingDiscord) renderTrainer(batch usecase.RacingTrainerProfiles, p rac
 	if len(controls) > 0 {
 		rows = append(rows, discordgo.ActionsRow{Components: controls})
 	}
-	return body, rows, nil
+	return s.withPaperReturn(p, body, rows)
 }
 
 func racingTrainerText(batch usecase.RacingTrainerProfiles, t usecase.RacingTrainerProfile, p racingPrompt) (string, int, error) {
