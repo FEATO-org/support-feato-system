@@ -18,6 +18,8 @@ FEATO競馬の [設計 v0.2](docs/racing/design.md)、[技術設計](docs/racing
 
 管理者は既存の `RACING_DB_DSN` で読み取り専用の `racing trial-report -week last`、`-week YYYY-MM-DD`（JST月曜）、`-from YYYY-MM-DD -until YYYY-MM-DD`（開始を含み終了を除く）を実行できます。期間省略は累計です。現行オッズ1は購入・換金・外部移転のできないF$での試験運用に限る条件付き採用です。無作為回収率の未達と、単純な人気・階級戦略の偏りを試験レビューで確認します。[P4操作・境界・引き継ぎ](docs/racing/handoff/p04.md)
 
+出走表の馬IDで `/race horse id:7` を開くと、近走・序盤の脚質・条件別の成績を見られます。`race-id:2026-12-07/01` を付けると、その競走の発売時点（未発売なら現在までの暫定値）で比較できます。[母数と見方](docs/racing/validation/horse-profiles.md)
+
 ## DB接続設定
 
 Bot・競馬管理CLIの `DBPASSWORD` / `DBPASSWORD_FILE` の設定とDocker Swarm Secretへの移行は [DB接続パスワード設定](docs/database-connection.md) を参照してください。
