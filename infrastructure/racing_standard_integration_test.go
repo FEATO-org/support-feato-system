@@ -323,6 +323,11 @@ func TestStandardRacingSettlementMariaDB(t *testing.T) {
 	mustFinance(t, err)
 	t.Logf("cancel 100 tickets: %s", time.Since(startCancel))
 
+	pendingROI, err := read.FGRanking(ctx, true)
+	mustFinance(t, err)
+	if len(pendingROI) != 0 {
+		t.Fatal("unsettled or cancelled bets counted", pendingROI)
+	}
 	now = card.Cutoff
 	_, err = service.CancelStandard(ctx, raceID, user, "884", win.Ticket.ID)
 	expectFinance(t, err, usecase.ErrBettingClosed)
@@ -385,6 +390,12 @@ func TestStandardRacingSettlementMariaDB(t *testing.T) {
 	mustFinance(t, err)
 	if settlement.Owners[0].Payout != payout || after.Balance != (fgb.Balances{Available: payout}) {
 		t.Fatalf("gave wrong payout: settlement %+v, account %+v", settlement.Owners[0], after)
+	}
+	// 同一競走・4券種の最終5枚。増額前、取消、100枚全取消、冪等再送は数えない。
+	ranked, err := read.FGRanking(ctx, true)
+	mustFinance(t, err)
+	if len(ranked) != 1 || ranked[0].User != user || ranked[0].Tickets != 5 || ranked[0].ROI == nil || *ranked[0].ROI != float64(payout)/1000 {
+		t.Fatalf("mixed ROI %+v, payout %d", ranked, payout)
 	}
 	auditStarted := time.Now()
 	audit, err := service.Audit(ctx)

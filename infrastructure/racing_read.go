@@ -35,41 +35,6 @@ func (r *RacingReadRepository) View(ctx context.Context, work func(usecase.Racin
 	return tx.Commit()
 }
 
-func (t *racingFinanceTx) SaveRankingConsent(user, alias string) error {
-	// Delete only this owner's consent. A competing alias is a conflict, and a
-	// failed insert rolls the original consent back with the transaction.
-	if _, err := t.tx.ExecContext(t.ctx, "DELETE FROM fgb_ranking_consents WHERE discord_id=?", user); err != nil {
-		return err
-	}
-	if alias == "" {
-		return nil
-	}
-	_, err := t.tx.ExecContext(t.ctx, "INSERT INTO fgb_ranking_consents (discord_id,alias,granted_us) VALUES (?,?,?)",
-		user, alias, financeMicros(t.now))
-	if duplicateKey(err) {
-		return usecase.ErrFinanceConflict
-	}
-	return err
-}
-
-func (t *racingFinanceTx) RankingConsents() (map[string]string, error) {
-	rows, err := t.tx.QueryContext(t.ctx, `SELECT c.discord_id,c.alias FROM fgb_ranking_consents c
-		JOIN fgb_accounts a ON a.discord_id=c.discord_id WHERE a.joined=1 AND c.granted_us>=a.joined_us`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make(map[string]string)
-	for rows.Next() {
-		var id, alias string
-		if err := rows.Scan(&id, &alias); err != nil {
-			return nil, err
-		}
-		out[id] = alias
-	}
-	return out, rows.Err()
-}
-
 func financeRange(column string, p usecase.RacingPeriod) (string, []any) {
 	var conditions []string
 	var args []any

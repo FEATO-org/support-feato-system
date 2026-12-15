@@ -153,6 +153,10 @@ func (s *RacingFinance) Leave(ctx context.Context, user, request string) error {
 
 func (s *RacingFinance) participation(ctx context.Context, user, request string, join bool) error {
 	key, fingerprint := "interaction:"+request, fmt.Sprintf("participation:%s:%t", user, join)
+	// 旧版で発行した参加 receipt は新版への同意を証明しない。離脱の再試行は従来どおり。
+	if join {
+		fingerprint += ":v" + FGBConsentVersion
+	}
 	return s.store.Transact(ctx, func(tx RacingFinanceTx) error {
 		if replay, err := financeReplay(tx, key, fingerprint, nil); replay || err != nil {
 			return err
@@ -198,9 +202,6 @@ func (s *RacingFinance) participation(ctx context.Context, user, request string,
 		case join:
 			a.ConsentVersion = FGBConsentVersion
 		case !join && a.Joined:
-			if err := tx.SaveRankingConsent(user, ""); err != nil {
-				return err
-			}
 			before := a.Role
 			a.Joined, a.Role = false, a.Role.Leave()
 			if before.Desired {

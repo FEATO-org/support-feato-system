@@ -358,12 +358,12 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 	case "fgb/history":
 		return s.renderPrivatePage(ctx, call.name, actor, 0)
 	case "fgb/join":
-		buttons, err := s.prompt(s.now(), racingPrompt{actor: actor, action: "join"}, "同意して参加")
-		return "**FGB試験運用・参加同意 v" + usecase.FGBConsentVersion + "**\nF$は購入・換金・譲渡できないゲーム内通貨です。初回のみ1000 F$。活動中は毎日00:00 JSTに保有100 F$まで自動融資され、日曜最終競走後に利用可能残高から返済します。債務は繰り越します。週次返済後も債務がある場合、権限のない負け犬ロールが付きます。離脱後も債務・記録が残り、既発券は精算されます。負け犬の名前・状態・連続週数は週間報告に公開されます。馬券・残高・債務は本人へ表示します。公開ランキングは別途の明示同意が必要です。\n競走別収支の公開が有効な場合、適用後の競走では精算後に表示名・純収支・購入者数・総購入枚数を掲載します。複数券対応の競走では事前告知後に各購入者の確定購入枚数も掲載します。本人への精算DMは /race notifications で選択できます。" +
+		buttons, err := s.prompt(s.now(), racingPrompt{actor: actor, action: fgbJoinAction}, "同意して参加")
+		return "**FGB試験運用・参加同意 v" + usecase.FGBConsentVersion + "**\nF$は購入・換金・譲渡できないゲーム内通貨です。初回のみ1000 F$。活動中は毎日00:00 JSTに保有100 F$まで自動融資され、日曜最終競走後に利用可能残高から返済します。債務は繰り越します。週次返済後も債務がある場合、権限のない負け犬ロールが付きます。離脱後も債務・記録が残り、既発券は精算されます。負け犬の名前・状態・連続週数は週間報告に公開されます。馬券・残高・債務は本人へ表示します。\n事前告知した適用日時以降、FGB参加中は休眠中も、このサーバー内で表示名・順位・純資産と通算回収率（成立馬券5枚以上、枚数を含む）の公開対象となります。個別に非公開にはできません。/fgb leave で離脱すると新しいランキングの対象外になります。\n競走別収支の公開が有効な場合、適用後の競走では精算後に表示名・純収支・購入者数・総購入枚数を掲載します。複数券対応の競走では事前告知後に各購入者の確定購入枚数も掲載します。本人への精算DMは /race notifications で選択できます。" +
 			"\n週間報奨金の適用週は、活動中の口座に成立馬券の週純利益1,000 F$以上で500 F$、5,000 F$以上で計1,500 F$を返済前に付与します。段階の合算や翌週への繰越はありません。", buttons, err
 	case "fgb/leave":
 		buttons, err := s.prompt(s.now(), racingPrompt{actor: actor, action: "leave"}, "離脱する")
-		return "離脱すると日次・週次の対象から外れます。既発券は精算され、残高・債務・過去の記録は残ります。負け犬ロールの希望状態は解除されます。", buttons, err
+		return "離脱すると新しいランキングと日次・週次の対象から外れます。公開済みの投稿は残り、再参加でランキングの対象に戻ります。既発券は精算され、残高・債務・過去の記録は残ります。負け犬ロールの希望状態は解除されます。", buttons, err
 	case "fgb/balance":
 		a, err := s.reader.Account(ctx, actor.User)
 		if err != nil {
@@ -372,7 +372,7 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 		b, r := a.Balance, a.Role
 		consentNotice := ""
 		if a.Joined && a.ConsentVersion != usecase.FGBConsentVersion {
-			consentNotice = "\n週間報告の公開項目が変わりました。/fgb join で内容を確認し、同意を更新できます。"
+			consentNotice = "\n参加条件が変わりました。購入・変更には /fgb join で再同意が必要です。告知した適用日時以降は再同意前でもランキングの対象です。/fgb leave で離脱できます。"
 		}
 		status := "参加中"
 		if !a.Joined {
@@ -382,44 +382,6 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 		}
 		return fmt.Sprintf("**FGB口座｜%s**\n利用可能 %d F$｜拘束 %d F$｜債務 %d F$｜純資産 %d F$\n負け犬　連続 %d週・最長 %d週・累計 %d週・付与 %d回・脱却 %d回",
 			status, b.Available, b.Held, b.Debt, b.NetWorth(), r.Consecutive, r.Maximum, r.Total, r.Granted, r.Escaped) + consentNotice, nil, nil
-	case "fgb/ranking":
-		action, alias := call.text("action"), call.text("alias")
-		if action == "opt-in" || action == "opt-out" {
-			notice := "ランキングの公開同意を撤回します。過去の投稿を閲覧者が保存している場合があります。"
-			if action == "opt-out" {
-				alias = ""
-			} else {
-				if !usecase.RacingRankingAlias(alias) {
-					return "表示名は2〜24文字の文字・数字・ハイフン・下線で指定してください。", nil, nil
-				}
-				notice = fmt.Sprintf("「%s」の名前で通算純資産と、成立馬券5枚以上の通算ROI・件数を公開します。同意はいつでも撤回できます。", alias)
-			}
-			buttons, err := s.prompt(s.now(), racingPrompt{actor: actor, action: "ranking", alias: alias}, "確認")
-			return notice, buttons, err
-		}
-		if action != "net" && action != "roi" {
-			return "", nil, usecase.ErrFinanceState
-		}
-		roi := action == "roi"
-		ranks, err := s.reader.FGRanking(ctx, roi)
-		if err != nil {
-			return "", nil, err
-		}
-		items, heading := racingPages(ranks, call.integer("page"))
-		title := "現在の純資産"
-		if roi {
-			title = "通算ROI（成立馬券5枚以上）"
-		}
-		lines := []string{"**公開同意者ランキング｜" + title + "** " + heading}
-		for _, r := range items {
-			value := fmt.Sprintf("%d F$", r.NetWorth)
-			if roi {
-				value = fmt.Sprintf("%s（%d件）", racingRate(r.AccountROI), r.Starts)
-			}
-			lines = append(lines, fmt.Sprintf("%d位　%s｜%s", r.Rank, r.Name, value))
-		}
-		buttons, err := s.racingPageButtons(actor, "fgb-ranking", action, call.integer("page"), len(ranks))
-		return strings.Join(lines, "\n"), buttons, err
 	case "fgb/report":
 		scope := call.text("scope")
 		if scope != "public" && scope != "self" {

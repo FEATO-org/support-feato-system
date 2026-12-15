@@ -49,6 +49,16 @@ func (s *RacingDiscord) handlePrivatePromptButton(ctx context.Context, client Ra
 	if err != nil {
 		return privateError(err)
 	}
+	// 公開ページの操作も、本人の非公開ボタンを照合してから処理する。
+	if p.action == "page:"+fgbRankingPage {
+		if err := client.Acknowledge(ctx, i, true); err != nil {
+			return err
+		}
+		if p.cursor < 1 || p.cursor > 100 || (p.alias != "net" && p.alias != "roi") {
+			return client.Edit(ctx, i, racingError(errRacingPrompt, racingInvocation{}), nil)
+		}
+		return s.respondFGBRanking(ctx, client, i, actor, p.alias, int(p.cursor))
+	}
 	confirm := racingTradeConfirmation(p.action)
 	if confirm {
 		err = updater.AcknowledgeUpdate(ctx, i)

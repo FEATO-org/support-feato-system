@@ -26,7 +26,7 @@ type racingDiscordReader interface {
 	Ledger(context.Context, string, int64) (usecase.RacingPage[usecase.RacingOwnLedger], error)
 	Profile(context.Context, int, bool) (usecase.RacingProfile, error)
 	RacingRanking(context.Context, bool) ([]usecase.RacingRank, error)
-	FGRanking(context.Context, bool) ([]usecase.RacingRank, error)
+	FGRanking(context.Context, bool) ([]usecase.FGBRank, error)
 	Weekly(context.Context, string) (usecase.RacingWeekly, error)
 }
 
@@ -36,7 +36,6 @@ type racingDiscordFinance interface {
 	Purchase(context.Context, usecase.FinanceBet) (usecase.FinanceBetReceipt, error)
 	Change(context.Context, usecase.FinanceBet) (usecase.FinanceBetReceipt, error)
 	CancelConfirmedTicket(context.Context, string, string, string, int64) (usecase.FinanceBetReceipt, error)
-	SetRankingConsent(context.Context, string, string, string) error
 }
 
 // RacingInteractionClient is the SDK boundary for interaction replies.
@@ -56,6 +55,7 @@ type RacingDiscord struct {
 	mode       func(context.Context) (usecase.RacingMode, error)
 	now        func() time.Time
 	tokens     racingPromptRepository
+	ranking    fgbRankingPublication
 	dmSettings interface {
 		RacingDMSetting(context.Context, string) (bool, error)
 		SetRacingDMSetting(context.Context, string, string, bool) error
@@ -208,9 +208,8 @@ func RacingDiscordCommands() []*discordgo.ApplicationCommand {
 			Options: []*discordgo.ApplicationCommandOption{
 				racingSlash("join", "参加と同意内容を確認する"), racingSlash("leave", "離脱を確認する"),
 				racingSlash("balance", "自分の残高・債務・純資産"), racingSlash("history", "自分の台帳"),
-				racingSlash("ranking", "ランキングと公開同意",
-					racingTextOption("action", "表示・公開同意・公開撤回", true, "net", "roi", "opt-in", "opt-out"),
-					racingTextOption("alias", "公開時の表示名（2〜24文字）", false), page()),
+				racingSlash("ranking", "FGBランキングをこのチャンネルで公開（制度適用後）",
+					racingTextOption("action", "純資産・通算回収率", true, "net", "roi"), page()),
 				racingSlash("report", "先週の集計", racingTextOption("scope", "表示範囲", true, "public", "self")),
 			}},
 	}
@@ -271,7 +270,7 @@ func (s *racingPromptStore) claim(id string, actor racingActor, req string, now 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p, ok := s.tokens[id]
-	if !ok || p.actor != actor || req == "" || !now.Before(p.expires) || (p.interaction != "" && p.interaction != req) {
+	if !ok || retiredFGBPrompt(p.action) || p.actor != actor || req == "" || !now.Before(p.expires) || (p.interaction != "" && p.interaction != req) {
 		return racingPrompt{}, errRacingPrompt
 	}
 	p.interaction = req
@@ -451,6 +450,11 @@ func (s *RacingDiscord) Handle(ctx context.Context, client RacingInteractionClie
 			result, buttons, err = s.handlePrompt(ctx, custom, actor, i.ID, value)
 		} else if call.root == "race" && call.name == "notifications" {
 			result, err = s.racingDMSettingsCommand(ctx, call, actor, i.ID)
+		} else if call.root == "fgb" && call.name == "ranking" {
+			if !validFGBRankingCall(call, i.ApplicationCommandData().Options[0].Options) {
+				return true, client.Edit(ctx, i.Interaction, "ランキング専用の公開設定は廃止しました。/fgb ranking で net または roi を指定してください。", nil)
+			}
+			return true, s.respondFGBRanking(ctx, client, i.Interaction, actor, call.text("action"), max(1, call.integer("page")))
 		} else {
 			result, buttons, err = s.handleCommand(ctx, call, actor)
 		}
@@ -484,7 +488,7 @@ func racingError(err error, call racingInvocation) string {
 	case errors.Is(err, errRacingPrompt):
 		return "この確認は期限切れ、操作済み、または本人のものではありません。コマンドから開き直してください。"
 	case errors.Is(err, usecase.ErrParticipation):
-		return "参加と同意が必要です。入力と /fgb join を確認してください。"
+		return "参加または最新の参加条件への再同意が必要です。/fgb join を確認してください。"
 	case errors.Is(err, usecase.ErrInsufficientFunds):
 		return "利用可能な残高が足りません。"
 	case errors.Is(err, errRacingRaceChanged):
@@ -496,7 +500,7 @@ func racingError(err error, call racingInvocation) string {
 	case errors.Is(err, usecase.ErrBettingClosed):
 		return "この競走は締切済みです。/race next を確認してください。"
 	case errors.Is(err, usecase.ErrFinanceConflict):
-		return "既存の券や表示内容が変わったか、指定の公開名が使用中です。操作を開き直してください。"
+		return "既存の券や表示内容が変わりました。操作を開き直してください。"
 	case errors.Is(err, usecase.ErrInvalidBet):
 		return "馬番・金額・操作を確認してください。金額は競走の購入上限以内で、10単位です。"
 	case errors.Is(err, usecase.ErrFinanceState):
@@ -544,24 +548,18 @@ func (s *RacingDiscord) handleClaimedPrompt(ctx context.Context, p racingPrompt,
 	bet := usecase.FinanceBet{User: actor.User, RaceID: p.race, Interaction: req, HorseID: p.horse, Stake: p.amount, ExpectedTicketID: p.ticket, ExpectedOddsTenths: p.odds}
 	var receipt usecase.FinanceBetReceipt
 	switch p.action {
-	case "join":
+	case fgbJoinAction:
 		err = s.finance.Join(ctx, actor.User, req, usecase.FGBConsentVersion)
 		return "FGBに参加しました。", nil, err
 	case "leave":
 		err = s.finance.Leave(ctx, actor.User, req)
-		message := "FGBから離脱しました。既発券は精算され、残高・債務・履歴は保持されます。"
+		message := "FGBから離脱しました。新しいランキングの対象外になります。既発券は精算され、残高・債務・履歴は保持されます。"
 		if err == nil && s.RoleSync != nil {
 			if syncErr := s.RoleSync(ctx, actor.Guild, actor.User); syncErr != nil && !errors.Is(syncErr, ErrRacingDiscordMemberMissing) {
 				message += "\nDiscordロールは更新できませんでした。口座の離脱は完了しています。"
 			}
 		}
 		return message, nil, err
-	case "ranking":
-		err = s.finance.SetRankingConsent(ctx, actor.User, req, p.alias)
-		if p.alias == "" {
-			return "ランキング公開同意を撤回しました。", nil, err
-		}
-		return "ランキングの公開に同意しました。", nil, err
 	case "buy":
 		receipt, err = s.finance.Purchase(ctx, bet)
 	case "change":

@@ -40,6 +40,27 @@ func TestRacingPromptMariaDB(t *testing.T) {
 	now := time.Now()
 	writer, peer := &racingDBPromptStore{db: first}, &racingDBPromptStore{db: second}
 	actor := racingActor{"101", "102", "103"}
+	// 旧同意・旧参加ボタンが残っていても、再起動後に新版の操作として消費しない。
+	for _, action := range []string{"join", "ranking", "page:fgb-ranking"} {
+		id, err := writer.addContext(ctx, racingPrompt{actor: actor, action: action}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer first.Exec("DELETE FROM racing_discord_prompts WHERE id=?", id)
+		if _, err = peer.claimContext(ctx, id, actor, "2000", now); !errors.Is(err, errRacingPrompt) {
+			t.Fatalf("legacy prompt %q: %v", action, err)
+		}
+		var claimed sql.NullString
+		if err := first.QueryRowContext(ctx, "SELECT interaction_id FROM racing_discord_prompts WHERE id=?", id).Scan(&claimed); err != nil || claimed.Valid {
+			t.Fatalf("legacy claim persisted %q: %v", action, err)
+		}
+		if _, err := first.ExecContext(ctx, "UPDATE racing_discord_prompts SET interaction_id='2000' WHERE id=?", id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = peer.claimContext(ctx, id, actor, "2000", now); !errors.Is(err, errRacingPrompt) {
+			t.Fatalf("replayed obsolete prompt %q: %v", action, err)
+		}
+	}
 	want := racingPrompt{actor: actor, action: "change", race: "2026-12-07/01", horse: 2, odds: 29, amount: 50, ticket: 7}
 	id, err := writer.addContext(ctx, want, now)
 	if err != nil {
