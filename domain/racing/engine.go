@@ -178,6 +178,8 @@ const (
 )
 
 type engineRunner struct {
+	// 非公開の比較試験用。RunRace ではゼロ固定で、旧版の評価順を変えない。
+	earlyBonus, straightBonus, sharpRate                     float64
 	entry                                                    EngineEntry
 	a                                                        [5]float64
 	wetPower                                                 float64
@@ -206,6 +208,12 @@ func phaseScore(r *engineRunner, phase int) float64 {
 	s := 0.0
 	for i, w := range engineConfigV1.weights[phase] {
 		s += r.a[i] * w
+	}
+	if phase == 0 && r.earlyBonus != 0 {
+		s += r.earlyBonus
+	}
+	if phase == 2 && r.straightBonus != 0 {
+		s += r.straightBonus
 	}
 	return s
 }
@@ -422,7 +430,13 @@ func consumption(r *engineRunner, base, pace, extra float64, course Course, phas
 	}
 	cost += extra + slopeCost(r, course.Slope, phase)
 	if phase == 1 && course.Corner == "sharp" {
-		cost += 3 * clamp(1-(r.a[4]+r.wetPower)/200, 0, 1)
+		// 旧版は乗算と加算を分けず、arm64 での融合積和と丸めも維持する。
+		sharp := clamp(1-(r.a[4]+r.wetPower)/200, 0, 1)
+		if r.sharpRate == 0 {
+			cost += 3 * sharp
+		} else {
+			cost += 3 * sharp * (1 + r.sharpRate)
+		}
 	}
 	return math.Max(0, cost)
 }
