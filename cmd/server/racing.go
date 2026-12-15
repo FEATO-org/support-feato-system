@@ -116,49 +116,17 @@ func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB
 	workers.Go(func() { <-ctx.Done(); remove() })
 
 	registerTimer := interfaces.RacingTimer{Poll: cfg.Poll, RetryMax: cfg.RetryMax, Timeout: cfg.FinanceTimeout}
-	workers.Go(func() {
-		adminRegistered := false
-		registeredGuild := ""
-		registerTimer.Run(ctx, func(task context.Context) error {
-			if !adminRegistered {
-				if err := admin.Register(task, client); err != nil {
-					log.Print("racing job=admin_registration failure=discord")
-					return err
-				}
-				adminRegistered = true
-			}
-			settings, err := store.RacingSettings(task)
-			if err != nil {
-				if ctx.Err() == nil {
-					log.Printf("racing job=registration_settings %s", racingFailureFields(err))
-				}
-				return err
-			}
-			if settings.GuildID == "" || !slices.Contains(allowed, settings.GuildID) {
-				ordinary.Store(fallback)
-				registeredGuild = ""
-				return nil
-			}
-			if settings.GuildID == registeredGuild {
-				return nil
-			}
-			adapter := interfaces.NewRacingDiscord(reader, finance, settings.GuildID)
+	registration := racingRegistration{
+		client: client, admin: admin, allowed: allowed, settings: store.RacingSettings, ordinary: &ordinary,
+		newAdapter: func(guild string) *interfaces.RacingDiscord {
+			adapter := interfaces.NewRacingDiscord(reader, finance, guild)
 			adapter.SetPromptDB(db)
 			adapter.SetDMSettings(store)
 			adapter.SetModeReader(store.RacingMode)
-			if err := adapter.Register(task, client); err != nil {
-				log.Print("racing job=discord_registration failure=discord")
-				return err
-			}
-			ordinary.Store(adapter)
-			if err := cleanupRacingCommands(task, client, allowed, settings.GuildID); err != nil {
-				log.Print("racing job=discord_scope_cleanup failure=discord")
-				return err
-			}
-			registeredGuild = settings.GuildID
-			return nil
-		})
-	})
+			return adapter
+		},
+	}
+	workers.Go(func() { registration.run(ctx, registerTimer) })
 
 	jobTimer := interfaces.RacingTimer{Poll: cfg.Poll, RetryMax: cfg.RetryMax, Timeout: usecase.RacingAdminJobLease - time.Minute}
 	workers.Go(func() {
@@ -245,27 +213,4 @@ func startRacingDiscord(ctx context.Context, workers *sync.WaitGroup, db *sql.DB
 			return worker.RunOnce(task)
 		})
 	})
-}
-
-// The previous adapter registered only guild-scoped commands. Remove those
-// names from other allowed guilds after the current installation is available.
-func cleanupRacingCommands(ctx context.Context, client interfaces.RacingDiscordSession, allowed []string, installed string) error {
-	for _, guild := range allowed {
-		if guild == installed {
-			continue
-		}
-		commands, err := client.Session.ApplicationCommands(client.ApplicationID, guild, discordgo.WithContext(ctx))
-		if err != nil {
-			return err
-		}
-		for _, command := range commands {
-			if command == nil || command.Type != discordgo.ChatApplicationCommand || command.Name != "race" && command.Name != "fgb" {
-				continue
-			}
-			if err := client.Session.ApplicationCommandDelete(client.ApplicationID, guild, command.ID, discordgo.WithContext(ctx)); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
