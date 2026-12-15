@@ -29,6 +29,9 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) > 0 && args[0] == "lanes" {
+		return runLanes(ctx, args[1:], stdout, stderr)
+	}
 	flags := flag.NewFlagSet("racing-engine-sim", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	seed := flags.Int64("seed", 1, "master and simulation seed")
