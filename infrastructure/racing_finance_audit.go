@@ -36,10 +36,13 @@ func (t *racingFinanceTx) Audit() (usecase.FinanceAudit, error) {
 	if err := t.tx.QueryRowContext(t.ctx, "SELECT COUNT(*) FROM racing_tickets WHERE active=1").Scan(&report.OpenTickets); err != nil {
 		return report, err
 	}
+	// 券IDは台帳の reference_id と同じ ascii_bin の十進文字列で照合する。
+	// 接続既定の照合順序に依存せず、先頭ゼロ付きの別参照を数値として同一視しない。
 	err = t.tx.QueryRowContext(t.ctx, `SELECT COUNT(*) FROM racing_tickets t JOIN racing_finance_races r ON r.id=t.race_id
 		LEFT JOIN (SELECT reference_id,COUNT(*) count_entries,MAX(kind) kind,MAX(reason) result_id,
 		MAX(discord_id) account,MAX(available_delta) available,MAX(held_delta) held,MAX(debt_delta) debt
-		FROM fgb_ledger WHERE kind IN ('payout','loss','refund') GROUP BY reference_id) l ON l.reference_id=CAST(t.id AS CHAR)
+		FROM fgb_ledger WHERE kind IN ('payout','loss','refund') GROUP BY reference_id) l
+		ON l.reference_id=CAST(t.id AS CHAR CHARACTER SET ascii) COLLATE ascii_bin
 		WHERE (t.ticket_state IN ('open','replaced','cancelled') AND (l.count_entries IS NOT NULL OR t.result_id IS NOT NULL OR t.payout<>0))
 		OR (t.ticket_state='open' AND r.state IN ('Settled','Refunded'))
 		OR (t.ticket_state IN ('won','lost','refunded') AND (COALESCE(l.count_entries,0)<>1 OR t.result_id IS NULL OR r.result_id IS NULL
@@ -146,8 +149,10 @@ func (t *racingFinanceTx) Audit() (usecase.FinanceAudit, error) {
 	}
 	var reservationMismatches int64
 	err = t.tx.QueryRowContext(t.ctx, `SELECT COUNT(*) FROM racing_tickets t
-		LEFT JOIN fgb_ledger reserve_entry ON reserve_entry.kind='reserve' AND reserve_entry.reference_id=CAST(t.id AS CHAR)
-		LEFT JOIN fgb_ledger release_entry ON release_entry.kind='release' AND release_entry.reference_id=CAST(t.id AS CHAR)
+		LEFT JOIN fgb_ledger reserve_entry ON reserve_entry.kind='reserve'
+			AND reserve_entry.reference_id=CAST(t.id AS CHAR CHARACTER SET ascii) COLLATE ascii_bin
+		LEFT JOIN fgb_ledger release_entry ON release_entry.kind='release'
+			AND release_entry.reference_id=CAST(t.id AS CHAR CHARACTER SET ascii) COLLATE ascii_bin
 		WHERE reserve_entry.id IS NULL OR reserve_entry.discord_id<>t.discord_id OR reserve_entry.available_delta<>-t.stake
 		OR reserve_entry.held_delta<>t.stake OR reserve_entry.debt_delta<>0
 		OR (t.ticket_state IN ('cancelled','replaced') AND (release_entry.id IS NULL OR release_entry.discord_id<>t.discord_id
@@ -159,7 +164,8 @@ func (t *racingFinanceTx) Audit() (usecase.FinanceAudit, error) {
 	report.SettlementMismatches += reservationMismatches
 	var orphaned int64
 	err = t.tx.QueryRowContext(t.ctx, `SELECT COUNT(*) FROM fgb_ledger l LEFT JOIN racing_tickets t
-		ON l.reference_id=CAST(t.id AS CHAR) WHERE l.kind IN ('reserve','release','payout','loss','refund') AND t.id IS NULL`).Scan(&orphaned)
+		ON l.reference_id=CAST(t.id AS CHAR CHARACTER SET ascii) COLLATE ascii_bin
+		WHERE l.kind IN ('reserve','release','payout','loss','refund') AND t.id IS NULL`).Scan(&orphaned)
 	report.SettlementMismatches += orphaned
 	return report, err
 }

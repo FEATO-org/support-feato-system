@@ -46,7 +46,10 @@ func TestStandardRacingSettlementMariaDB(t *testing.T) {
 		t.Fatal("standard test DSN must point to a local sfs_racing_standard_ schema")
 	}
 	ctx := t.Context()
-	db, err := sql.Open("mysql", dsn)
+	// MariaDB 11.8 の utf8mb4 接続では、無指定の CAST(... AS CHAR) と
+	// 台帳の ascii_bin を比較すると Error 1267 になる。既定の照合順序で回帰を検出する。
+	mustFinance(t, cfg.Apply(mysql.Charset("utf8mb4", "")))
+	db, err := sql.Open("mysql", cfg.FormatDSN())
 	mustFinance(t, err)
 	defer db.Close()
 	base := NewRacingRepository(db)
@@ -150,11 +153,40 @@ func TestStandardRacingSettlementMariaDB(t *testing.T) {
 	}
 	_, err = service.Purchase(ctx, usecase.FinanceBet{User: user, RaceID: raceID, Interaction: firstBet.Interaction, HorseID: first, Stake: 100})
 	expectFinance(t, err, usecase.ErrFinanceConflict)
-	var activeIDs []int64
-	activeIDs = append(activeIDs, win.Ticket.ID)
+	// 同じ馬連を逆順で同時に購入する。初回・増額とも、古い確認からの
+	// 2件目は拒否し、後続の全券監査で二重拘束や孤立した仕訳も検出する。
+	compete := func(stake, expectedID int64) usecase.FinanceBetReceipt {
+		t.Helper()
+		type outcome struct {
+			receipt usecase.FinanceBetReceipt
+			err     error
+		}
+		start, done := make(chan struct{}), make(chan outcome, 2)
+		for _, purchase := range []usecase.FinanceBet{
+			bet(user, racing.TicketQuinella, stake, first, second),
+			bet(user, racing.TicketQuinella, stake, second, first),
+		} {
+			purchase.ExpectedTicketID = expectedID
+			go func() {
+				<-start
+				receipt, err := service.PurchaseStandard(ctx, purchase)
+				done <- outcome{receipt, err}
+			}()
+		}
+		close(start)
+		accepted, rejected := <-done, <-done
+		if accepted.err != nil {
+			accepted, rejected = rejected, accepted
+		}
+		mustFinance(t, accepted.err)
+		expectFinance(t, rejected.err, usecase.ErrFinanceConflict)
+		return accepted.receipt
+	}
+	pair := compete(100, 0)
+	activeIDs := []int64{win.Ticket.ID, pair.Ticket.ID}
 	for _, placed := range []usecase.FinanceBet{
 		bet(user, racing.TicketPlace, 10, first), bet(user, racing.TicketPlace, 10, second),
-		bet(user, racing.TicketQuinella, 100, second, first), bet(user, racing.TicketExacta, 50, first, second),
+		bet(user, racing.TicketExacta, 50, first, second),
 	} {
 		ticket, err := service.PurchaseStandard(ctx, placed)
 		mustFinance(t, err)
@@ -169,13 +201,12 @@ func TestStandardRacingSettlementMariaDB(t *testing.T) {
 	expectFinance(t, err, usecase.ErrFinanceConflict)
 	_, err = service.CancelStandard(ctx, raceID, user, "881", reverseTicket.Ticket.ID)
 	mustFinance(t, err)
-	add := bet(user, racing.TicketQuinella, 730, first, second)
-	add.ExpectedTicketID = activeIDs[3]
-	added, err := service.PurchaseStandard(ctx, add)
-	mustFinance(t, err)
-	if added.Ticket.Stake != 830 || added.Ticket.ID == activeIDs[3] || added.Ticket.HorseID != 0 {
+	added := compete(730, pair.Ticket.ID)
+	if added.Ticket.Stake != 830 || added.Ticket.ID == pair.Ticket.ID || added.Ticket.HorseID != 0 {
 		t.Fatalf("bad replacement: %+v", added)
 	}
+	_, err = service.CancelAll(ctx, raceID, user, "887", activeIDs)
+	expectFinance(t, err, usecase.ErrFinanceConflict)
 	_, err = service.PurchaseStandard(ctx, bet(user, racing.TicketExacta, 10, second, first))
 	expectFinance(t, err, usecase.ErrInvalidBet)
 	_, err = service.CancelTicket(ctx, raceID, user, "882")
@@ -282,6 +313,11 @@ func TestStandardRacingSettlementMariaDB(t *testing.T) {
 		t.Fatalf("100-ticket view: count=%d total=%d", len(full.Tickets), full.Total)
 	}
 	t.Logf("list 100 tickets: %s", time.Since(listStarted))
+	openAudit, err := service.Audit(ctx)
+	mustFinance(t, err)
+	if openAudit.OpenTickets != 105 {
+		t.Fatalf("有効券は100枚と5枚の合計105枚のはず: %+v", openAudit)
+	}
 	startCancel := time.Now()
 	_, err = service.CancelAll(ctx, raceID, other, "885", allIDs)
 	mustFinance(t, err)
@@ -355,6 +391,36 @@ func TestStandardRacingSettlementMariaDB(t *testing.T) {
 	t.Logf("audit: %s", time.Since(auditStarted))
 	if err != nil || audit.OpenTickets != 0 || audit.HeldMismatches != 0 || audit.BalanceMismatches != 0 || audit.SettlementMismatches != 0 {
 		t.Fatalf("audit %+v, %v", audit, err)
+	}
+
+	// 金額も残高も変更せず、券IDだけを先頭ゼロ付きにする。数値への暗黙変換で
+	// 参照を同一視せず、券側の仕訳欠落と台帳側の孤立を両方検知すること。
+	for _, tc := range []struct {
+		kind string
+		id   int64
+	}{
+		{"reserve", added.Ticket.ID},
+		{"release", reverseTicket.Ticket.ID},
+		{"payout", added.Ticket.ID},
+	} {
+		t.Run("audit_reference_"+tc.kind, func(t *testing.T) {
+			ref := strconv.FormatInt(tc.id, 10)
+			const change = "UPDATE fgb_ledger SET reference_id=? WHERE kind=? AND reference_id=?"
+			_, err := db.ExecContext(ctx, change, "0"+ref, tc.kind, ref)
+			mustFinance(t, err)
+			bad, auditErr := service.Audit(ctx)
+			_, err = db.ExecContext(ctx, change, ref, tc.kind, "0"+ref)
+			mustFinance(t, err)
+			expectFinance(t, auditErr, usecase.ErrFinanceInvariant)
+			if bad.SettlementMismatches != 2 || bad.BalanceMismatches != 0 || bad.HeldMismatches != 0 {
+				t.Fatalf("誤った券参照の検知: %+v", bad)
+			}
+		})
+	}
+	restored, err := service.Audit(ctx)
+	mustFinance(t, err)
+	if restored != audit {
+		t.Fatalf("券参照の復元後に監査結果が変化: %+v, want %+v", restored, audit)
 	}
 }
 
