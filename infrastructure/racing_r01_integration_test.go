@@ -21,7 +21,7 @@ func TestRacingR01MariaDBStartsEverySlot(t *testing.T) {
 			monday := racing.WeekStart(time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC))
 			clock.set(monday)
 			repo, store := NewRacingRepository(db), NewRacingFinanceRepository(db)
-			store.clock = clock.now
+			store.clock, repo.clock = clock.now, clock.now
 			finance := usecase.NewRacingFinance(store)
 			ops := usecase.NewRacingOperations(store, finance)
 			actor := usecase.RacingAdminActor{GuildID: "101", UserID: "102", InteractionID: "1001"}
@@ -171,6 +171,7 @@ func TestRacingR01StateMariaDB(t *testing.T) {
 	store, peer := NewRacingFinanceRepository(db), NewRacingFinanceRepository(db)
 	store.clock, peer.clock = clock.now, clock.now
 	repo, finance, competingFinance := NewRacingRepository(db), usecase.NewRacingFinance(store), usecase.NewRacingFinance(peer)
+	repo.clock = clock.now
 	ops := usecase.NewRacingOperations(store, finance)
 	monday := racing.WeekStart(time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC))
 	clock.set(monday.Add(11 * time.Hour))

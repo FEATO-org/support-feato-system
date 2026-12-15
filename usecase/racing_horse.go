@@ -48,6 +48,9 @@ func (s *RacingRead) HorseProfiles(ctx context.Context, raceID string) (RacingHo
 		if err != nil {
 			return err
 		}
+		if err := profileOwnerNames(tx, batch.RacingAsOf, profiles); err != nil {
+			return err
+		}
 		batch.Horses = sortedRacingHorses(profiles, raceID)
 		return nil
 	})

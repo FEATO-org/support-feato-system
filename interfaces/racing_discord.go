@@ -173,6 +173,8 @@ func RacingDiscordCommands() []*discordgo.ApplicationCommand {
 			Options: []*discordgo.ApplicationCommandOption{
 				racingSlash("next", "次競走と発売状況"),
 				racingSlash("course", "競馬場ガイド", racingCourseOption()),
+				racingSlash("owners", "馬主一覧・検索", ownerSearchOption(), ownerPageOption()),
+				racingSlash("owner", "馬主の戦績と現在の所有馬", id(), ownerPageOption()),
 				racingSlash("schedule", "確定番組", page(), racingTextOption("week", "対象週の月曜日 YYYY-MM-DD（既定は今週）", false)),
 				racingSlash("bet", "馬券を管理する", racingTextOption("action", "旧単勝操作", false, "buy", "change", "cancel"),
 					racingIntOption("number", "馬番（購入・変更）", false, 1, 8), racingIntOption("stake", "金額 F$（10単位）", false, 10, 1000)),
@@ -432,6 +434,9 @@ func (s *RacingDiscord) Handle(ctx context.Context, client RacingInteractionClie
 	var err error
 	if scopeOK {
 		if err := s.ready(ctx); err != nil {
+			if call.root == "race" && (call.name == "owner" || call.name == "owners") && errors.Is(err, usecase.ErrFinanceState) {
+				return true, client.Edit(ctx, i.Interaction, "競馬は初期設定中です。馬主情報は初週番組の準備後に表示します。", nil)
+			}
 			return true, client.Edit(ctx, i.Interaction, "競馬の準備状況を確認できません。運用状況をご確認ください。", nil)
 		}
 		actor := racingActor{i.GuildID, i.ChannelID, i.Member.User.ID}
@@ -531,6 +536,9 @@ func (s *RacingDiscord) handleClaimedPrompt(ctx context.Context, p racingPrompt,
 	}
 	if strings.HasPrefix(p.action, "trainer:") {
 		return s.showTrainer(ctx, p)
+	}
+	if strings.HasPrefix(p.action, "owner:") {
+		return s.ownerPrompt(ctx, p, value)
 	}
 	if strings.HasPrefix(p.action, "page:") {
 		return s.handlePagePrompt(ctx, p)

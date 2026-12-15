@@ -53,6 +53,13 @@ func (s *RacingDiscord) renderHorse(scope usecase.RacingAsOf, h usecase.RacingPr
 		other = horseAll
 	}
 	var buttons []discordgo.MessageComponent
+	if h.Owner.ID > 0 {
+		token, err := s.flowToken(racingPrompt{actor: p.actor, action: "owner:page", horse: h.Owner.ID, cursor: 1})
+		if err != nil {
+			return "", nil, err
+		}
+		buttons = append(buttons, discordgo.Button{Label: "馬主詳細（現在）", Style: discordgo.SecondaryButton, CustomID: token})
+	}
 	for _, tab := range []struct{ action, label, period string }{
 		{horseSummary, "近走・脚質", p.alias}, {horseTrack, "距離・馬場", p.alias},
 		{horseRest, "競馬場・間隔", p.alias}, {p.action, other + "に切替", other},
@@ -181,6 +188,15 @@ func racingHorseText(scope usecase.RacingAsOf, h usecase.RacingProfile, tab, per
 		stats = h.FourWeeks
 	}
 	fmt.Fprintf(&b, "**%s**（馬ID %d）｜%s・所属D%d・調教師 %s（ID %d）\n", h.Name, h.ID, racingSex(h.Sex), h.Division, h.Trainer, h.TrainerID)
+	when := "現在"
+	if scope.RaceID != "" && !scope.Provisional {
+		when = "発売時"
+	}
+	if h.Owner.ID > 0 {
+		fmt.Fprintf(&b, "馬主（%s）：%s（ID %d）\n", when, h.Owner.Name, h.Owner.ID)
+	} else if when == "発売時" {
+		b.WriteString("馬主（発売時）：記録なし\n")
+	}
 	boundary := "現在のプロフィール"
 	if scope.RaceID != "" {
 		if h.Target == nil {

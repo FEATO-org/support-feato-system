@@ -135,5 +135,10 @@ func racingLegacyResultMatches(message *discordgo.Message, channel, id, bot stri
 			}
 		}
 	}
+	// 導入前の投稿に限り、旧版の「記録なし」行のない本文とも完全一致で照合する。
+	if card.Owners.Legacy {
+		card.Owners = usecase.RacingCardOwners{}
+		return racingLegacyResultMatches(message, channel, id, bot, card)
+	}
 	return false
 }

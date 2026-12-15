@@ -49,14 +49,15 @@ type racingAdminConfirmations interface {
 	ClaimAdminConfirmation(context.Context, string, string, string, string, string) (string, error)
 }
 type RacingAdminDiscord struct {
-	store      RacingAdminStore
-	jobs       racingAdminQueue
-	jobReader  racingAdminJobReader
-	operations *usecase.RacingOperations
-	allowed    map[string]bool
-	validate   RacingAdminValidateSettings
-	finance    *usecase.RacingFinance
-	delivery   interface {
+	ownerPrompts ownerPromptCache
+	store        RacingAdminStore
+	jobs         racingAdminQueue
+	jobReader    racingAdminJobReader
+	operations   *usecase.RacingOperations
+	allowed      map[string]bool
+	validate     RacingAdminValidateSettings
+	finance      *usecase.RacingFinance
+	delivery     interface {
 		AdminDeliverySummary(context.Context) (string, error)
 		RetryAs(context.Context, string, string, bool, usecase.RacingAdminActor) error
 	}
@@ -89,6 +90,7 @@ func RacingAdminCommand() *discordgo.ApplicationCommand {
 	}
 	return &discordgo.ApplicationCommand{Name: "race-admin", Description: "競馬運用管理", Type: discordgo.ChatApplicationCommand, DefaultMemberPermissions: &permissions, DMPermission: &dm, Options: []*discordgo.ApplicationCommandOption{
 		racingSlash("setup", "導入と通知設定", channel, role, boolean("notifications", "通知を有効にする"), boolean("role-sync", "ロール同期を有効にする")),
+		racingOwnerAdminOption(),
 		racingSlash("standard", "通常馬券基盤の発売設定", racingTextOption("action", "操作", true, "status", "enable", "disable")),
 		racingSlash("status", "運用状況とジョブ"), racingSlash("init", "マスターを初期化または採用", racingTextOption("seed", "再現用の整数（省略時は乱数）", false)),
 		racingSlash("schedule", "初週番組を作成または採用", racingTextOption("week", "月曜日 YYYY-MM-DD（省略時は開始候補週）", false)),
@@ -168,6 +170,16 @@ func (a *RacingAdminDiscord) Handle(ctx context.Context, c RacingInteractionClie
 	}
 	if settings.GuildID != "" && settings.GuildID != actor.Guild {
 		return true, c.Edit(ctx, i, msg, nil)
+	}
+	if strings.HasPrefix(custom, ownerPromptPrefix) || sub != nil && sub.Type == discordgo.ApplicationCommandOptionSubCommand && sub.Name == "owner" {
+		if settings.GuildID != actor.Guild {
+			return true, c.Edit(ctx, i, "先に /race-admin setup を実行してください。", nil)
+		}
+		msg, buttons, err = a.ownerAdmin(ctx, sub, custom, actor, admin)
+		if err != nil {
+			return true, c.Edit(ctx, i, ownerError(err), nil)
+		}
+		return true, c.Edit(ctx, i, msg, buttons)
 	}
 	if custom != "" {
 		store, ok := a.jobReader.(racingAdminConfirmations)

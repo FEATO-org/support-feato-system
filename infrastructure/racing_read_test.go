@@ -29,7 +29,7 @@ func TestRacingP4MariaDB(t *testing.T) {
 	week := racing.WeekStart(time.Date(2026, 1, 5, 3, 0, 0, 0, time.UTC))
 	now := week
 	clock := func(context.Context, *sql.Tx) (time.Time, error) { return now.UTC(), nil }
-	financeRepo.clock, readRepo.clock = clock, clock
+	base.clock, financeRepo.clock, readRepo.clock = clock, clock, clock
 	f, read := usecase.NewRacingFinance(financeRepo), usecase.NewRacingRead(readRepo)
 	master, err := racing.GenerateMasterVersion(7301, racing.V9MasterVersion)
 	mustFinance(t, err)
