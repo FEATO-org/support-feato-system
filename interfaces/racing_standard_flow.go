@@ -30,7 +30,10 @@ func racingLimitLabel(limit int64) string {
 	return strconv.FormatInt(limit, 10)
 }
 
-const quinellaCondition = "選んだ2頭が1・2着なら的中（順不同）"
+const (
+	quinellaCondition = "選んだ2頭が1・2着なら的中（順不同）"
+	exactaCondition   = "1着→2着の順に一致すれば的中。逆順は別の買い目です。"
+)
 
 func standardName(kind string) string {
 	switch kind {
@@ -73,7 +76,7 @@ func standardSelection(card usecase.PublicRacingCard, kind string, selection []i
 	}
 	label := strings.Join(entries, separator)
 	// 長い馬名で選択欄から相手の馬番が欠落する場合だけ、馬番に絞る。
-	if (len(entries) == 3 || kind == "quinella" && len(entries) == 2) && limitRacingOption(standardName(kind)+" "+label) != standardName(kind)+" "+label {
+	if len(entries) > 1 && limitRacingOption(standardName(kind)+" "+label) != standardName(kind)+" "+label {
 		for i, entry := range selected {
 			entries[i] = fmt.Sprintf("%d番", entry.Number)
 		}
@@ -270,7 +273,7 @@ func (s *RacingDiscord) standardFlow(ctx context.Context, p racingPrompt, value 
 			return "", nil, usecase.ErrFinanceState
 		}
 		p.alias = "change"
-		return s.standardStake(p, card.PurchaseLimit())
+		return s.standardStake(p, card)
 	case "standard:buy":
 		if mode != usecase.RacingActive || card.Standard == nil && len(view.Tickets) != 0 {
 			return "", nil, usecase.ErrFinanceState
@@ -320,7 +323,7 @@ func (s *RacingDiscord) standardFlow(ctx context.Context, p racingPrompt, value 
 		if p.kind == "quinella" {
 			slices.Sort(p.selection)
 		}
-		return s.standardStake(p, card.PurchaseLimit())
+		return s.standardStake(p, card)
 	case "standard:stake", "flow-submit:standard":
 		if mode != usecase.RacingActive {
 			return "", nil, usecase.ErrFinanceState
@@ -358,7 +361,7 @@ func (s *RacingDiscord) standardHorses(p racingPrompt, card usecase.PublicRacing
 	}
 	return label, []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.SelectMenu{CustomID: id, Placeholder: label, MaxValues: 1, Options: options}}}}, nil
 }
-func (s *RacingDiscord) standardStake(p racingPrompt, limit int64) (string, []discordgo.MessageComponent, error) {
+func (s *RacingDiscord) standardStake(p racingPrompt, card usecase.PublicRacingCard) (string, []discordgo.MessageComponent, error) {
 	p.action = "standard:stake"
 	id, err := s.flowToken(p)
 	if err != nil {
@@ -369,7 +372,12 @@ func (s *RacingDiscord) standardStake(p racingPrompt, limit int64) (string, []di
 	if err != nil {
 		return "", nil, err
 	}
-	return "金額を選択または入力してください。金額変更は変更後の金額です。", []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.SelectMenu{CustomID: id, Placeholder: "金額", MaxValues: 1, Options: racingStakeOptions(limit)}}}, discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.Button{Label: "金額を入力", Style: discordgo.SecondaryButton, CustomID: racingModalOpenPrefix + modal}}}}, nil
+	message := "金額を選択または入力してください。金額変更は変更後の金額です。"
+	if p.kind == "exacta" {
+		// 逆順の券も同時に持てるため、変更する金額の入力中も順序を残す。
+		message = "馬単 " + standardSelection(card, p.kind, p.selection) + "｜" + exactaCondition + "\n" + message
+	}
+	return message, []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.SelectMenu{CustomID: id, Placeholder: "金額", MaxValues: 1, Options: racingStakeOptions(card.PurchaseLimit())}}}, discordgo.ActionsRow{Components: []discordgo.MessageComponent{discordgo.Button{Label: "金額を入力", Style: discordgo.SecondaryButton, CustomID: racingModalOpenPrefix + modal}}}}, nil
 }
 func (s *RacingDiscord) standardPreview(view usecase.RacingTicketManagement, p racingPrompt, stake int64) (string, []discordgo.MessageComponent, error) {
 	card := view.Card
@@ -430,6 +438,12 @@ func (s *RacingDiscord) standardPreview(view usecase.RacingTicketManagement, p r
 		message += "\n" + quinellaCondition + "。"
 		if old > 0 && p.alias == "buy" {
 			message += fmt.Sprintf("逆順でも同じ買い目です。券%dを増額します。", p.ticket)
+		}
+	}
+	if p.kind == "exacta" {
+		message += "\n" + exactaCondition
+		if old > 0 && p.alias == "buy" {
+			message += fmt.Sprintf("同じ順の券%dを増額します。", p.ticket)
 		}
 	}
 	buttons, err := s.prompt(s.now(), p, "確認して実行")

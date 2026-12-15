@@ -320,6 +320,12 @@ func (s *RacingDiscord) standardEditor(view usecase.RacingTicketManagement, p ra
 		// 選択後はプレースホルダーが消えるので、本文にも的中条件を残す。
 		text += "\n" + quinellaCondition + "。"
 	}
+	if p.kind == "exacta" {
+		text += "\n" + exactaCondition
+		if len(p.selection) == 1 {
+			text += "\n1着：" + standardSelection(card, p.kind, p.selection) + "｜2着馬を選択してください。"
+		}
+	}
 	if p.kind == "place" {
 		places := frozenPlaceRanks(card)
 		if places == 0 {

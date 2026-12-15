@@ -21,7 +21,7 @@ func main() {
 }
 
 func run() error {
-	mode := flag.String("mode", "generate", "generate, generate-slots, analyze, structure, candidate, place, trifecta, quinella, economy or candidate-economy")
+	mode := flag.String("mode", "generate", "generate, generate-slots, analyze, structure, candidate, place, trifecta, quinella, exacta, economy or candidate-economy")
 	path := flag.String("dataset", "", "dataset path")
 	seed := flag.Int64("seed", 25001, "master seed")
 	weeks := flag.Int("weeks", 52, "weeks")
@@ -68,15 +68,18 @@ func run() error {
 			return err
 		}
 		return json.NewEncoder(os.Stdout).Encode(report)
-	case "trifecta", "quinella":
+	case "trifecta", "quinella", "exacta":
 		file, err := os.Open(*path)
 		if err != nil {
 			return err
 		}
 		defer file.Close()
 		analyze := usecase.AnalyzeTrifecta
-		if *mode == "quinella" {
+		switch *mode {
+		case "quinella":
 			analyze = usecase.AnalyzeQuinella
+		case "exacta":
+			analyze = usecase.AnalyzeExacta
 		}
 		report, err := analyze(file)
 		if err != nil {
