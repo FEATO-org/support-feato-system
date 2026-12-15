@@ -198,6 +198,7 @@ func RacingDiscordCommands() []*discordgo.ApplicationCommand {
 				racingSlash("bet", "馬券を管理する", racingTextOption("action", "旧単勝操作", false, "buy", "change", "cancel"),
 					racingIntOption("number", "馬番（購入・変更）", false, 1, 8), racingIntOption("stake", "金額 F$（10単位）", false, 10, 1000)),
 				racingSlash("tickets", "自分の馬券", racingTextOption("race-id", "競走ID", false)),
+				racingSlash("win5", "WIN5の開催と本人券（通常馬券とは別枠）", racingTextOption("week", "開催週の月曜日 YYYY-MM-DD（省略時は最新）", false)),
 				racingSlash("notifications", "馬券結果の本人DM設定", racingTextOption("action", "確認・有効・無効", true, "status", "on", "off")),
 				racingSlash("horse", "競走馬プロフィール", id()),
 				racingSlash("trainer", "調教師プロフィール", id()),
@@ -376,6 +377,19 @@ func (s *RacingDiscord) Handle(ctx context.Context, client RacingInteractionClie
 		return false, nil
 	}
 	scopeOK := s.guild != "" && i.GuildID == s.guild && i.Member != nil && i.Member.User != nil && !i.Member.User.Bot && validRacingDiscordID(i.Member.User.ID)
+	if strings.HasPrefix(custom, win5ControlPrefix) {
+		d, ok := i.Data.(discordgo.MessageComponentInteractionData)
+		updater, supportsUpdate := client.(racingUpdateClient)
+		if !ok || !supportsUpdate || modalOpen || i.Message == nil || i.Message.Flags&discordgo.MessageFlagsEphemeral == 0 ||
+			!(d.ComponentType == discordgo.ButtonComponent && len(d.Values) == 0 || d.ComponentType == discordgo.SelectMenuComponent && len(d.Values) == 1 && value != "") {
+			if e := client.Acknowledge(ctx, i.Interaction, true); e != nil {
+				return true, e
+			}
+			return true, client.Edit(ctx, i.Interaction, racingError(errRacingPrompt, call), nil)
+		}
+		custom = racingPromptPrefix + strings.TrimPrefix(custom, win5ControlPrefix)
+		return true, s.handlePrivatePromptButton(ctx, client, updater, i.Interaction, custom, value, scopeOK)
+	}
 	if id, action, ok := splitStandardEditorID(custom); ok {
 		return true, s.handleStandardEditorInteraction(ctx, client, i.Interaction, id, action, value, modalOpen, scopeOK)
 	}

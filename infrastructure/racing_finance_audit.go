@@ -29,11 +29,13 @@ func (t *racingFinanceTx) Audit() (usecase.FinanceAudit, error) {
 	}
 	err = t.tx.QueryRowContext(t.ctx, `SELECT COUNT(*) FROM fgb_accounts a LEFT JOIN
 		(SELECT discord_id,SUM(stake) held FROM racing_tickets WHERE active=1 GROUP BY discord_id) t
-		ON t.discord_id=a.discord_id WHERE a.held<>COALESCE(t.held,0)`).Scan(&report.HeldMismatches)
+		ON t.discord_id=a.discord_id LEFT JOIN
+		(SELECT discord_id,SUM(stake) held FROM racing_win5_tickets WHERE active=1 GROUP BY discord_id) w
+		ON w.discord_id=a.discord_id WHERE a.held<>COALESCE(t.held,0)+COALESCE(w.held,0)`).Scan(&report.HeldMismatches)
 	if err != nil {
 		return report, err
 	}
-	if err := t.tx.QueryRowContext(t.ctx, "SELECT COUNT(*) FROM racing_tickets WHERE active=1").Scan(&report.OpenTickets); err != nil {
+	if err := t.tx.QueryRowContext(t.ctx, "SELECT (SELECT COUNT(*) FROM racing_tickets WHERE active=1)+(SELECT COUNT(*) FROM racing_win5_tickets WHERE active=1)").Scan(&report.OpenTickets); err != nil {
 		return report, err
 	}
 	// 券IDは台帳の reference_id と同じ ascii_bin の十進文字列で照合する。
@@ -165,10 +167,17 @@ func (t *racingFinanceTx) Audit() (usecase.FinanceAudit, error) {
 	var orphaned int64
 	err = t.tx.QueryRowContext(t.ctx, `SELECT COUNT(*) FROM fgb_ledger l LEFT JOIN racing_tickets t
 		ON l.reference_id=CAST(t.id AS CHAR CHARACTER SET ascii) COLLATE ascii_bin
-		WHERE l.kind IN ('reserve','release','payout','loss','refund') AND t.id IS NULL`).Scan(&orphaned)
+		LEFT JOIN racing_win5_tickets w ON l.reference_id=CONVERT(CONCAT('win5:',w.id) USING ascii) COLLATE ascii_bin
+		WHERE l.kind IN ('reserve','release','payout','loss','refund') AND t.id IS NULL AND w.id IS NULL`).Scan(&orphaned)
 	report.SettlementMismatches += orphaned
 	if err != nil {
 		return report, err
+	}
+	if err := t.win5Walk(usecase.RacingPeriod{}, true, func(week string) error { return usecase.AuditWin5(t, week) }); err != nil {
+		if err != usecase.ErrFinanceInvariant {
+			return report, err
+		}
+		report.SettlementMismatches++
 	}
 	if err := t.auditWeeklyBonuses(); err != nil {
 		if err != usecase.ErrFinanceInvariant {
@@ -220,6 +229,7 @@ func (t *racingFinanceTx) ValidateSettlementLedger(raceID string) error {
 			WHERE last_entry.discord_id=owners.discord_id ORDER BY last_entry.id DESC LIMIT 1)
 		WHERE l.id IS NULL OR l.available_after<>a.available OR l.held_after<>a.held OR l.debt_after<>a.debt
 			OR a.held<>(SELECT COALESCE(SUM(b.stake),0) FROM racing_tickets b WHERE b.discord_id=owners.discord_id AND b.active=1)
+				+(SELECT COALESCE(SUM(w.stake),0) FROM racing_win5_tickets w WHERE w.discord_id=owners.discord_id AND w.active=1)
 	) OR EXISTS (
 		SELECT 1 FROM racing_tickets t
 		LEFT JOIN fgb_ledger l ON l.kind='reserve' AND l.reference_id=CAST(t.id AS CHAR CHARACTER SET ascii) COLLATE ascii_bin

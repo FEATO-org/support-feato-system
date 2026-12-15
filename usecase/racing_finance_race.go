@@ -125,6 +125,9 @@ func (s *RacingFinance) newRace(tx RacingFinanceTx, id string) (FinanceRace, rac
 	case !finishedFinanceRace(latest) || nextFinanceID(latest) != id:
 		return out, racing.Race{}, ErrFinanceState
 	case latest.Slot == 14:
+		if _, err := weeklyWin5(tx, latest.Week); err != nil {
+			return out, racing.Race{}, err
+		}
 		if _, err := tx.Receipt("weekly:" + latest.Week); err != nil {
 			if errors.Is(err, ErrFinanceMissing) {
 				err = ErrFinanceState
@@ -752,6 +755,9 @@ func (s *RacingFinance) WeeklySettlement(ctx context.Context, week string) error
 	return s.store.Transact(ctx, func(tx RacingFinanceTx) error {
 		key := "weekly:" + week
 		if replay, err := financeReplay(tx, key, "weekly settlement", nil); replay || err != nil {
+			if err == nil {
+				_, err = weeklyWin5(tx, week)
+			}
 			return err
 		}
 		if err := requireRaceProcessing(tx); err != nil {

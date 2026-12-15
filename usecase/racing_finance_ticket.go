@@ -333,15 +333,22 @@ func applyTicketOperation(tx RacingFinanceTx, a *FinanceAccount, r FinanceRace, 
 	return makeFinanceTicket(tx, a, old, ticket, permission)
 }
 
-func makeFinanceTicket(tx RacingFinanceTx, a *FinanceAccount, old, ticket FinanceTicket, permission RacingPermission) (FinanceTicket, error) {
+func reactivateForTicket(tx RacingFinanceTx, a *FinanceAccount, permission RacingPermission) error {
 	if !a.Active(tx.Now()) {
 		now := tx.Now().In(financeJST)
 		midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, financeJST)
 		if permission.CanLend(midnight) {
 			if err := financeLoan(tx, a, now.Format(financeDate)); err != nil {
-				return ticket, err
+				return err
 			}
 		}
+	}
+	return nil
+}
+
+func makeFinanceTicket(tx RacingFinanceTx, a *FinanceAccount, old, ticket FinanceTicket, permission RacingPermission) (FinanceTicket, error) {
+	if err := reactivateForTicket(tx, a, permission); err != nil {
+		return ticket, err
 	}
 	if old.ID != 0 {
 		if _, err := releaseFinanceTicket(tx, a, old, TicketReplaced, "ticket change"); err != nil {

@@ -312,7 +312,8 @@ func (a *RacingAdminDiscord) Handle(ctx context.Context, c RacingInteractionClie
 		}
 		raceID, raceOK := race.Value.(string)
 		userID, userOK := user.Value.(string)
-		if !raceOK || !userOK || !validRacingPublicRace(raceID) || !validRacingDiscordID(userID) {
+		_, win5Err := usecase.Win5Week(raceID)
+		if !raceOK || !userOK || (!validRacingPublicRace(raceID) && win5Err != nil) || !validRacingDiscordID(userID) {
 			break
 		}
 		message, absent := "", false
@@ -326,6 +327,9 @@ func (a *RacingAdminDiscord) Handle(ctx context.Context, c RacingInteractionClie
 			break
 		}
 		msg = "本人DMの送信状態を照合済みとして再試行します。"
+		if win5Err == nil {
+			msg += " 開催ID: " + raceID
+		}
 		buttons, err = a.prompt(ctx, actor, racingAdminPrompt{Action: "dm-retry", RaceID: raceID, DMUser: userID, DeliveryMessage: message, DeliveryAbsent: absent})
 	case "result-dm":
 		option := opts["enabled"]

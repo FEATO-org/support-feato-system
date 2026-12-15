@@ -16,6 +16,8 @@ FEATO競馬の [設計 v0.2](docs/racing/design.md)、[技術設計](docs/racing
 
 `/race next` で出走表、`/race bet` で馬番・金額を指定して確認します。本人の馬券は `/race tickets`、FGBの参加・残高・履歴は `/fgb` にあります。告知した適用日時以降、FGB参加中は休眠中も純資産・回収率ランキングの公開対象です。個別の非公開設定はありません。`/fgb leave` で離脱すると新しいランキングから外れます。既存の参加者は次の購入・変更前に `/fgb join` で再同意してください。[公開内容と運用者の移行手順](docs/racing/fgb-ranking.md)
 
+[WIN5の参加・運用案](docs/racing/win5.md) は通常券とは別の5競走開催です。[隔離検証](docs/racing/validation/win5.md) で価格の偏りが確認されたため、発売・結果DMは未採用でOFFです。
+
 管理者は既存の `RACING_DB_DSN` で読み取り専用の `racing trial-report -week last`、`-week YYYY-MM-DD`（JST月曜）、`-from YYYY-MM-DD -until YYYY-MM-DD`（開始を含み終了を除く）を実行できます。期間省略は累計です。現行オッズ1は購入・換金・外部移転のできないF$での試験運用に限る条件付き採用です。無作為回収率の未達と、単純な人気・階級戦略の偏りを試験レビューで確認します。[P4操作・境界・引き継ぎ](docs/racing/handoff/p04.md)
 
 ## DB接続設定

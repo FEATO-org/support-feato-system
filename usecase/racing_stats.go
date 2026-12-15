@@ -255,7 +255,7 @@ func (s *RacingRead) FGRanking(ctx context.Context, roi bool) ([]FGBRank, error)
 		if !roi || len(totals) == 0 {
 			return nil
 		}
-		err = tx.WalkSettledTickets(RacingPeriod{}, "", func(t FinanceTicket) error {
+		err = walkFGBTickets(tx, RacingPeriod{}, "", func(t FinanceTicket) error {
 			if m := totals[t.User]; m != nil {
 				return m.add(t)
 			}
@@ -503,7 +503,7 @@ func (s *RacingRead) weekly(ctx context.Context, user string, week *time.Time) (
 			}
 			out.OwnFinance = new(RacingTotals)
 			out.OwnBank = new(RacingBankDelta)
-			if err := tx.WalkSettledTickets(out.Period, user, func(t FinanceTicket) error { return out.OwnFinance.add(t) }); err != nil {
+			if err := walkFGBTickets(tx, out.Period, user, func(t FinanceTicket) error { return out.OwnFinance.add(t) }); err != nil {
 				return err
 			}
 			out.OwnFinance.rate()
@@ -515,7 +515,7 @@ func (s *RacingRead) weekly(ctx context.Context, user string, week *time.Time) (
 		}
 		bettors := map[string]bool{}
 		total := new(RacingTotals)
-		if err := tx.WalkSettledTickets(out.Period, "", func(t FinanceTicket) error {
+		if err := walkFGBTickets(tx, out.Period, "", func(t FinanceTicket) error {
 			bettors[t.User] = true
 			return total.add(t)
 		}); err != nil {

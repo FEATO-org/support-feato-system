@@ -26,6 +26,7 @@ type RacingOperationsStatus struct {
 	NextScheduled   time.Time
 	NextCancelled   bool
 	ScheduleMissing bool
+	Win5Week        string
 	WeeklyPending   bool
 	WeeklyDueAt     time.Time
 	DailyPending    bool
@@ -73,6 +74,15 @@ func (o *RacingOperations) Reconcile(ctx context.Context, admissions bool) (stat
 }
 
 func (o *RacingOperations) reconcile(ctx context.Context, admissions bool) (RacingOperationsStatus, error) {
+	status, err := o.reconcileOrdinary(ctx, admissions)
+	// 通常競走は先にコミットし、WIN5の遅延で通常の締切・払戻を巻き戻さない。
+	if err == nil && status.Active && status.Win5Week != "" && !status.WeeklyPending {
+		err = o.finance.ReconcileWin5(ctx, status.Win5Week, admissions)
+	}
+	return status, err
+}
+
+func (o *RacingOperations) reconcileOrdinary(ctx context.Context, admissions bool) (RacingOperationsStatus, error) {
 	for step := 0; step < 64; step++ {
 		status, err := o.Status(ctx)
 		if err != nil || !status.Active {
@@ -80,6 +90,11 @@ func (o *RacingOperations) reconcile(ctx context.Context, admissions bool) (Raci
 		}
 		allowAdmissions := admissions && status.Mode != RacingSuspended
 		if status.WeeklyPending {
+			if status.Win5Week != "" {
+				if err := o.finance.ReconcileWin5(ctx, status.Win5Week, false); err != nil {
+					return status, err
+				}
+			}
 			if status.DatabaseTime.Before(status.WeeklyDueAt) {
 				if allowAdmissions && status.DailyPending && !status.DatabaseTime.Before(mustOperationsWeek(status.FirstWeek)) {
 					return status, o.finance.DailyLoans(ctx, status.DatabaseTime.In(financeJST).Format(financeDate))

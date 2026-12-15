@@ -227,6 +227,9 @@ func (s *RacingDiscord) renderPrivatePage(ctx context.Context, action string, ac
 		}
 		for _, l := range p.Rows {
 			label := ledgerDisplay(l.Kind)
+			if strings.HasPrefix(l.Reference, "win5:") {
+				label = "WIN5 " + label
+			}
 			if a := l.Bonus; a != nil {
 				label += fmt.Sprintf("（%s週・第%d段階）", a.Week, a.Tier)
 			}
@@ -334,6 +337,8 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 		}
 		buttons, err := s.racingPageButtons(actor, "race-ranking", kind, call.integer("page"), len(ranks))
 		return strings.Join(lines, "\n"), buttons, err
+	case "race/win5":
+		return s.showWin5(ctx, actor, call.text("week"))
 	case "race/bet":
 		action := call.text("action")
 		if action == "" {
