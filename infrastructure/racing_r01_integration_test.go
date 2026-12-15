@@ -145,6 +145,21 @@ func TestRacingR01MariaDBStartsEverySlot(t *testing.T) {
 			if got := p5Count(t, db, "SELECT COUNT(*) FROM fgb_ledger WHERE kind='grant'"); got != 1 {
 				t.Fatalf("initial grants: %d", got)
 			}
+			if slot == 1 {
+				// 金融監査が正常でも、過去週の receipt が異なるキーなら再開できない。
+				// 接続の大文字小文字を区別しない照合順序に引きずられないこと。
+				actor.InteractionID = "1020"
+				mustFinance(t, store.SetRacingSuspended(ctx, true, actor))
+				date := week.Format(racingDate)
+				const change = "UPDATE fgb_receipts SET operation_key=? WHERE operation_key=?"
+				_, err = db.ExecContext(ctx, change, "Weekly:"+date, "weekly:"+date)
+				mustFinance(t, err)
+				actor.InteractionID = "1021"
+				expectFinance(t, store.SetRacingSuspended(ctx, false, actor), usecase.ErrFinanceInvariant)
+				_, err = db.ExecContext(ctx, change, "weekly:"+date, "Weekly:"+date)
+				mustFinance(t, err)
+				mustFinance(t, store.SetRacingSuspended(ctx, false, actor))
+			}
 		})
 	}
 }
