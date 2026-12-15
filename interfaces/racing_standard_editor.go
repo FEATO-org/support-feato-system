@@ -316,6 +316,10 @@ func (s *RacingDiscord) standardEditor(view usecase.RacingTicketManagement, p ra
 		return text, append(components, discordgo.ActionsRow{Components: []discordgo.MessageComponent{manage}}), nil
 	}
 	text += "**" + standardName(p.kind) + "**"
+	if p.kind == "quinella" {
+		// 選択後はプレースホルダーが消えるので、本文にも的中条件を残す。
+		text += "\n" + quinellaCondition + "。"
+	}
 	if p.kind == "place" {
 		places := frozenPlaceRanks(card)
 		if places == 0 {

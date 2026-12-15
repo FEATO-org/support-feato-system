@@ -109,6 +109,8 @@ SFS共通の `DISCORD_TOKEN`、`GUILD_IDS`、`DBUSER`、`DBPASSWORD`、`DBHOST` 
 
 ### 発売設定
 
+馬連はR4X1/Bでの試験運用を維持します。[100・200・250・500倍の比較](validation/standard-quinella.md)はオフライン限定です。200倍以外の候補への切替や発売の自動有効化はありません。
+
 **三連単は未採用です。** 移行・再起動・Discord一括有効化では発売しません。[検証結果](validation/standard-trifecta.md)を確認し、価格と発売条件の別承認、専用profileの固定digestと券種許可の正式登録、対象Guildの承認がすべて必要です。現行リリースでは候補の承認操作も `-market trifecta` のONも拒否します。将来、別profileへ切り替える場合は、全個別設定（有効なら三連単も）と旧契約をOFFにしてから設定し直します。既に発売中の契約は変えません。
 
 通常は後述のDiscord一括操作を使用します。保守CLIでは対象profileがリリースの正式採用レジストリに登録済みの場合だけ `racing operations standard-profile-approve -profile … -digest … -guild … -actor … -request … -apply` で承認を記録します。候補のIDとパラメータdigestが一致する必要があり、承認はGuild、操作者、操作IDに結び付きます。既定では承認行はありません。`racing operations standard-profile-digest -profile …` でバイナリ内候補のdigestを確認できます。
