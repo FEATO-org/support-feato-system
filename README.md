@@ -6,13 +6,9 @@ FEATO競馬の [設計 v0.2](docs/racing/design.md)、[技術設計](docs/racing
 
 ## FEATO競馬のF$試験運用
 
-競馬・FGBは既定で無効です。P5の設定、段階的な有効化と停止については [FEATO競馬の運用手順](docs/racing/operations.md) を参照してください。Discordを使う場合は以下を設定します。
+競馬・FGBは既定で無効です。P5の設定、段階的な有効化と停止については [FEATO競馬の運用手順](docs/racing/operations.md) を参照してください。Discord の登録範囲は `GUILD_IDS`、競馬の導入先は `/race-admin setup` で保存する DB 設定で決めます。
 
-| 設定 | 用途 |
-| --- | --- |
-| `RACING_DISCORD_GUILD_ID` | `GUILD_IDS` 内の1サーバー |
-| `RACING_DISCORD_CHANNEL_IDS` | コマンドを許可するチャンネルIDのカンマ区切り |
-| `RACING_DISCORD_ROLE_ID` | 任意。権限・チャンネル上書きのない専用ロール。BotにはManage Rolesと上位のロールが必要 |
+起動時に許可サーバーごとに通常・管理・競馬のコマンドを一括同期します。**初回起動前に専用 Application と登録一覧、単一プロセス運用を確認してください**。本番の終了時は登録を維持します。[導入・開発時の設定例・切り戻し](docs/discord-command-sync.md)
 
 `/race next` で出走表、`/race bet` で馬番・金額を指定して確認します。本人の馬券は `/race tickets`、FGBの参加・残高・履歴は `/fgb` にあります。ランキングはFGB参加とは別の公開同意制です。
 

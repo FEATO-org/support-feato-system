@@ -13,7 +13,7 @@
 | Interfaces / Infrastructure | `interfaces` はDiscordとP2P地震情報の処理・入力変換を担当する。`infrastructure` はDB、OAuth、名前生成、Discord通知に接続する。 |
 | DBと移行 | `config/database.go` が環境変数 DBUSER / DBPASSWORD / DBHOST から `database/sql` を開く。ComposeのDBはMariaDB。`db/schema.sql` の実定義には guilds、system_users、その中間表、tokens がある。 `Makefile` の mysqldef が宣言型差分を適用し、sqlcが `db/query.sql` から既存クエリ型を生成する。本番DBのバージョンと適用済みDDLは運用環境で確認が必要。 |
 | トランザクション | `infrastructure/system_user.go` で `BeginTx`、`sqlc.New(tx)`、defer Rollback、Commit。共通Unit of Workは存在しない。 |
-| Discord | `interfaces/discord_command.go` がコマンド定義と名前別ハンドラーを作る。`interfaces/discord.go` がGuild単位の登録とInteraction／Componentの dispatch を行う。エラー応答は `interfaces/utility.go`。 |
+| Discord | `interfaces` が定義とハンドラーを提供し、`cmd/server` で種別・名前をキーに登録と実行を接続する。コンポーネントの処理は CustomID で分ける。 |
 | バックグラウンド | `cmd/server/main.go` がEEW受信をgoroutineで起動し、signal context終了時に待ち合わせる。`interfaces/p2p_earthquake.go` はWebSocketを再接続する。永続ジョブスケジューラは存在せず、EEWの重複判定はプロセス内。 |
 | DI・設定・ログ | `cmd/server` がconstructorを手動で接続する。環境変数とOAuthのsecretファイルを読み込む。標準 `log` とwrapped errorを用いる。 |
 | テストとCI | Goは/usecaseと/interfacesに単体・受信ライフサイクルのテスト。CIはdevelop/mainへのPRとpushでGoのモジュール検証・テスト・vet・ビルド、Pythonのリリーステスト、linux/amd64のBuildxを実行する。CodeQLワークフローがある。既存CIにはMariaDB実接続テストが含まれない。 |
@@ -79,7 +79,7 @@ P5追補の番組版4では予定枠の隣接と実発走のJST日を別に評�
 
 DBの管理用固定行とマスター行をこの順序で取得する。同じ金融トランザクション内でDB時刻と運用許可を確認する。初回の管理週・開始枠、開始前の未開催枠、操作監査は一括で確定する。重大な金融不変条件違反ではセーブポイントまでロールバックし、排他を維持したまま障害状態のみ確定する。
 
-Discordの管理コマンド登録、一般コマンド登録、開催・金融、公開配送にはそれぞれの実行経路がある。DBの通知設定は通知先と通知有効化時刻を管理し、ロールだけを変更しても保留通知の配送先は維持する。管理ジョブ、本人限定の操作確認、週次のロール判定、週間報告の確定ページはDBに保存する。
+Discord の通常・管理・公開コマンドは [Guild ごとに一括同期](../discord-command-sync.md)する。開催・金融、公開配送はコマンド登録の成否に依存しない。DBの通知設定は通知先と通知有効化時刻を管理し、ロールだけを変更しても保留通知の配送先は維持する。管理ジョブ、本人限定の操作確認、週次のロール判定、週間報告の確定ページはDBに保存する。
 
 ### 公開完了と精算通知
 

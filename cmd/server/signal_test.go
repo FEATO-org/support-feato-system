@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -22,8 +23,22 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+// DB が応答しない場合、登録 API には到達しない。受付開始ログで模擬 Gateway を進める。
+type gatewayOutput struct {
+	buf   bytes.Buffer
+	once  sync.Once
+	ready chan struct{}
+}
+
+func (o *gatewayOutput) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("discord job=gateway status=ready")) {
+		o.once.Do(func() { close(o.ready) })
+	}
+	return o.buf.Write(p)
+}
+
 // 別プロセスで本物の run と DiscordGo を通す。接続先はループバックの
-// 模擬サーバーだけ。DB も同じポートで握手の応答を返さず、取消可能性を検証する。
+// 模擬サーバーだけ。DB は握手を中断するか、明示されたローカル使い捨て DB を使う。
 func TestServerSIGTERM(t *testing.T) {
 	if addr := os.Getenv("SFS_TEST_LOCAL_GATEWAY"); addr != "" {
 		host, _, err := net.SplitHostPort(addr)
@@ -39,24 +54,43 @@ func TestServerSIGTERM(t *testing.T) {
 		t.Setenv("DBUSER", "fixture")
 		t.Setenv("DBPASSWORD", "secret-database")
 		t.Setenv("DBPASSWORD_FILE", "")
+		if host := os.Getenv("SFS_DB_SECRET_TEST_HOST"); os.Getenv("SFS_COMMAND_TEST_MARIADB") == "true" && host != "" {
+			ip, _, err := net.SplitHostPort(host)
+			if err != nil || ip != "127.0.0.1" || os.Getenv("SFS_DB_SECRET_TEST_USER") != "fixture" {
+				t.Fatal("local disposable database required")
+			}
+			t.Setenv("DBHOST", host)
+			t.Setenv("DBPASSWORD", "")
+			t.Setenv("DBPASSWORD_FILE", os.Getenv("SFS_DB_SECRET_TEST_FILE"))
+		}
 		t.Setenv("DISCORD_TOKEN", "secret-token")
 		t.Setenv("GUILD_IDS", "13")
 		t.Setenv("NOTIFY_CHANNEL_ID", "")
-		t.Setenv("APP_MODE", "production")
+		if os.Getenv("APP_MODE") == "" {
+			t.Setenv("APP_MODE", "production")
+		}
 		t.Setenv("DISCORD_DELETE_COMMANDS_ON_SHUTDOWN", "true")
+		t.Setenv("DISCORD_SINGLE_PROCESS", "true")
+		t.Setenv("DISCORD_DEVELOPMENT_APPLICATION_ID", "22")
 		if err := run(); err != nil {
 			t.Fatal(err)
 		}
 		return
 	}
-	for _, phase := range []string{"discovery", "hello", "ready"} {
+	for _, phase := range []string{"discovery", "hello", "ready", "bulk", "keep", "cleanup"} {
 		t.Run(phase, func(t *testing.T) {
+			withDB := phase == "bulk" || phase == "keep" || phase == "cleanup"
+			if withDB && (os.Getenv("SFS_COMMAND_TEST_MARIADB") != "true" || os.Getenv("SFS_DB_SECRET_TEST_HOST") == "") {
+				t.Skip("optional loopback MariaDB fixture not configured")
+			}
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 			defer cancel()
 			signal := make(chan struct{})
+			output := &gatewayOutput{ready: make(chan struct{})}
 			registered := make(chan struct{})
 			denied := make(chan struct{})
 			var once sync.Once
+			var deleted atomic.Int32
 			local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/gateway":
@@ -82,13 +116,17 @@ func TestServerSIGTERM(t *testing.T) {
 							t.Error(err)
 							return
 						}
-						_ = c.WriteMessage(websocket.TextMessage, []byte(`{"op":0,"s":1,"t":"READY","d":{"session_id":"fixture","user":{"id":"11"},"application":{"id":"11"},"guilds":[]}}`))
+						_ = c.WriteMessage(websocket.TextMessage, []byte(`{"op":0,"s":1,"t":"READY","d":{"session_id":"fixture","user":{"id":"11"},"application":{"id":"22"},"guilds":[]}}`))
+						ready := output.ready
+						if withDB {
+							ready = registered
+						}
 						select {
-						case <-registered:
+						case <-ready:
 						case <-ctx.Done():
 							return
 						}
-						_ = c.WriteMessage(websocket.TextMessage, []byte(`{"op":0,"s":2,"t":"INTERACTION_CREATE","d":{"type":2,"id":"67","application_id":"11","guild_id":"13","channel_id":"17","token":"secret-interaction","member":{"user":{"id":"99"},"permissions":"0"},"data":{"name":"create-system-user","type":1}}}`))
+						_ = c.WriteMessage(websocket.TextMessage, []byte(`{"op":0,"s":2,"t":"INTERACTION_CREATE","d":{"type":2,"id":"67","application_id":"22","guild_id":"13","channel_id":"17","token":"secret-interaction","member":{"user":{"id":"99"},"permissions":"0"},"data":{"name":"create-system-user","type":1}}}`))
 						select {
 						case <-denied:
 						case <-ctx.Done():
@@ -101,20 +139,35 @@ func TestServerSIGTERM(t *testing.T) {
 							return
 						}
 					}
-				case "/applications/11/guilds/13/commands":
-					if r.Method != http.MethodPost {
-						t.Errorf("unexpected method: %s", r.Method)
+				case "/applications/22/guilds/13/commands":
+					if !withDB {
+						t.Error("REST before a successful settings read")
 					}
-					var command discordgo.ApplicationCommand
-					_ = json.NewDecoder(r.Body).Decode(&command)
-					if command.Name == "dice" {
-						// 通常コマンド登録失敗でも用意済みハンドラーは動く。
+					if r.Method == http.MethodGet {
+						fmt.Fprint(w, "[]")
+						return
+					}
+					var commands []*discordgo.ApplicationCommand
+					if r.Method != http.MethodPut || json.NewDecoder(r.Body).Decode(&commands) != nil || len(commands) != 4 {
+						t.Error("expected ordinary and admin definitions")
+					}
+					if phase == "bulk" {
+						// 登録が拒否されても用意済みハンドラーは動く。
 						w.WriteHeader(http.StatusForbidden)
 						fmt.Fprint(w, `{"message":"secret-body","code":50013}`)
-						once.Do(func() { close(registered) })
 					} else {
-						fmt.Fprint(w, `{}`)
+						for i, c := range commands {
+							c.ID, c.GuildID, c.ApplicationID = fmt.Sprint(300+i), "13", "22"
+						}
+						_ = json.NewEncoder(w).Encode(commands)
 					}
+					once.Do(func() { close(registered) })
+				case "/applications/22/guilds/13/commands/300", "/applications/22/guilds/13/commands/301", "/applications/22/guilds/13/commands/302", "/applications/22/guilds/13/commands/303":
+					if r.Method != http.MethodDelete || phase != "cleanup" {
+						t.Error("unexpected cleanup")
+					}
+					deleted.Add(1)
+					w.WriteHeader(http.StatusNoContent)
 				case "/interactions/67/secret-interaction/callback":
 					var reply discordgo.InteractionResponse
 					if err := json.NewDecoder(r.Body).Decode(&reply); err != nil || reply.Data == nil || reply.Data.Flags&discordgo.MessageFlagsEphemeral == 0 || !strings.Contains(reply.Data.Content, "管理者") {
@@ -141,8 +194,15 @@ func TestServerSIGTERM(t *testing.T) {
 			}
 			cmd := exec.CommandContext(ctx, exe, "-test.run=^TestServerSIGTERM$", "-test.v")
 			cmd.Env = []string{"SFS_TEST_LOCAL_GATEWAY=" + local.Listener.Addr().String(), "GORACE=atexit_sleep_ms=0", "GOMAXPROCS=2"}
-			var output bytes.Buffer
-			cmd.Stdout, cmd.Stderr = &output, &output
+			if phase == "cleanup" {
+				cmd.Env = append(cmd.Env, "APP_MODE=development")
+			}
+			if withDB {
+				for _, key := range []string{"SFS_COMMAND_TEST_MARIADB", "SFS_DB_SECRET_TEST_HOST", "SFS_DB_SECRET_TEST_USER", "SFS_DB_SECRET_TEST_FILE"} {
+					cmd.Env = append(cmd.Env, key+"="+os.Getenv(key))
+				}
+			}
+			cmd.Stdout, cmd.Stderr = output, output
 			if err = cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
@@ -155,8 +215,14 @@ func TestServerSIGTERM(t *testing.T) {
 				t.Error("server did not reach expected phase")
 			}
 			err = cmd.Wait()
-			got := output.String()
-			if err != nil || strings.Contains(got, "secret-") || (phase == "ready" && !strings.Contains(got, "command=dice failure=forbidden")) {
+			got := output.buf.String()
+			if phase == "cleanup" && deleted.Load() != 4 {
+				t.Errorf("unexpected number of deletes: %d", deleted.Load())
+			}
+			if (phase == "keep" || phase == "cleanup") && !strings.Contains(got, "job=command_sync status=ok") {
+				t.Errorf("missing startup synchronization: %s", got)
+			}
+			if err != nil || strings.Contains(got, "secret-") || (phase == "bulk" && !strings.Contains(got, "operation=overwrite command=core failure=forbidden")) {
 				t.Fatalf("shutdown error: %v, log: %s", err, got)
 			}
 		})

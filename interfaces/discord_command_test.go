@@ -130,15 +130,24 @@ func (f *commandTransport) checkInitial(t *testing.T, private, deferred bool) st
 	return got.Data.Content
 }
 
+func commandHandlers(ctx context.Context, di DiscordCommandInterfaces) map[string]func(*discordgo.Session, *discordgo.InteractionCreate) {
+	handlers := make(map[string]func(*discordgo.Session, *discordgo.InteractionCreate))
+	for _, c := range di.Commands() {
+		handlers[c.Definition.Name] = func(s *discordgo.Session, i *discordgo.InteractionCreate) { c.Handle(ctx, s, i) }
+	}
+	return handlers
+}
+
 func TestOrdinaryCommandPermissions(t *testing.T) {
-	di := NewDiscordCommandInterfaces(t.Context(), nil, nil, nil)
-	handlers := di.BuildCommandHandlers()
-	commands := di.BuildCommands()
+	di := NewDiscordCommandInterfaces(nil, nil, nil)
+	handlers := commandHandlers(t.Context(), di)
+	commands := di.Commands()
 	if len(commands) != 3 || len(handlers) != len(commands) {
 		t.Fatal("unexpected command count")
 	}
-	for _, c := range commands {
-		if c == nil || handlers[c.Name] == nil {
+	for _, entry := range commands {
+		c := entry.Definition
+		if c == nil || entry.Handle == nil || handlers[c.Name] == nil {
 			t.Fatal("missing command handler")
 		}
 		if c.Name == "create-system-user" {
@@ -189,7 +198,7 @@ func TestSystemUserCommandDeniesBeforeWrite(t *testing.T) {
 				}
 			}
 			users := &fakeSystemUserCreator{}
-			h := NewDiscordCommandInterfaces(t.Context(), nil, nil, users, allowed...).BuildCommandHandlers()["create-system-user"]
+			h := commandHandlers(t.Context(), NewDiscordCommandInterfaces(nil, nil, users, allowed...))["create-system-user"]
 			e := commandEvent("create-system-user")
 			tc.change(e.Interaction)
 			h(s, e)
@@ -203,7 +212,7 @@ func TestSystemUserCommandDeniesBeforeWrite(t *testing.T) {
 func TestSystemUserCommandIgnoresUnrelatedInteractions(t *testing.T) {
 	s, wire, _ := commandSession(t)
 	users := &fakeSystemUserCreator{}
-	h := NewDiscordCommandInterfaces(t.Context(), nil, nil, users, "100").BuildCommandHandlers()["create-system-user"]
+	h := commandHandlers(t.Context(), NewDiscordCommandInterfaces(nil, nil, users, "100"))["create-system-user"]
 	h(s, nil)
 	h(s, &discordgo.InteractionCreate{})
 	h(s, commandEvent("race"))
@@ -249,7 +258,7 @@ func TestSystemUserCommandPrivateLifecycle(t *testing.T) {
 			s, wire, logs := commandSession(t)
 			wire.failMethod = tc.failMethod
 			users := &fakeSystemUserCreator{err: tc.err}
-			handlers := NewDiscordCommandInterfaces(t.Context(), nil, nil, users, " 100 ", "100").BuildCommandHandlers()
+			handlers := commandHandlers(t.Context(), NewDiscordCommandInterfaces(nil, nil, users, " 100 ", "100"))
 			const payload = `{"id":"91478001122334455","application_id":"999","type":2,"guild_id":"100","channel_id":"200","token":"FIXTURE_PRIVATE_DO_NOT_LOG",
 				"member":{"permissions":"8","user":{"id":"91478001122334456"}},"data":{"name":"create-system-user","type":1}}`
 			var event discordgo.InteractionCreate
@@ -314,9 +323,9 @@ func TestOrdinaryCommandReplies(t *testing.T) {
 				wire.failMethod = http.MethodPost
 			}
 			tc.e.Member.Permissions = 0
-			di := NewDiscordCommandInterfaces(t.Context(), usecase.NewDice(), usecase.NewCharacter(gen), nil, "100")
+			di := NewDiscordCommandInterfaces(usecase.NewDice(), usecase.NewCharacter(gen), nil, "100")
 			data, _ := slashCommandData(tc.e)
-			di.BuildCommandHandlers()[data.Name](s, tc.e)
+			commandHandlers(t.Context(), di)[data.Name](s, tc.e)
 			private := tc.class == "input" || tc.class == "generator" || tc.name == "failed private response"
 			got := wire.checkInitial(t, private, false)
 			if !strings.Contains(got, tc.want) || tc.class != "" && !strings.Contains(logs.String(), "failure="+tc.class+" ref=") {

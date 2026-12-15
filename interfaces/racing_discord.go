@@ -45,10 +45,6 @@ type RacingInteractionClient interface {
 	Edit(context.Context, *discordgo.Interaction, string, []discordgo.MessageComponent) error
 }
 
-type RacingCommandRegistrar interface {
-	RegisterRacingCommand(context.Context, string, *discordgo.ApplicationCommand) error
-}
-
 type RacingDiscord struct {
 	reader     racingDiscordReader
 	finance    racingDiscordFinance
@@ -95,26 +91,9 @@ func (s *RacingDiscord) SetDMSettings(settings interface {
 	s.dmSettings = settings
 }
 
-func (s *RacingDiscord) Register(ctx context.Context, client RacingCommandRegistrar) error {
-	if s.guild == "" {
-		return errors.New("racing command scope is missing")
-	}
-	for _, command := range RacingDiscordCommands() {
-		if err := client.RegisterRacingCommand(ctx, s.guild, command); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 type RacingDiscordSession struct {
 	Session       *discordgo.Session
 	ApplicationID string
-}
-
-func (s RacingDiscordSession) RegisterRacingCommand(ctx context.Context, guild string, c *discordgo.ApplicationCommand) error {
-	_, err := s.Session.ApplicationCommandCreate(s.ApplicationID, guild, c, discordgo.WithContext(ctx))
-	return err
 }
 
 func racingMentions() *discordgo.MessageAllowedMentions {

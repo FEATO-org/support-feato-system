@@ -10,38 +10,16 @@ import (
 )
 
 type DiscordInterfaces interface {
-	CreateApplicationCommand(ctx context.Context, s *discordgo.Session, applicationID string) error
-	AddCommandHandler(s *discordgo.Session, begin BeginDiscordRequest)
-	AddComponentHandler(s *discordgo.Session, begin BeginDiscordRequest)
 	AddGuildLeaveHandler(s *discordgo.Session, begin BeginDiscordRequest)
 	AddMessageHandler(s *discordgo.Session, begin BeginDiscordRequest)
 }
 
 type discordInterfaces struct {
-	discordCommandInterfaces DiscordCommandInterfaces
-	guildIDs                 []string
-	discordConfig            config.DiscordConfig
+	discordConfig config.DiscordConfig
 }
 
-// AddComponentHandler implements DiscordInterfaces.
-func (di *discordInterfaces) AddComponentHandler(s *discordgo.Session, begin BeginDiscordRequest) {
-	s.AddHandler(func(s *discordgo.Session, i *discordgo.InteractionCreate) {
-		if i == nil || i.Interaction == nil || i.Type != discordgo.InteractionMessageComponent {
-			return
-		}
-		data, ok := i.Data.(discordgo.MessageComponentInteractionData)
-		if ok {
-			di.dispatch(begin, s, i, data.CustomID, DiscordCommandInterfaces.BuildMessageComponentHandlers)
-		}
-	})
-}
-
-func NewDiscordInterfaces(discordCommandInterfaces DiscordCommandInterfaces, guildIDs []string, discordConfig config.DiscordConfig) DiscordInterfaces {
-	return &discordInterfaces{
-		discordCommandInterfaces: discordCommandInterfaces,
-		guildIDs:                 guildIDs,
-		discordConfig:            discordConfig,
-	}
+func NewDiscordInterfaces(discordConfig config.DiscordConfig) DiscordInterfaces {
+	return &discordInterfaces{discordConfig: discordConfig}
 }
 
 func (di *discordInterfaces) AddMessageHandler(s *discordgo.Session, begin BeginDiscordRequest) {
@@ -95,64 +73,5 @@ func (di *discordInterfaces) AddGuildLeaveHandler(s *discordgo.Session, begin Be
 	})
 }
 
-func (di *discordInterfaces) CreateApplicationCommand(ctx context.Context, s *discordgo.Session, applicationID string) error {
-	commands := di.discordCommandInterfaces.BuildCommands()
-	for _, guildID := range di.guildIDs {
-		for _, v := range commands {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			started := time.Now()
-			_, err := s.ApplicationCommandCreate(applicationID, guildID, v, discordgo.WithContext(ctx))
-			log.Printf("discord job=command_registration %s", DiscordCommandFields("create", v.Name, time.Since(started), err))
-			if err != nil {
-				return err
-			}
-		}
-	}
-	if len(di.guildIDs) > 0 && len(commands) > 0 {
-		log.Print("discord job=command_registration status=ok")
-	}
-	return nil
-}
-
-func (di *discordInterfaces) AddCommandHandler(s *discordgo.Session, begin BeginDiscordRequest) {
-	s.AddHandler(func(s *discordgo.Session, i *discordgo.InteractionCreate) {
-		if data, ok := slashCommandData(i); ok {
-			di.dispatch(begin, s, i, data.Name, DiscordCommandInterfaces.BuildCommandHandlers)
-		}
-	})
-}
-
 // BeginDiscordRequest は受付中のみ、処理期限と待機対象から外す関数を返す。
 type BeginDiscordRequest func() (context.Context, func(), bool)
-
-type interactionHandlers = map[string]func(*discordgo.Session, *discordgo.InteractionCreate)
-
-// 同時実行中の要求間で context を共有しないよう、要求ごとにアダプターを浅く複製する。
-func (di discordCommandInterfaces) WithContext(ctx context.Context) DiscordCommandInterfaces {
-	di.ctx = ctx
-	return &di
-}
-
-func (di *discordInterfaces) dispatch(begin BeginDiscordRequest, s *discordgo.Session, i *discordgo.InteractionCreate, name string, build func(DiscordCommandInterfaces) interactionHandlers) {
-	ctx, finish, ok := begin()
-	if !ok {
-		return
-	}
-	defer finish()
-	if h := build(di.discordCommandInterfaces.WithContext(ctx))[name]; h != nil {
-		h(s, i)
-	}
-}
-
-func margeCommandHandlerMap(baseMap, appendMap map[string]func(s *discordgo.Session, i *discordgo.InteractionCreate)) map[string]func(s *discordgo.Session, i *discordgo.InteractionCreate) {
-	marge := map[string]func(s *discordgo.Session, i *discordgo.InteractionCreate){}
-	for k, v := range baseMap {
-		marge[k] = v
-	}
-	for k, v := range appendMap {
-		marge[k] = v
-	}
-	return (marge)
-}
