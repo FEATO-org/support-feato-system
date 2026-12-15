@@ -576,6 +576,9 @@ func standardAdminText(p usecase.StandardAdminPlan) string {
 		limit, profile = 1000, string(s.Profile)
 	}
 	text := fmt.Sprintf("次回新規発売の設定\nProfile %s｜全券種購入上限 %d F$\n複数単勝 %t｜複勝 %t｜馬連 %t｜馬単 %t", profile, limit, s.MultiWin, s.Place, s.Quinella, s.Exacta)
+	if s.Trifecta {
+		text += "｜三連単 true"
+	}
 	if p.Release.Profile == "" {
 		return text + "\n正式採用済みのデフォルトprofileがありません。"
 	}

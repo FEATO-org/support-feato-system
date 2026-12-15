@@ -377,7 +377,7 @@ func (s *RacingRead) Tickets(ctx context.Context, user string, before int64) (ou
 				horses = append(horses, names[id])
 			}
 			separator := "－"
-			if string(t.Kind) == "exacta" {
+			if t.Kind.Ordered() {
 				separator = "→"
 			}
 			out.Rows = append(out.Rows, RacingOwnTicket{
@@ -442,7 +442,7 @@ func (s *RacingRead) TicketForRace(ctx context.Context, user, race string) (out 
 			names = append(names, entry.Name)
 		}
 		separator := "－"
-		if t.Kind == racing.TicketExacta {
+		if t.Kind.Ordered() {
 			separator = "→"
 		}
 		out = RacingOwnTicket{ID: t.ID, RaceID: t.RaceID, Kind: string(t.Kind), RuleVersion: t.RuleVersion, Status: t.Status, OddsTenths: t.OddsTenths,

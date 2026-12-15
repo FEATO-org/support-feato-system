@@ -182,7 +182,7 @@ func renderRacingDM(s usecase.RacingSettlement, user string, showCount bool) (st
 		if kind == "" {
 			kind, selection = racing.TicketWin, []int{ticket.HorseID}
 		}
-		label := map[racing.StandardKind]string{racing.TicketWin: "単勝", racing.TicketPlace: "複勝", racing.TicketQuinella: "馬連", racing.TicketExacta: "馬単"}[kind]
+		label := standardName(string(kind))
 		ids, _, err := racing.NormalizeStandardSelection(kind, selection)
 		if err != nil {
 			return "", usecase.ErrFinanceInvariant
@@ -200,7 +200,7 @@ func renderRacingDM(s usecase.RacingSettlement, user string, showCount bool) (st
 			numbers = append(numbers, fmt.Sprint(entry.Number))
 		}
 		separator := "－"
-		if kind == racing.TicketExacta {
+		if kind.Ordered() {
 			separator = "→"
 		}
 		status := map[string]string{usecase.TicketWon: "的中", usecase.TicketLost: "不的中", usecase.TicketRefunded: "返還"}[ticket.Status]

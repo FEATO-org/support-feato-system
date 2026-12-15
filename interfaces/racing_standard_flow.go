@@ -40,6 +40,8 @@ func standardName(kind string) string {
 		return "馬連"
 	case "exacta":
 		return "馬単"
+	case "trifecta":
+		return "三連単"
 	}
 	return "不明"
 }
@@ -64,10 +66,18 @@ func standardSelection(card usecase.PublicRacingCard, kind string, selection []i
 		entries = append(entries, fmt.Sprintf("%d番 %s", entry.Number, limitRacingOption(entry.Name)))
 	}
 	separator := "－"
-	if kind == "exacta" {
+	if racing.StandardKind(kind).Ordered() {
 		separator = "→"
 	}
-	return strings.Join(entries, separator)
+	label := strings.Join(entries, separator)
+	// 長い馬名で選択欄から3頭目の馬番が欠落する場合だけ、馬番に絞る。
+	if len(entries) == 3 && limitRacingOption(standardName(kind)+" "+label) != standardName(kind)+" "+label {
+		for i, entry := range selected {
+			entries[i] = fmt.Sprintf("%d番", entry.Number)
+		}
+		return strings.Join(entries, separator)
+	}
+	return label
 }
 func ticketSelection(t usecase.FinanceTicket) []int {
 	if len(t.Selection) != 0 {
@@ -302,7 +312,7 @@ func (s *RacingDiscord) standardFlow(ctx context.Context, p racingPrompt, value 
 			return "", nil, usecase.ErrInvalidBet
 		}
 		p.selection = append(p.selection, found)
-		if (p.kind == "exacta" || p.kind == "quinella") && len(p.selection) == 1 {
+		if len(p.selection) < racing.StandardKind(p.kind).SelectionSize() {
 			return s.standardHorses(p, card)
 		}
 		if p.kind == "quinella" {
@@ -328,21 +338,13 @@ func (s *RacingDiscord) standardHorses(p racingPrompt, card usecase.PublicRacing
 	if err != nil {
 		return "", nil, err
 	}
-	first := 0
-	if standardPairKind(p.kind) && len(p.selection) == 1 {
-		first = p.selection[0]
-	}
-	options := standardEditorHorseOptions(card, p.kind, first, 0)
+	options := standardPrefixOptions(card, p.kind, p.selection, 0)
 	if len(options) == 0 || len(options) > 25 {
 		return "", nil, usecase.ErrFinanceState
 	}
 	label := "馬を選択"
-	if p.kind == "exacta" {
-		if len(p.selection) == 0 {
-			label = "1着馬を選択"
-		} else {
-			label = "2着馬を選択"
-		}
+	if racing.StandardKind(p.kind).Ordered() {
+		label = fmt.Sprintf("%d着馬を選択", len(p.selection)+1)
 	} else if p.kind == "quinella" {
 		label = "2頭を選択（順不同）"
 	} else if p.kind == "place" {

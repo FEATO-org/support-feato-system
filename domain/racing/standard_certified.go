@@ -54,6 +54,9 @@ type StandardProfileSpec struct {
 	PurchaseLimit          int64
 	PlaceMinimumField      int
 	RoundingVersion        string `json:",omitempty"`
+	// 旧profileのJSONと承認digestはバイト単位で維持する。
+	TrifectaCeiling     int     `json:",omitempty"`
+	TrifectaCoefficient float64 `json:",omitempty"`
 }
 
 // NewStandardProfile returns a fixed, versioned comparison candidate.
@@ -93,6 +96,15 @@ var r4Designs = map[string]r4Design{
 }
 
 func StandardProfileSpecification(profile StandardProfile) (StandardProfileSpec, error) {
+	// 未採用の比較候補。試験運用中の4券種・共通Qには手を加えない。
+	if ceiling := trifectaCeiling(profile); ceiling != 0 {
+		spec, err := StandardProfileSpecification("r4x1-b-v1")
+		if err != nil {
+			return StandardProfileSpec{}, err
+		}
+		spec.ID, spec.TrifectaCeiling, spec.TrifectaCoefficient = profile, ceiling, 0.90
+		return spec, nil
+	}
 	var spec StandardProfileSpec
 	model, suffix, ok := strings.Cut(string(profile), "-")
 	if !ok || len(suffix) != 4 || suffix[1:] != "-v1" {
@@ -136,6 +148,18 @@ func StandardProfileSpecification(profile StandardProfile) (StandardProfileSpec,
 	return spec, nil
 }
 
+func trifectaCeiling(profile StandardProfile) int {
+	switch profile {
+	case "r4x1-b-t100-v1":
+		return 1000
+	case "r4x1-b-t500-v1":
+		return 5000
+	case "r4x1-b-t1000-v1":
+		return 10000
+	}
+	return 0
+}
+
 func (s StandardProfileSpec) PriceCoefficient(kind StandardKind) float64 {
 	switch kind {
 	case TicketWin:
@@ -146,6 +170,8 @@ func (s StandardProfileSpec) PriceCoefficient(kind StandardKind) float64 {
 		return s.Coefficients[1]
 	case TicketExacta:
 		return s.Coefficients[2]
+	case TicketTrifecta:
+		return s.TrifectaCoefficient
 	default:
 		return 0
 	}
@@ -181,6 +207,9 @@ func FreezeCertifiedOdds(snapshot *OddsSnapshot, sales StandardSales, profile St
 	spec, err := StandardProfileSpecification(profile)
 	if err != nil {
 		return err
+	}
+	if sales.Trifecta && spec.TrifectaCeiling == 0 {
+		return ErrStandardTicket
 	}
 	ids, _ := snapshot.winPrices()
 	if err := snapshot.ValidateStandardOdds(ids); err != nil {
@@ -251,6 +280,10 @@ func FreezeCertifiedOdds(snapshot *OddsSnapshot, sales StandardSales, profile St
 			standard.Unavailable = append(standard.Unavailable, StandardUnavailable{TicketExacta, "calculation"})
 			sales.Exacta = false
 		}
+		if sales.Trifecta {
+			standard.Unavailable = append(standard.Unavailable, StandardUnavailable{TicketTrifecta, "calculation"})
+			sales.Trifecta = false
+		}
 	}
 	if sales.Place && len(ids) >= 5 {
 		standard.Rules = append(standard.Rules, StandardRule{Kind: TicketPlace, Version: CertifiedRuleVersion, ModelVersion: CertifiedModelVersion, Places: places, MinTenths: 10, MaxTenths: spec.Ceilings[0]})
@@ -262,6 +295,10 @@ func FreezeCertifiedOdds(snapshot *OddsSnapshot, sales StandardSales, profile St
 	}
 	if sales.Exacta {
 		standard.Rules = append(standard.Rules, StandardRule{Kind: TicketExacta, Version: CertifiedRuleVersion, ModelVersion: CertifiedModelVersion, MinTenths: 10, MaxTenths: spec.Ceilings[2]})
+	}
+	if sales.Trifecta {
+		// 確認token・発券記録でも上限違いを識別できるように価格版を凍結。
+		standard.Rules = append(standard.Rules, StandardRule{Kind: TicketTrifecta, Version: CertifiedRuleVersion, ModelVersion: string(spec.ID), MinTenths: 10, MaxTenths: spec.TrifectaCeiling})
 	}
 	var availableRules []StandardRule
 	for _, rule := range standard.Rules {
@@ -286,8 +323,7 @@ func FreezeCertifiedOdds(snapshot *OddsSnapshot, sales StandardSales, profile St
 					failed = true
 					break
 				}
-				index := map[StandardKind]int{TicketPlace: 0, TicketQuinella: 1, TicketExacta: 2}[rule.Kind]
-				price, err = PriceTenths(p, spec.Coefficients[index], 11, rule.MaxTenths)
+				price, err = PriceTenths(p, spec.PriceCoefficient(rule.Kind), 11, rule.MaxTenths)
 				if err != nil {
 					failed = true
 					break
@@ -549,6 +585,11 @@ func (s OddsSnapshot) validateCertifiedOdds(horseIDs []int) error {
 			expected.MaxTenths = spec.Ceilings[1]
 		case TicketExacta:
 			expected.MaxTenths = spec.Ceilings[2]
+		case TicketTrifecta:
+			if spec.TrifectaCeiling == 0 {
+				return ErrStandardTicket
+			}
+			expected.ModelVersion, expected.MaxTenths = string(spec.ID), spec.TrifectaCeiling
 		default:
 			return ErrStandardTicket
 		}
@@ -563,7 +604,8 @@ func (s OddsSnapshot) validateCertifiedOdds(horseIDs []int) error {
 	unavailable := make(map[StandardKind]bool, len(snap.Unavailable))
 	for _, item := range snap.Unavailable {
 		if item.Kind == TicketWin || unavailable[item.Kind] || rules[item.Kind].Kind != "" ||
-			item.Kind != TicketPlace && item.Kind != TicketQuinella && item.Kind != TicketExacta {
+			item.Kind != TicketPlace && item.Kind != TicketQuinella && item.Kind != TicketExacta &&
+				(item.Kind != TicketTrifecta || spec.TrifectaCeiling == 0) {
 			return ErrStandardTicket
 		}
 		if item.Reason != "calculation" && !(item.Kind == TicketPlace && n < 5 && item.Reason == "field-size") {
