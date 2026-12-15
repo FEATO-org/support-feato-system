@@ -52,16 +52,22 @@ func TestServerSIGTERM(t *testing.T) {
 		discordgo.EndpointChannels = base + "/channels/"
 		t.Setenv("DBHOST", addr)
 		t.Setenv("DBUSER", "fixture")
-		t.Setenv("DBPASSWORD", "secret-database")
-		t.Setenv("DBPASSWORD_FILE", "")
 		if host := os.Getenv("SFS_DB_SECRET_TEST_HOST"); os.Getenv("SFS_COMMAND_TEST_MARIADB") == "true" && host != "" {
 			ip, _, err := net.SplitHostPort(host)
 			if err != nil || ip != "127.0.0.1" || os.Getenv("SFS_DB_SECRET_TEST_USER") != "fixture" {
 				t.Fatal("local disposable database required")
 			}
 			t.Setenv("DBHOST", host)
-			t.Setenv("DBPASSWORD", "")
 			t.Setenv("DBPASSWORD_FILE", os.Getenv("SFS_DB_SECRET_TEST_FILE"))
+			// 子プロセスにはパスのみを渡す。起動後にも平文へ展開されていないことを確認する。
+			t.Cleanup(func() {
+				if _, set := os.LookupEnv("DBPASSWORD"); set {
+					t.Error("DBPASSWORD was exported in file mode")
+				}
+			})
+		} else {
+			t.Setenv("DBPASSWORD", "secret-database")
+			t.Setenv("DBPASSWORD_FILE", "")
 		}
 		t.Setenv("DISCORD_TOKEN", "secret-token")
 		t.Setenv("GUILD_IDS", "13")
@@ -82,6 +88,9 @@ func TestServerSIGTERM(t *testing.T) {
 			withDB := phase == "bulk" || phase == "keep" || phase == "cleanup"
 			if withDB && (os.Getenv("SFS_COMMAND_TEST_MARIADB") != "true" || os.Getenv("SFS_DB_SECRET_TEST_HOST") == "") {
 				t.Skip("optional loopback MariaDB fixture not configured")
+			}
+			if withDB && os.Getenv("SFS_DB_SECRET_TEST_FILE") == "" {
+				t.Fatal("missing disposable DB password file setting")
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 			defer cancel()
@@ -216,14 +225,21 @@ func TestServerSIGTERM(t *testing.T) {
 			}
 			err = cmd.Wait()
 			got := output.buf.String()
+			// ログ漏えいを検出した場合も、元のログを CI 出力へ転載しない。
+			if strings.Contains(got, "secret-") || (withDB && strings.Contains(got, os.Getenv("SFS_DB_SECRET_TEST_FILE"))) {
+				t.Fatal("subprocess exposed a fixture secret or its path")
+			}
 			if phase == "cleanup" && deleted.Load() != 4 {
 				t.Errorf("unexpected number of deletes: %d", deleted.Load())
 			}
 			if (phase == "keep" || phase == "cleanup") && !strings.Contains(got, "job=command_sync status=ok") {
-				t.Errorf("missing startup synchronization: %s", got)
+				t.Error("missing startup synchronization")
 			}
-			if err != nil || strings.Contains(got, "secret-") || (phase == "bulk" && !strings.Contains(got, "operation=overwrite command=core failure=forbidden")) {
-				t.Fatalf("shutdown error: %v, log: %s", err, got)
+			if err != nil {
+				t.Fatalf("shutdown error: %v", err)
+			}
+			if phase == "bulk" && !strings.Contains(got, "operation=overwrite command=core failure=forbidden") {
+				t.Fatal("missing registration failure classification")
 			}
 		})
 	}

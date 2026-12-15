@@ -65,6 +65,19 @@ func TestDBPasswordMariaDB(t *testing.T) {
 	if user == "" || path == "" {
 		t.Fatal("test user and password file are required")
 	}
+	// コンテナ試験では USER の上書きで本番イメージの設定不備を隠さない。
+	if os.Getenv("SFS_DB_SECRET_TEST_NONROOT") == "true" {
+		if os.Geteuid() == 0 {
+			t.Fatal("DB probe must run as nonroot")
+		}
+		checkEnv := func() {
+			if _, set := os.LookupEnv("DBPASSWORD"); set {
+				t.Error("DBPASSWORD must not be exported by the image or file loader")
+			}
+		}
+		checkEnv()
+		t.Cleanup(checkEnv)
+	}
 	password, err := resolveDBPassword(func(k string) string {
 		if k == "DBPASSWORD_FILE" {
 			return path

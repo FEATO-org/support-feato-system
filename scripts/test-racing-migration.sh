@@ -75,6 +75,67 @@ apply_plan() {
 reset_db
 apply_plan
 
+# Bot イメージを渡した場合のみ、空の移行済み DB を次のリセットまで共用する。
+# テスト専用ユーザーはコンテナ内の loopback 限定。末尾の空白は値の一部。
+if [[ -n "${SFS_TEST_BOT_IMAGE:-}" ]]; then
+  printf '%s\r\n' ' secret-fixture @:/%+ ' > "$tmp/bot-password"
+  chmod 0444 "$tmp/bot-password"
+  if ! root_sql > "$tmp/bot-setup" 2>&1 <<'SQL'
+CREATE USER 'fixture'@'127.0.0.1' IDENTIFIED BY ' secret-fixture @:/%+ ';
+GRANT SELECT, INSERT, UPDATE, DELETE, CREATE TEMPORARY TABLES ON sfs.* TO 'fixture'@'127.0.0.1';
+SQL
+  then
+    echo 'Cannot prepare the disposable Bot fixture' >&2; exit 1
+  fi
+  password_path=/run/secrets/mariadb_app_password
+  mount_password=(--mount "type=bind,src=$tmp/bot-password,dst=$password_path,readonly")
+  # 本番の CMD は不正設定なら外部接続前に終了する。ログ本文は CI に出さない。
+  for mode in missing unreadable conflict; do
+    extra=()
+    want='cannot read DBPASSWORD_FILE'
+    if [[ "$mode" == unreadable ]]; then
+      cp "$tmp/bot-password" "$tmp/unreadable"
+      chmod 0000 "$tmp/unreadable"
+      extra=(--mount "type=bind,src=$tmp/unreadable,dst=$password_path,readonly")
+    elif [[ "$mode" == conflict ]]; then
+      extra=("${mount_password[@]}" -e DBPASSWORD=secret-conflict)
+      want='DBPASSWORD_FILE and DBPASSWORD are mutually exclusive'
+    fi
+    status=0
+    timeout 15s docker run --rm --pull=never --network none "${extra[@]}" \
+      -e DISCORD_TOKEN=secret-token -e DBUSER=fixture -e DBHOST=127.0.0.1:3306 \
+      -e "DBPASSWORD_FILE=$password_path" "$SFS_TEST_BOT_IMAGE" > "$tmp/boot" 2>&1 || status=$?
+    if [[ "$status" != 1 ]] || ! grep -Fq "server stopped: $want" "$tmp/boot" ||
+       grep -Eq "secret-|$password_path|job=" "$tmp/boot"; then
+      echo "Unexpected Bot startup result: $mode" >&2; exit 1
+    fi
+  done
+
+  # USER を上書きせず、同じイメージに静的テストバイナリだけを追加マウントする。
+  # MariaDB のネットワーク名前空間で、DB・模擬 Discord ともに loopback を使う。
+  probe() {
+    local pkg="$1" test="$2" part
+    shift 2
+    CGO_ENABLED=0 go test -mod=readonly -c -o "$tmp/$test" "$pkg"
+    chmod 0555 "$tmp/$test"
+    if ! docker run --rm --pull=never --network "container:$db" "${mount_password[@]}" \
+      --mount "type=bind,src=$tmp/$test,dst=/probe,readonly" --entrypoint /probe \
+      -e SFS_DB_SECRET_TEST_NONROOT=true -e SFS_COMMAND_TEST_MARIADB=true \
+      -e SFS_DB_SECRET_TEST_HOST=127.0.0.1:3306 -e SFS_DB_SECRET_TEST_USER=fixture \
+      -e "SFS_DB_SECRET_TEST_FILE=$password_path" "$SFS_TEST_BOT_IMAGE" \
+      -test.run "^$test$" -test.timeout 60s -test.v > "$tmp/probe" 2>&1 ||
+      grep -Eq "secret-|$password_path" "$tmp/probe"; then
+      echo "Failed Bot DB probe: $test" >&2; exit 1
+    fi
+    for part in "$@"; do
+      grep -Fq -- "--- PASS: $test/$part " "$tmp/probe" || { echo "Missing probe: $test/$part" >&2; exit 1; }
+    done
+    echo "Passed nonroot Bot DB probe: $test"
+  }
+  probe ./config TestDBPasswordMariaDB environment file
+  probe ./cmd/server TestServerSIGTERM bulk keep cleanup
+fi
+
 # Full production-like legacy path, with deliberate incorrect approval first.
 seed_legacy
 snapshot > "$tmp/before"

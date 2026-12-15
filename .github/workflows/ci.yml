@@ -83,7 +83,8 @@ jobs:
           context: ${{ runner.temp }}/source
           platforms: linux/amd64
           push: false
-          outputs: type=cacheonly
+          load: true
+          tags: sfs-bot-ci:local
           provenance: false
           sbom: false
           cache-from: type=gha,scope=sfs-ci
@@ -109,6 +110,8 @@ jobs:
       - name: Verify staged migration on MariaDB 13.0.2
         if: steps.changes.outputs.docs-only != 'true'
         run: bash scripts/test-racing-migration.sh sfs-migration-ci:local "$GITHUB_SHA"
+        env:
+          SFS_TEST_BOT_IMAGE: sfs-bot-ci:local
 
   release-pr:
     if: github.event_name == 'pull_request' && github.base_ref == 'main' && startsWith(github.head_ref, 'deploy/') && github.event.pull_request.head.repo.full_name == github.repository
