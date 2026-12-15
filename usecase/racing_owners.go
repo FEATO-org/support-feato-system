@@ -2,9 +2,6 @@ package usecase
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"time"
 
@@ -192,12 +189,6 @@ type RacingOwnerConfirmation struct {
 	StateHash           string
 }
 
-func ownerDigest(v any) string {
-	b, _ := json.Marshal(v) // 所有情報の整数・文字列・真偽値だけを対象とする。
-	h := sha256.Sum256(b)
-	return hex.EncodeToString(h[:])
-}
-
 func PlanRacingOwners(book racing.OwnerBook, req racing.OwnerRequest, actor RacingAdminActor, settings RacingSettings, at time.Time) (RacingOwnerConfirmation, error) {
 	if !snowflake(actor.GuildID) || !snowflake(actor.UserID) || !snowflake(actor.InteractionID) || settings.GuildID != actor.GuildID {
 		return RacingOwnerConfirmation{}, ErrFinanceState
@@ -207,30 +198,22 @@ func PlanRacingOwners(book racing.OwnerBook, req racing.OwnerRequest, actor Raci
 		return RacingOwnerConfirmation{}, err
 	}
 	return RacingOwnerConfirmation{
-		Actor: actor, SettingsRevision: settings.Revision, Request: req, Plan: plan, StateHash: ownerDigest(book),
+		Actor: actor, SettingsRevision: settings.Revision, Request: req, Plan: plan, StateHash: masterChangeDigest(book),
 		IssuedUS: at.UnixMicro(), ExpiresUS: at.Add(2 * time.Minute).UnixMicro(),
 	}, nil
 }
 
-func (c RacingOwnerConfirmation) Digest() string { return ownerDigest(c) }
+func (c RacingOwnerConfirmation) Digest() string { return masterChangeDigest(c) }
 
 // 表示済みの内容、ロック対象、編集者、導入先、権限設定の変更をまとめて検出する。
 func (c RacingOwnerConfirmation) Recheck(book racing.OwnerBook, actor RacingAdminActor, settings RacingSettings, now time.Time) error {
 	if actor.GuildID != c.Actor.GuildID || actor.UserID != c.Actor.UserID || now.UnixMicro() < c.IssuedUS || now.UnixMicro() >= c.ExpiresUS ||
-		c.StateHash != ownerDigest(book) || settings.Revision != c.SettingsRevision {
+		c.StateHash != masterChangeDigest(book) || settings.Revision != c.SettingsRevision {
 		return ErrRacingConfirmationChanged
 	}
 	fresh, err := PlanRacingOwners(book, c.Request, c.Actor, settings, time.UnixMicro(c.IssuedUS))
 	if err != nil || fresh.Digest() != c.Digest() {
 		return ErrRacingConfirmationChanged
-	}
-	return nil
-}
-
-// 既存マスターの採用と通常起動の両方で同じ移行契約を使う。
-func prepareRacingOwners(ctx context.Context, store any) error {
-	if r, ok := store.(interface{ PrepareRacingOwners(context.Context) error }); ok {
-		return r.PrepareRacingOwners(ctx)
 	}
 	return nil
 }

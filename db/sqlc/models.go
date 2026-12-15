@@ -231,6 +231,24 @@ type RacingOwnerState struct {
 	LegacyThrough string
 }
 
+type RacingPedigreeHorse struct {
+	PedigreeHorseID int32
+	RaceHorseID     sql.NullInt32
+	PedigreeName    sql.NullString
+	PedigreeSex     sql.NullString
+	SireID          sql.NullInt32
+	DamID           sql.NullInt32
+	Revision        int64
+	CreatedUs       int64
+	UpdatedUs       int64
+}
+
+type RacingPedigreeState struct {
+	ID       int8
+	Revision int64
+	NextID   int32
+}
+
 type RacingPnlDeliveryPage struct {
 	JobKey    string
 	RootKey   string

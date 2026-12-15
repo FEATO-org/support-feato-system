@@ -55,10 +55,42 @@ func (r *RacingRepository) Initialize(ctx context.Context, master racing.Master)
 	if err != nil {
 		return fmt.Errorf("insert racing master: %w", err)
 	}
-	if err = r.prepareOwners(ctx, tx, master); err != nil {
+	if err = r.prepareMasterData(ctx, tx, master); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func (r *RacingFinanceRepository) PrepareRacingMasterData(ctx context.Context) error {
+	return (&RacingRepository{db: r.db, clock: r.clock}).PrepareRacingMasterData(ctx)
+}
+
+// 管理ロック→マスター→DB時刻の順序を発売と揃える。未初期化でも動作する。
+func (r *RacingRepository) PrepareRacingMasterData(ctx context.Context) error {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = lockRacingManagement(ctx, tx); err != nil {
+		return err
+	}
+	master, err := decodeRacingMaster(sqlc.New(tx).LockRacingMaster(ctx))
+	if err != nil && !errors.Is(err, repository.ErrRacingMasterMissing) {
+		return err
+	}
+	if err = r.prepareMasterData(ctx, tx, master); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// 競走馬登録と同じ取引で連携する。名義と血統では互いの情報を参照しない。
+func (r *RacingRepository) prepareMasterData(ctx context.Context, tx *sql.Tx, master racing.Master) error {
+	if err := r.prepareOwners(ctx, tx, master); err != nil {
+		return err
+	}
+	return r.preparePedigree(ctx, tx, master)
 }
 
 func (r *RacingRepository) Master(ctx context.Context) (racing.Master, error) {

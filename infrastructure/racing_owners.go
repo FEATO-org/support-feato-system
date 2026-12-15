@@ -9,33 +9,8 @@ import (
 
 	"github.com/FEATO-org/support-feato-system/db/sqlc"
 	"github.com/FEATO-org/support-feato-system/domain/racing"
-	"github.com/FEATO-org/support-feato-system/domain/repository"
 	"github.com/FEATO-org/support-feato-system/usecase"
 )
-
-func (r *RacingFinanceRepository) PrepareRacingOwners(ctx context.Context) error {
-	return (&RacingRepository{db: r.db, clock: r.clock}).PrepareRacingOwners(ctx)
-}
-
-// 管理ロック→マスター→DB時刻の順序を発売と揃える。未初期化ならFRAだけを確保する。
-func (r *RacingRepository) PrepareRacingOwners(ctx context.Context) error {
-	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err = lockRacingManagement(ctx, tx); err != nil {
-		return err
-	}
-	master, err := decodeRacingMaster(sqlc.New(tx).LockRacingMaster(ctx))
-	if err != nil && !errors.Is(err, repository.ErrRacingMasterMissing) {
-		return err
-	}
-	if err = r.prepareOwners(ctx, tx, master); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
 
 // 旧DBと初期登録は同じ境界で一度だけ所有期間を作る。
 // 空テーブルだけを根拠に欠損した新版の所有期間をFRAで作り直さない。

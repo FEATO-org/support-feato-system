@@ -41,7 +41,7 @@ func (r *Racing) InitializeVersion(ctx context.Context, seed int64, dryRun bool,
 	if !dryRun {
 		_, err := r.repo.Master(ctx)
 		if err == nil {
-			if err := prepareRacingOwners(ctx, r.repo); err != nil {
+			if err := prepareRacingMasterData(ctx, r.repo); err != nil {
 				return RacingInitialization{}, err
 			}
 			return RacingInitialization{}, repository.ErrRacingMasterExists

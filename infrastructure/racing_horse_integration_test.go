@@ -131,7 +131,7 @@ func seedRacingProfileYear(t *testing.T, db *sql.DB) racingProfileYear {
 		}
 		week = week.AddDate(0, 0, 7)
 	}
-	mustFinance(t, NewRacingRepository(db).PrepareRacingOwners(ctx))
+	mustFinance(t, NewRacingRepository(db).PrepareRacingMasterData(ctx))
 	return racingProfileYear{master: master, horses: horses, starts: starts, lastID: lastID, lastHorse: lastHorse, total: total, lastOpened: lastOpened}
 }
 

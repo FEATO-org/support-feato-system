@@ -43,6 +43,31 @@ CREATE TABLE racing_master (
   created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
 ) ENGINE=InnoDB;
 
+CREATE TABLE racing_pedigree_state (
+  id TINYINT PRIMARY KEY CHECK (id = 1),
+  revision BIGINT NOT NULL CHECK (revision > 0),
+  next_id INT NOT NULL CHECK (next_id > 0)
+) ENGINE=InnoDB;
+
+CREATE TABLE racing_pedigree_horses (
+  pedigree_horse_id INT PRIMARY KEY CHECK (pedigree_horse_id > 0),
+  race_horse_id INT NULL CHECK (race_horse_id IS NULL OR race_horse_id > 0),
+  pedigree_name VARCHAR(9) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL,
+  pedigree_sex VARCHAR(8) CHARACTER SET ascii COLLATE ascii_bin NULL CHECK (
+    (race_horse_id IS NOT NULL AND pedigree_name IS NULL AND pedigree_sex IS NULL) OR
+    (race_horse_id IS NULL AND pedigree_name IS NOT NULL AND pedigree_sex IS NOT NULL AND pedigree_sex IN ('male','female'))),
+  sire_id INT NULL CHECK (sire_id IS NULL OR sire_id <> pedigree_horse_id),
+  dam_id INT NULL CHECK (dam_id IS NULL OR (dam_id <> pedigree_horse_id AND (sire_id IS NULL OR dam_id <> sire_id))),
+  revision BIGINT NOT NULL CHECK (revision > 0),
+  created_us BIGINT NOT NULL CHECK (created_us > 0),
+  updated_us BIGINT NOT NULL CHECK (updated_us >= created_us),
+  UNIQUE KEY uq_racing_pedigree_link (race_horse_id),
+  KEY ix_racing_pedigree_sire (sire_id),
+  KEY ix_racing_pedigree_dam (dam_id),
+  CONSTRAINT fk_racing_pedigree_sire FOREIGN KEY (sire_id) REFERENCES racing_pedigree_horses(pedigree_horse_id),
+  CONSTRAINT fk_racing_pedigree_dam FOREIGN KEY (dam_id) REFERENCES racing_pedigree_horses(pedigree_horse_id)
+) ENGINE=InnoDB;
+
 CREATE TABLE racing_owner_state (
   id TINYINT PRIMARY KEY CHECK (id = 1),
   revision BIGINT NOT NULL CHECK (revision > 0),

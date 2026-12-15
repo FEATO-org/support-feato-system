@@ -3,14 +3,11 @@ package interfaces
 import (
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
 	"unicode/utf16"
 
 	"github.com/FEATO-org/support-feato-system/domain/racing"
@@ -244,93 +241,6 @@ func ownerPlanPages(c usecase.RacingOwnerConfirmation) []string {
 
 const ownerPromptPrefix = adminPromptPrefix + "owner:"
 
-type ownerPreview struct {
-	actor       racingActor
-	expires     time.Time
-	confirm     usecase.RacingOwnerConfirmation
-	pages       []string
-	interaction string
-	seen        int
-}
-
-type ownerPromptCache struct {
-	mu    sync.Mutex
-	items map[string]*ownerPreview
-}
-
-// プレビューはDB書込ゼロ。期限切れ・再起動・別レプリカは再確認を要求し、
-// 確定後の冪等性は管理監査とDBトランザクションで保証する。
-func (s *ownerPromptCache) add(actor racingActor, c usecase.RacingOwnerConfirmation, pages []string) (string, error) {
-	var b [18]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", err
-	}
-	key := base64.RawURLEncoding.EncodeToString(b[:])
-	now := time.Now()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.items == nil {
-		s.items = map[string]*ownerPreview{}
-	}
-	for k, p := range s.items {
-		if !now.Before(p.expires) {
-			delete(s.items, k)
-		}
-	}
-	if len(s.items) >= 128 {
-		return "", errRacingPrompt
-	}
-	s.items[key] = &ownerPreview{actor: actor, expires: now.Add(2 * time.Minute), confirm: c, pages: pages}
-	return key, nil
-}
-
-func ownerButtons(token string, page, total int, canApply bool) []discordgo.MessageComponent {
-	var buttons []discordgo.MessageComponent
-	button := func(action, label string, style discordgo.ButtonStyle) {
-		buttons = append(buttons, discordgo.Button{CustomID: ownerPromptPrefix + token + ":" + action, Label: label, Style: style})
-	}
-	if page > 0 {
-		button(strconv.Itoa(page-1), "前へ", discordgo.SecondaryButton)
-	}
-	if page+1 < total {
-		button(strconv.Itoa(page+1), "次へ", discordgo.PrimaryButton)
-	} else if canApply {
-		button("apply", "確認して実行", discordgo.PrimaryButton)
-	}
-	button("cancel", "取り消す", discordgo.SecondaryButton)
-	return []discordgo.MessageComponent{discordgo.ActionsRow{Components: buttons}}
-}
-
-func ownerPreviewPage(pages []string, key string, page int, canApply bool) (string, []discordgo.MessageComponent, error) {
-	return fmt.Sprintf("%s\n（%d / %d ページ）", pages[page], page+1, len(pages)), ownerButtons(key, page, len(pages), canApply), nil
-}
-
-func (s *ownerPromptCache) claim(key, action string, actor racingActor, id string) (ownerPreview, int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	p := s.items[key]
-	if p == nil || p.actor != actor || !time.Now().Before(p.expires) || !validRacingDiscordID(id) || p.interaction != "" && (p.interaction != id || action != "apply") {
-		return ownerPreview{}, 0, errRacingPrompt
-	}
-	switch action {
-	case "apply":
-		if p.seen+1 != len(p.pages) || !ownerHasChange(p.confirm) {
-			return ownerPreview{}, 0, errRacingPrompt
-		}
-		p.interaction = id
-	case "cancel":
-		delete(s.items, key)
-	default:
-		page, err := strconv.Atoi(action)
-		if err != nil || page < 0 || page >= len(p.pages) || page > p.seen+1 {
-			return ownerPreview{}, 0, errRacingPrompt
-		}
-		p.seen = max(p.seen, page)
-		return *p, page, nil
-	}
-	return *p, 0, nil
-}
-
 func ownerHasChange(c usecase.RacingOwnerConfirmation) bool {
 	return len(c.Plan.Changes) > 0 || len(c.Plan.Moves) > 0
 }
@@ -358,7 +268,7 @@ func (a *RacingAdminDiscord) ownerAdmin(ctx context.Context, sub *discordgo.Appl
 		case "cancel":
 			return "取り消しました。変更はありません。", nil, nil
 		default:
-			return ownerPreviewPage(item.pages, token, page, ownerHasChange(item.confirm))
+			return masterPreviewPage(ownerPromptPrefix, item.pages, token, page, ownerHasChange(item.confirm))
 		}
 	}
 	call, err := ownerOptions(sub)
@@ -387,9 +297,9 @@ func (a *RacingAdminDiscord) ownerAdmin(ctx context.Context, sub *discordgo.Appl
 			return pages[0], nil, nil
 		}
 	}
-	key, err := a.ownerPrompts.add(actor, c, pages)
+	key, err := a.ownerPrompts.add(actor, c, pages, ownerHasChange(c))
 	if err != nil {
 		return "", nil, err
 	}
-	return ownerPreviewPage(pages, key, 0, ownerHasChange(c))
+	return masterPreviewPage(ownerPromptPrefix, pages, key, 0, ownerHasChange(c))
 }

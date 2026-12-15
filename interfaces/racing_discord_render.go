@@ -239,6 +239,8 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 			return "", nil, usecase.ErrFinanceState
 		}
 		return s.showOwners(ctx, actor, id, max(1, call.integer("page")), call.text("search"))
+	case "race/pedigree":
+		return s.pedigreeCommand(ctx, actor, call)
 	case "race/next":
 		c, err := s.reader.Next(ctx)
 		if err != nil {
