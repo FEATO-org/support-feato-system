@@ -6,6 +6,8 @@
 
 調査基点は `505e9b7`。リポジトリには追加の開発指示ファイルがなく、README、ARCHITECTURE、EEW、リリース運用、PRテンプレートを確認した。
 
+以下は調査時点の記録。現在は Google OAuth とその secret の読み込みを廃止している。現行の登録処理は [アーキテクチャ](../../ARCHITECTURE.md) を参照。
+
 | 項目 | 実コード・設定で確認した内容 |
 | --- | --- |
 | Go モジュール | `github.com/FEATO-org/support-feato-system` の単一モジュール。`go.mod` の最小バージョンは 1.26.0、CIとComposeは 1.27.4。Discordは discordgo 0.29.0、DBは go-sql-driver/mysql 1.10.2。 |

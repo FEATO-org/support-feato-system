@@ -6,7 +6,6 @@ package sqlc
 import (
 	"context"
 	"database/sql"
-	"time"
 )
 
 const createGuild = `-- name: CreateGuild :execresult
@@ -47,48 +46,6 @@ func (q *Queries) CreateSystemUserGuild(ctx context.Context, arg CreateSystemUse
 	return q.db.ExecContext(ctx, createSystemUserGuild, arg.SystemUserID, arg.GuildID)
 }
 
-const createToken = `-- name: CreateToken :execresult
-INSERT INTO tokens (
-    system_user_id,
-    guild_id,
-    access_token,
-    token_type,
-    refresh_token,
-    expiry
-  )
-VALUES (?, ?, ?, ?, ?, ?)
-`
-
-type CreateTokenParams struct {
-	SystemUserID sql.NullInt64
-	GuildID      sql.NullInt64
-	AccessToken  string
-	TokenType    string
-	RefreshToken string
-	Expiry       time.Time
-}
-
-func (q *Queries) CreateToken(ctx context.Context, arg CreateTokenParams) (sql.Result, error) {
-	return q.db.ExecContext(ctx, createToken,
-		arg.SystemUserID,
-		arg.GuildID,
-		arg.AccessToken,
-		arg.TokenType,
-		arg.RefreshToken,
-		arg.Expiry,
-	)
-}
-
-const deleteGuild = `-- name: DeleteGuild :exec
-DELETE FROM guilds
-WHERE id = ?
-`
-
-func (q *Queries) DeleteGuild(ctx context.Context, id int64) error {
-	_, err := q.db.ExecContext(ctx, deleteGuild, id)
-	return err
-}
-
 const deleteSystemUser = `-- name: DeleteSystemUser :exec
 DELETE FROM system_users
 WHERE id = ?
@@ -113,56 +70,6 @@ type DeleteSystemUserGuildParams struct {
 func (q *Queries) DeleteSystemUserGuild(ctx context.Context, arg DeleteSystemUserGuildParams) error {
 	_, err := q.db.ExecContext(ctx, deleteSystemUserGuild, arg.SystemUserID, arg.GuildID)
 	return err
-}
-
-const deleteToken = `-- name: DeleteToken :exec
-DELETE FROM tokens
-WHERE id = ?
-`
-
-func (q *Queries) DeleteToken(ctx context.Context, id int64) error {
-	_, err := q.db.ExecContext(ctx, deleteToken, id)
-	return err
-}
-
-const findByDiscordIDGuild = `-- name: FindByDiscordIDGuild :one
-SELECT id, name, discord_id, sheet_id, created_at, updated_at
-FROM guilds
-WHERE discord_id = ?
-LIMIT 1
-`
-
-func (q *Queries) FindByDiscordIDGuild(ctx context.Context, discordID string) (Guild, error) {
-	row := q.db.QueryRowContext(ctx, findByDiscordIDGuild, discordID)
-	var i Guild
-	err := row.Scan(
-		&i.ID,
-		&i.Name,
-		&i.DiscordID,
-		&i.SheetID,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const findByDiscordIDSystemUser = `-- name: FindByDiscordIDSystemUser :one
-SELECT id, discord_id, created_at, updated_at
-FROM system_users
-WHERE discord_id = ?
-LIMIT 1
-`
-
-func (q *Queries) FindByDiscordIDSystemUser(ctx context.Context, discordID string) (SystemUser, error) {
-	row := q.db.QueryRowContext(ctx, findByDiscordIDSystemUser, discordID)
-	var i SystemUser
-	err := row.Scan(
-		&i.ID,
-		&i.DiscordID,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
 }
 
 const findByGuildIDSystemUserGuild = `-- name: FindByGuildIDSystemUserGuild :many
@@ -197,27 +104,6 @@ func (q *Queries) FindByGuildIDSystemUserGuild(ctx context.Context, guildID int6
 		return nil, err
 	}
 	return items, nil
-}
-
-const findByIDGuild = `-- name: FindByIDGuild :one
-SELECT id, name, discord_id, sheet_id, created_at, updated_at
-FROM guilds
-WHERE id = ?
-LIMIT 1
-`
-
-func (q *Queries) FindByIDGuild(ctx context.Context, id int64) (Guild, error) {
-	row := q.db.QueryRowContext(ctx, findByIDGuild, id)
-	var i Guild
-	err := row.Scan(
-		&i.ID,
-		&i.Name,
-		&i.DiscordID,
-		&i.SheetID,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
 }
 
 const findByIDSystemUser = `-- name: FindByIDSystemUser :one
@@ -263,30 +149,6 @@ func (q *Queries) FindByIDSystemUserGuild(ctx context.Context, arg FindByIDSyste
 	return i, err
 }
 
-const findByIDToken = `-- name: FindByIDToken :one
-SELECT id, system_user_id, guild_id, access_token, token_type, refresh_token, expiry, created_at, updated_at
-FROM tokens
-WHERE id = ?
-LIMIT 1
-`
-
-func (q *Queries) FindByIDToken(ctx context.Context, id int64) (Token, error) {
-	row := q.db.QueryRowContext(ctx, findByIDToken, id)
-	var i Token
-	err := row.Scan(
-		&i.ID,
-		&i.SystemUserID,
-		&i.GuildID,
-		&i.AccessToken,
-		&i.TokenType,
-		&i.RefreshToken,
-		&i.Expiry,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const findBySystemUserIDSystemUserGuild = `-- name: FindBySystemUserIDSystemUserGuild :many
 SELECT system_user_id, guild_id, created_at, updated_at
 FROM system_user_guilds
@@ -319,30 +181,6 @@ func (q *Queries) FindBySystemUserIDSystemUserGuild(ctx context.Context, systemU
 		return nil, err
 	}
 	return items, nil
-}
-
-const findByUserIDToken = `-- name: FindByUserIDToken :one
-SELECT id, system_user_id, guild_id, access_token, token_type, refresh_token, expiry, created_at, updated_at
-FROM tokens
-WHERE system_user_id = ?
-LIMIT 1
-`
-
-func (q *Queries) FindByUserIDToken(ctx context.Context, systemUserID sql.NullInt64) (Token, error) {
-	row := q.db.QueryRowContext(ctx, findByUserIDToken, systemUserID)
-	var i Token
-	err := row.Scan(
-		&i.ID,
-		&i.SystemUserID,
-		&i.GuildID,
-		&i.AccessToken,
-		&i.TokenType,
-		&i.RefreshToken,
-		&i.Expiry,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
 }
 
 const findRegistrationGuild = `-- name: FindRegistrationGuild :one
