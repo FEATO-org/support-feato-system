@@ -11,6 +11,11 @@ SELECT *
 FROM guilds
 WHERE discord_id = ?
 LIMIT 1;
+-- name: FindRegistrationGuild :one
+SELECT id, name, discord_id, sheet_id
+FROM guilds
+WHERE discord_id = ?
+LIMIT 1;
 -- name: DeleteGuild :exec
 DELETE FROM guilds
 WHERE id = ?;

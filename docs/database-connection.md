@@ -57,6 +57,8 @@ secrets:
 
 ## 検証
 
+[SystemUser登録の統合テスト](system-user-registration.md)は下記のパスワード試験とは異なり、専用の空DBを使う。
+
 通常のCIでGoテスト・vet・ビルド・コンテナビルドを確認する。
 
 隔離MariaDB（DB名sfs、使い捨てテストユーザー、CREATE TEMPORARY TABLES権限、

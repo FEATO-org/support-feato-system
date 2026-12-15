@@ -344,3 +344,29 @@ func (q *Queries) FindByUserIDToken(ctx context.Context, systemUserID sql.NullIn
 	)
 	return i, err
 }
+
+const findRegistrationGuild = `-- name: FindRegistrationGuild :one
+SELECT id, name, discord_id, sheet_id
+FROM guilds
+WHERE discord_id = ?
+LIMIT 1
+`
+
+type FindRegistrationGuildRow struct {
+	ID        int64
+	Name      string
+	DiscordID string
+	SheetID   sql.NullString
+}
+
+func (q *Queries) FindRegistrationGuild(ctx context.Context, discordID string) (FindRegistrationGuildRow, error) {
+	row := q.db.QueryRowContext(ctx, findRegistrationGuild, discordID)
+	var i FindRegistrationGuildRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.DiscordID,
+		&i.SheetID,
+	)
+	return i, err
+}
