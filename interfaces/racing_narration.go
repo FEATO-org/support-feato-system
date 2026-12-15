@@ -174,6 +174,9 @@ func (n *RacingNarrator) Narrate(ctx context.Context, id string, previous Racing
 	if err != nil {
 		return p, err
 	}
+	if race.ID != id || (n.Checkpoint != nil && !racingPublicationReady(race)) {
+		return p, usecase.ErrFinanceInvariant
+	}
 	stages := racingNarrationStages(race)
 	if len(stages) > 0 && len(utf16.Encode([]rune(racingPublicNarration(stages[len(stages)-1], race, true)))) > 5900 {
 		return p, errors.New("racing result exceeds Discord embed limits")
@@ -344,14 +347,24 @@ func (s RacingDiscordSession) EditRacingNotice(ctx context.Context, channel, id,
 // SendRacingNarration and EditRacingNarration keep the final component and
 // the full rendered text in the same Discord operation.
 func (s RacingDiscordSession) SendRacingNarration(ctx context.Context, channel, content string, components []discordgo.MessageComponent) (string, error) {
+	if !validRacingDiscordID(s.BotUserID) {
+		return "", ErrRacingDeliveryPermission
+	}
 	m, err := s.Session.ChannelMessageSendComplex(channel, &discordgo.MessageSend{Embeds: racingNarrationEmbeds(content), Components: components, AllowedMentions: racingMentions()}, discordgo.WithContext(ctx), discordgo.WithRetryOnRatelimit(false), discordgo.WithRestRetries(0))
 	if err != nil {
 		return "", narrationAPIError(err, true)
+	}
+	if !racingNarrationReceipt(m, channel, "", s.BotUserID, content, components) {
+		// HTTP 成功だけでは投稿を確定しない。再 POST せず管理者照合を待つ。
+		return "", ErrRacingNarrationUncertain
 	}
 	return m.ID, nil
 }
 
 func (s RacingDiscordSession) EditRacingNarration(ctx context.Context, channel, id, content string, components []discordgo.MessageComponent) error {
+	if !validRacingDiscordID(s.BotUserID) || !validRacingDiscordID(id) {
+		return ErrRacingDeliveryPermission
+	}
 	msg := discordgo.NewMessageEdit(channel, id)
 	empty := ""
 	msg.Content = &empty
@@ -359,8 +372,14 @@ func (s RacingDiscordSession) EditRacingNarration(ctx context.Context, channel, 
 	msg.Embeds = &embeds
 	msg.Components = &components
 	msg.AllowedMentions = racingMentions()
-	_, err := s.Session.ChannelMessageEditComplex(msg, discordgo.WithContext(ctx), discordgo.WithRetryOnRatelimit(false), discordgo.WithRestRetries(0))
-	return narrationAPIError(err, false)
+	m, err := s.Session.ChannelMessageEditComplex(msg, discordgo.WithContext(ctx), discordgo.WithRetryOnRatelimit(false), discordgo.WithRestRetries(0))
+	if err != nil {
+		return narrationAPIError(err, false)
+	}
+	if !racingNarrationReceipt(m, channel, id, s.BotUserID, content, components) {
+		return ErrRacingNarrationUncertain
+	}
+	return nil
 }
 
 // Phase boundaries make long commentary easier to read across embeds.

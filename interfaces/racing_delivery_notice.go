@@ -84,7 +84,7 @@ func (s RacingDiscordSession) VerifyRacingNoticeMessage(ctx context.Context, cha
 	if err != nil {
 		return narrationAPIError(err, false)
 	}
-	if message == nil || message.ID != id || message.ChannelID != channel || message.Author == nil || message.Author.ID != s.ApplicationID {
+	if !racingBotPublication(message, channel, s.BotUserID) || message.ID != id {
 		return ErrRacingDeliveryPermission
 	}
 	for _, embed := range message.Embeds {

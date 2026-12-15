@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/FEATO-org/support-feato-system/usecase"
@@ -16,7 +15,7 @@ var ErrRacingLegacyResultMismatch = errors.New("racing legacy result evidence mi
 
 // VerifyLegacyRacingResult reads the existing message without editing it.
 func (s RacingDiscordSession) VerifyLegacyRacingResult(ctx context.Context, guild, channel, id string, card usecase.PublicRacingCard) error {
-	if s.Session == nil || !validRacingDiscordID(s.ApplicationID) || !validRacingDiscordID(guild) ||
+	if s.Session == nil || !validRacingDiscordID(s.BotUserID) || !validRacingDiscordID(guild) ||
 		!validRacingDiscordID(channel) || !validRacingDiscordID(id) {
 		return ErrRacingLegacyResultMismatch
 	}
@@ -41,7 +40,8 @@ func (s RacingDiscordSession) VerifyLegacyRacingResult(ctx context.Context, guil
 	if err != nil {
 		return racingLegacyReadError(err, true)
 	}
-	if !racingLegacyResultMatches(message, channel, id, s.ApplicationID, card) {
+	if !racingLegacyResultMatches(message, channel, id, s.BotUserID, card) ||
+		(message.GuildID != "" && message.GuildID != guild) {
 		return ErrRacingLegacyResultMismatch
 	}
 	return nil
@@ -72,42 +72,9 @@ func racingLegacyReadError(err error, message bool) error {
 }
 
 func racingLegacyResultMatches(message *discordgo.Message, channel, id, bot string, card usecase.PublicRacingCard) bool {
-	if message == nil || message.ID != id || message.ChannelID != channel || message.Author == nil ||
-		message.Author.ID != bot || !message.Author.Bot || card.ID == "" || card.PreActivationSkip {
+	if !racingBotPublication(message, channel, bot) || message.ID != id || !racingPublicationReady(card) ||
+		(card.State != usecase.Settled && card.State != usecase.Refunded) {
 		return false
-	}
-	if card.Cancelled {
-		if card.State != usecase.Refunded {
-			return false
-		}
-	} else if card.State != usecase.Settled || card.Result == nil || card.Result.RaceID != card.ID ||
-		len(card.Entries) == 0 || len(card.Result.Finish) != len(card.Entries) {
-		return false
-	}
-	if !card.Cancelled {
-		entries := make(map[int]int, len(card.Entries))
-		for _, entry := range card.Entries {
-			if entry.HorseID <= 0 || entry.Number <= 0 || entries[entry.HorseID] != 0 {
-				return false
-			}
-			entries[entry.HorseID] = entry.Number
-		}
-		for _, finish := range card.Result.Finish {
-			if finish.Rank <= 0 || entries[finish.HorseID] != finish.Number {
-				return false
-			}
-			delete(entries, finish.HorseID)
-		}
-	}
-	if message.Content != "" || len(message.Embeds) == 0 {
-		return false
-	}
-	var rendered strings.Builder
-	for _, embed := range message.Embeds {
-		if embed == nil || embed.Title != "" || len(embed.Fields) != 0 {
-			return false
-		}
-		rendered.WriteString(embed.Description)
 	}
 	// 旧版は最終ステージ、Summary、既存メッセージの復旧編集のいずれも
 	// racingResult を使用する。切詰めで着順が欠ける場合は同一性を証明できない。
@@ -119,18 +86,18 @@ func racingLegacyResultMatches(message *discordgo.Message, channel, id, bot stri
 		atPublication := card
 		atPublication.State = state
 		legacy := racingResult(atPublication)
-		if legacy == limitRacingText(legacy) && rendered.String() == legacy {
+		if legacy == limitRacingText(legacy) && racingPublicationText(message, legacy) {
 			return true
 		}
 		stages := racingNarrationStages(atPublication)
-		if len(stages) > 0 && rendered.String() == racingPublicNarration(stages[len(stages)-1], atPublication, true) {
+		if len(stages) > 0 && racingPublicationText(message, racingPublicNarration(stages[len(stages)-1], atPublication, true)) {
 			return true
 		}
 		// #79 以降、#119 より前の投稿も当時の発走・空区間を含めて照合する。
 		// 末尾の着順だけで照合すると、異なる実況まで証明済みになってしまう。
 		if !card.Cancelled {
 			old := racingStagesFromBlocks(atPublication, racingPhaseBlocks(atPublication, true))
-			if rendered.String() == racingPublicNarration(old[len(old)-1], atPublication, true) {
+			if racingPublicationText(message, racingPublicNarration(old[len(old)-1], atPublication, true)) {
 				return true
 			}
 		}

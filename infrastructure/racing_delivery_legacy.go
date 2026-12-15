@@ -46,6 +46,7 @@ const legacyResultCandidateSQL = `SELECT j.job_key,n.job_key,p.id,j.message_id,
  AND j.kind='result' AND j.subject=p.id AND j.destination=s.channel_id
  AND j.status='done' AND j.last_error='' AND j.published_us=0 AND j.message_id<>''
  AND j.send_uncertain=0 AND j.lease_token='' AND j.lease_until_us=0
+ AND p.result_ready_us>=COALESCE(NULLIF(s.notification_since_us,0),s.updated_us)
  AND j.created_us>=COALESCE(NULLIF(s.notification_since_us,0),s.updated_us)
  AND j.updated_us>=j.created_us AND j.updated_us>=p.result_ready_us
  AND j.updated_us<=TIMESTAMPDIFF(MICROSECOND,'1970-01-01',UTC_TIMESTAMP(6))

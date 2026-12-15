@@ -94,6 +94,7 @@ func (s *RacingDiscord) SetDMSettings(settings interface {
 type RacingDiscordSession struct {
 	Session       *discordgo.Session
 	ApplicationID string
+	BotUserID     string
 }
 
 func racingMentions() *discordgo.MessageAllowedMentions {

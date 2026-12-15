@@ -52,14 +52,20 @@ func TestNarrationDiscordDeliveryParity(t *testing.T) {
 					t.Fatalf("unexpected API call %s %s", req.Method, req.URL.Path)
 				}
 				if req.Method != http.MethodGet {
+					data, err := io.ReadAll(req.Body)
+					if err != nil {
+						t.Fatal(err)
+					}
 					var payload struct {
 						Embeds     []discordgo.MessageEmbed
 						Components []struct{ Components []discordgo.Button }
 						Mentions   *discordgo.MessageAllowedMentions `json:"allowed_mentions"`
 					}
-					if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+					if err := json.Unmarshal(data, &payload); err != nil {
 						t.Fatal(err)
 					}
+					// Discord は作成・編集とも反映後の Message を返す。
+					body = strings.TrimSuffix(body, "}") + "," + strings.TrimPrefix(string(data), "{")
 					if payload.Mentions == nil || payload.Mentions.Parse == nil || len(payload.Mentions.Parse) != 0 || len(payload.Embeds) != 1 {
 						t.Fatal(payload)
 					}
@@ -75,7 +81,7 @@ func TestNarrationDiscordDeliveryParity(t *testing.T) {
 				}
 				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
 			})}
-			client := RacingDiscordSession{Session: session, ApplicationID: "444"}
+			client := RacingDiscordSession{Session: session, ApplicationID: "440", BotUserID: "444"}
 			reader := &deliveryFakeReader{card: card}
 			var waited time.Duration
 			n := RacingNarrator{Reader: reader, Client: client, Channel: "123", Wait: func(_ context.Context, d time.Duration) error { waited += d; return nil }}

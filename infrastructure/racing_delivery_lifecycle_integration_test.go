@@ -56,6 +56,12 @@ func TestRacingDeliveryLifecycleMariaDB(t *testing.T) {
 		}
 	}
 	expect(open, now, usecase.ErrDeliveryWaiting)
+	// 同じ宛先でも、通知再開前に結果が確定し配送ジョブも作られた場合は
+	// 照合対象外。前競走の返還時刻から5分は短縮しない。
+	exec(`UPDATE racing_settings SET notification_since_us=? WHERE id=1`, now-7*minute)
+	expect(open, now-minute-1, usecase.ErrDeliveryWaiting)
+	expect(open, now-minute, nil)
+	exec(`UPDATE racing_settings SET notification_since_us=0 WHERE id=1`)
 	if _, ok, err := repo.Claim(ctx, time.Minute, "123", "", ""); err != nil || ok {
 		t.Fatalf("unproven legacy result allowed an open claim: %v %v", ok, err)
 	}
@@ -77,12 +83,30 @@ func TestRacingDeliveryLifecycleMariaDB(t *testing.T) {
 	if err := repo.Checkpoint(ctx, result); err != nil {
 		t.Fatal(err)
 	}
+	// 最終編集を保存しても、リースを終了する前に別 worker が先行しない。
+	expect(open, now+minute, usecase.ErrDeliveryWaiting)
+	exec(`INSERT INTO racing_pnl_settings(id,enabled,enabled_since_us) VALUES(1,1,?)`, now-60*minute)
+	pnl := usecase.RacingDeliveryJob{Kind: "race_pnl", Subject: previous, Destination: "123"}
+	if eligible, err := repo.RacePNLEligible(ctx, pnl, "999"); err != nil || eligible {
+		t.Fatalf("unfinished result allowed public report: %v %v", eligible, err)
+	}
 	if err := repo.Finish(ctx, result, "", 0); err != nil {
 		t.Fatal(err)
 	}
+	if eligible, err := repo.RacePNLEligible(ctx, pnl, "999"); err != nil || !eligible {
+		t.Fatalf("finished result blocked public report: %v %v", eligible, err)
+	}
+	exec(`UPDATE racing_pnl_settings SET enabled=0 WHERE id=1`)
 	var proof int64
 	if err := db.QueryRowContext(ctx, `SELECT published_us FROM racing_delivery_jobs WHERE job_key=?`, resultKey).Scan(&proof); err != nil || proof < now {
 		t.Fatalf("missing finished proof: %d %v", proof, err)
+	}
+	expect(open, proof, nil)
+	for _, invalid := range []string{"status='failed'", "send_uncertain=1", "message_id=''", "last_error='permission'", "lease_token='busy'", "lease_until_us=1", "published_us=1"} {
+		exec(`UPDATE racing_delivery_jobs SET `+invalid+` WHERE job_key=?`, resultKey)
+		expect(open, proof, usecase.ErrDeliveryWaiting)
+		exec(`UPDATE racing_delivery_jobs SET status='done',send_uncertain=0,message_id='555',last_error='',
+			lease_token='',lease_until_us=0,published_us=? WHERE job_key=?`, proof, resultKey)
 	}
 
 	// Make settlement the later baseline and verify before, at and after five minutes.
@@ -96,7 +120,8 @@ func TestRacingDeliveryLifecycleMariaDB(t *testing.T) {
 	exec(`UPDATE racing_finance_races SET settled_us=? WHERE id=?`, now, previous)
 	// Explicit PnL epoch covers the prior opening. Publication is the later
 	// baseline here, and a restart reuses the same bound.
-	exec(`INSERT INTO racing_pnl_settings(id,enabled,enabled_since_us) VALUES(1,1,?)`, now-60*minute)
+	exec(`UPDATE racing_pnl_settings SET enabled=1 WHERE id=1`)
+	exec(`INSERT INTO racing_dm_delivery_jobs(race_id,discord_id,status,created_us,updated_us) VALUES(?,'111','pending',?,?)`, previous, now, now)
 	exec(`UPDATE racing_delivery_jobs SET published_us=? WHERE job_key=?`, now+6*minute, resultKey)
 	expect(open, now+7*minute-1_000_000, usecase.ErrDeliveryWaiting)
 	repo = NewRacingDeliveryRepository(db)
@@ -105,10 +130,16 @@ func TestRacingDeliveryLifecycleMariaDB(t *testing.T) {
 	reportKey := "race_pnl:" + previous
 	exec(`INSERT INTO racing_delivery_jobs(job_key,kind,subject,destination,status,message_id,published_us,created_us,updated_us)
 		VALUES (?,'race_pnl',?,'123','done','321',?,?,?)`, reportKey, previous, now+6*minute, now, now)
-	exec(`INSERT INTO racing_pnl_delivery_pages(job_key,root_key,page_no,page_count,content) VALUES (?,?,1,1,'report')`, reportKey, reportKey)
+	exec(`INSERT INTO racing_pnl_delivery_pages(job_key,root_key,page_no,page_count,content) VALUES (?,?,1,2,'first'),(?,?,2,2,'last')`,
+		reportKey, reportKey, reportKey+":page:2", reportKey)
+	exec(`INSERT INTO racing_delivery_jobs(job_key,kind,subject,destination,status,created_us,updated_us)
+		VALUES (?,'race_pnl_page',?,'123','failed',?,?)`, reportKey+":page:2", previous, now, now)
+	expect(open, now+7*minute-1, usecase.ErrDeliveryWaiting)
+	expect(open, now+7*minute, nil)
+	exec(`UPDATE racing_delivery_jobs SET status='done',message_id='322',published_us=? WHERE job_key=?`, now+6*minute+1, reportKey+":page:2")
 	expect(open, now+6*minute+1, nil)
-	exec(`DELETE FROM racing_pnl_delivery_pages WHERE job_key=?`, reportKey)
-	exec(`DELETE FROM racing_delivery_jobs WHERE job_key=?`, reportKey)
+	exec(`DELETE FROM racing_pnl_delivery_pages WHERE root_key=?`, reportKey)
+	exec(`DELETE FROM racing_delivery_jobs WHERE job_key IN (?,?)`, reportKey, reportKey+":page:2")
 	exec(`UPDATE racing_pnl_settings SET enabled=0 WHERE id=1`)
 	expect(open, now+6*minute, nil)
 	expect(open, now+15*minute, usecase.ErrDeliveryDeadline)

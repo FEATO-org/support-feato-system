@@ -52,6 +52,12 @@ func TestLegacyResultEvidence(t *testing.T) {
 		func(m *discordgo.Message) { m.ID = "34" },
 		func(m *discordgo.Message) { m.Author.ID = "45" },
 		func(m *discordgo.Message) { m.Author.Bot = false },
+		func(m *discordgo.Message) { m.WebhookID = "44" },
+		func(m *discordgo.Message) { m.Flags = discordgo.MessageFlagsEphemeral },
+		func(m *discordgo.Message) { m.Flags = discordgo.MessageFlagsSuppressEmbeds },
+		func(m *discordgo.Message) {
+			m.Embeds[0].Footer = &discordgo.MessageEmbedFooter{Text: "着順未確定"}
+		},
 	} {
 		m := makeMessage(legacy)
 		change(m)
@@ -133,7 +139,7 @@ func TestLegacyResultReadOnlyDiscord(t *testing.T) {
 				}
 				return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
 			})}
-			err = (RacingDiscordSession{Session: session, ApplicationID: "44"}).VerifyLegacyRacingResult(context.Background(), "11", "22", "33", card)
+			err = (RacingDiscordSession{Session: session, ApplicationID: "45", BotUserID: "44"}).VerifyLegacyRacingResult(context.Background(), "11", "22", "33", card)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("got %v, want %v", err, tc.want)
 			}
@@ -168,7 +174,7 @@ func TestLegacyResultReadIgnoresSharedDiscordBuckets(t *testing.T) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		done <- (RacingDiscordSession{Session: session, ApplicationID: "44"}).VerifyLegacyRacingResult(ctx, "11", "22", "33", card)
+		done <- (RacingDiscordSession{Session: session, ApplicationID: "45", BotUserID: "44"}).VerifyLegacyRacingResult(ctx, "11", "22", "33", card)
 	}()
 	select {
 	case err := <-done:
@@ -196,7 +202,7 @@ func TestLegacyResultReadRespectsDiscordRetryAfter(t *testing.T) {
 		calls++
 		return &http.Response{StatusCode: http.StatusTooManyRequests, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"retry_after":12.5,"message":"private response"}`)), Request: req}, nil
 	})}
-	err = (RacingDiscordSession{Session: session, ApplicationID: "44"}).VerifyLegacyRacingResult(context.Background(), "11", "22", "33", racingRaceCard())
+	err = (RacingDiscordSession{Session: session, ApplicationID: "45", BotUserID: "44"}).VerifyLegacyRacingResult(context.Background(), "11", "22", "33", racingRaceCard())
 	var limited *racingRateLimit
 	if !errors.As(err, &limited) || limited.delay != 12500*time.Millisecond || calls != 1 {
 		t.Fatalf("unexpected 429 outcome: %v (%d requests)", err, calls)
