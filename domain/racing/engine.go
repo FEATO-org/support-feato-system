@@ -42,7 +42,7 @@ type EnginePhase struct {
 }
 type EngineHorseState struct {
 	HorseID  int
-	Position float64
+	Position float64 // 縦方向の相対位置。横位置・馬番とは独立。
 	Stamina  float64
 	Style    int
 }

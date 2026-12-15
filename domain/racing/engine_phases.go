@@ -9,8 +9,15 @@ import (
 // RunRace calculates a complete race solely from its versioned input snapshot.
 // It does not modify its input and does not draw a new condition.
 func RunRace(in EngineInput) (EngineResult, error) {
+	return runRace(in, nil)
+}
+
+func runRace(in EngineInput, gate *earlyGateConfig) (EngineResult, error) {
 	if err := validateEngineInput(in); err != nil {
 		return EngineResult{}, err
+	}
+	if gate != nil && in.ConfigVersion != EngineConfigVersion2 {
+		return EngineResult{}, fmt.Errorf("gate study requires engine config 2")
 	}
 	out := EngineResult{RaceID: in.RaceID, EngineVersion: in.EngineVersion, ConfigVersion: in.ConfigVersion}
 	entries := append([]EngineEntry(nil), in.Entries...)
@@ -20,7 +27,7 @@ func RunRace(in EngineInput) (EngineResult, error) {
 		runners = append(runners, makeRunner(in, e))
 	}
 	startPhase(in, &out, runners)
-	earlyPhase(in, &out, runners)
+	earlyPhase(in, &out, runners, gate)
 	middlePhase(in, &out, runners)
 	straightPhase(in, &out, runners)
 	finishPhase(in, &out, runners)
@@ -58,7 +65,7 @@ func startPhase(in EngineInput, out *EngineResult, runners []*engineRunner) {
 	}
 	snapshot(out, "start", runners)
 }
-func earlyPhase(in EngineInput, out *EngineResult, runners []*engineRunner) {
+func earlyPhase(in EngineInput, out *EngineResult, runners []*engineRunner, gate *earlyGateConfig) {
 	// Determine moves from original groups, then place every runner simultaneously.
 	config := configForVersion(in.ConfigVersion)
 	for _, r := range runners {
@@ -69,6 +76,9 @@ func earlyPhase(in EngineInput, out *EngineResult, runners []*engineRunner) {
 		}
 		if trait(r.traits, "position") {
 			r.evaluation += 3
+		}
+		if gate != nil {
+			r.evaluation += gate.score(r.entry.Number, len(runners), r.primary)
 		}
 	}
 	top := [2]float64{math.Inf(-1), math.Inf(-1)}
@@ -133,12 +143,22 @@ func earlyPhase(in EngineInput, out *EngineResult, runners []*engineRunner) {
 				event(out, "early", "pulling", r, cost)
 			}
 		}
-		spend(r, float64(5-r.style)+extra)
+		cost := float64(5-r.style) + extra
+		if gate != nil {
+			// 脚質確定後、一度だけ外枠の追加消費を計上する。
+			cost += gate.cost(r.entry.Number, r.style)
+		}
+		spend(r, cost)
 	}
 	for _, r := range runners {
 		// Moving changes the applicable style aptitude. Retain the same noise and
 		// course components while ranking against the final group.
 		r.evaluation += engineEarlyStyle * float64(r.entry.Horse.Style[r.style]-r.entry.Horse.Style[r.primary])
+		if gate != nil && r.style != r.primary {
+			// 脱落判定に使った第一脚質の補正を、集団内順位では実脚質に置き換える。
+			r.evaluation += gate.score(r.entry.Number, len(runners), r.style) -
+				gate.score(r.entry.Number, len(runners), r.primary)
+		}
 	}
 	group := 0
 	for style := 0; style < 4; style++ {

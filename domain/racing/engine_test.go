@@ -382,7 +382,7 @@ func TestAllDelayedAndZeroStamina(t *testing.T) {
 				runners[i].stamina = 0
 			}
 			out := EngineResult{}
-			earlyPhase(in, &out, runners)
+			earlyPhase(in, &out, runners, nil)
 			middlePhase(in, &out, runners)
 			straightPhase(in, &out, runners)
 			finishPhase(in, &out, runners)
