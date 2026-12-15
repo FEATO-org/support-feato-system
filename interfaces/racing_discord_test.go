@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -120,8 +121,22 @@ func TestRacingDiscordScopeAndConfirmation(t *testing.T) {
 	initial := card.Cutoff.Add(-time.Hour)
 	a.now = func() time.Time { return initial }
 	c := new(racingFakeDiscord)
-	if err := a.Register(ctx, c); err != nil || len(c.registered) != 2 || len(c.registered["race"].Options) != 10 || len(c.registered["fgb"].Options) != 6 {
-		t.Fatalf("command registration: %v", err)
+	commands := RacingDiscordCommands()
+	if len(commands) != 2 || commands[0].Name != "race" || commands[1].Name != "fgb" {
+		t.Fatal("unexpected public command definitions")
+	}
+	// サブコマンド追加時にも、既存の操作が欠落していないことを名前で確かめる。
+	for index, required := range [][]string{
+		{"next", "course", "schedule", "bet", "tickets", "notifications", "horse", "trainer", "result", "ranking"},
+		{"join", "leave", "balance", "history", "ranking", "report"},
+	} {
+		for _, name := range required {
+			if !slices.ContainsFunc(commands[index].Options, func(o *discordgo.ApplicationCommandOption) bool {
+				return o != nil && o.Name == name && o.Type == discordgo.ApplicationCommandOptionSubCommand
+			}) {
+				t.Fatalf("missing /%s %s", commands[index].Name, name)
+			}
+		}
 	}
 	call := racingCommand("300", "race", "bet",
 		&discordgo.ApplicationCommandInteractionDataOption{Name: "action", Type: discordgo.ApplicationCommandOptionString, Value: "buy"},

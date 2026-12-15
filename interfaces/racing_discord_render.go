@@ -106,11 +106,22 @@ func racingCard(c usecase.PublicRacingCard) string {
 		return lines[0]
 	}
 	lines = append(lines, "締切 "+racingTime(c.Cutoff))
+	switch {
+	case c.Owners.Legacy:
+		lines = append(lines, "馬主（発売時）：記録なし")
+	case c.Owners.Current:
+		lines = append(lines, "馬主は現在の名義です。")
+	case len(c.Owners.Open) > 0:
+		lines = append(lines, "馬主は発売時の名義です。")
+	}
 	entries := append([]usecase.PublicFinanceEntry(nil), c.Entries...)
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Number < entries[j].Number })
 	for _, e := range entries {
 		line := fmt.Sprintf("%d. %s（ID %d、%s、D%d）｜%s（%s・調教師ID %d）",
 			e.Number, e.Name, e.HorseID, racingSex(e.Sex), e.Division, e.Trainer, e.TrainerType.Label(), e.TrainerID)
+		if ref := c.Owners.Open[e.HorseID]; ref.ID > 0 {
+			line += "｜馬主 " + ref.Name
+		}
 		if e.OddsTenths > 0 {
 			line += fmt.Sprintf("｜%s｜%s｜%s", e.Rank, racingOddsLabel(e.OddsTenths, c.Standard != nil && c.Standard.Limit > 0), e.Comment)
 		}
@@ -131,6 +142,11 @@ func racingResult(c usecase.PublicRacingCard) string {
 		names[entry.HorseID] = entry.Name
 	}
 	lines := []string{heading}
+	if c.Owners.Legacy {
+		lines = append(lines, "馬主（発走時）：記録なし")
+	} else if len(c.Owners.Start) > 0 {
+		lines = append(lines, "馬主は発走時の名義です。")
+	}
 	for _, f := range c.Result.Finish {
 		gap := f.GapDisplay
 		if gap == "" {
@@ -140,7 +156,11 @@ func racingResult(c usecase.PublicRacingCard) string {
 		if name == "" {
 			name = fmt.Sprintf("馬ID %d", f.HorseID)
 		}
-		lines = append(lines, fmt.Sprintf("%d着　%d番 %s　%s", f.Rank, f.Number, name, gap))
+		line := fmt.Sprintf("%d着　%d番 %s　%s", f.Rank, f.Number, name, gap)
+		if ref := c.Owners.Start[f.HorseID]; ref.ID > 0 {
+			line += "｜馬主 " + ref.Name
+		}
+		lines = append(lines, line)
 	}
 	return strings.Join(lines, "\n")
 }
@@ -213,6 +233,12 @@ func ledgerDisplay(kind string) string {
 
 func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation, actor racingActor) (string, []discordgo.MessageComponent, error) {
 	switch call.root + "/" + call.name {
+	case "race/owner", "race/owners":
+		id := call.integer("id")
+		if call.name == "owner" && id <= 0 {
+			return "", nil, usecase.ErrFinanceState
+		}
+		return s.showOwners(ctx, actor, id, max(1, call.integer("page")), call.text("search"))
 	case "race/next":
 		c, err := s.reader.Next(ctx)
 		if err != nil {

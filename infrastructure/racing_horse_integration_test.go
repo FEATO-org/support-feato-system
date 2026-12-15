@@ -49,7 +49,10 @@ func seedRacingProfileYear(t *testing.T, db *sql.DB) racingProfileYear {
 	ctx := t.Context()
 	master, err := racing.GenerateMasterVersion(7301, racing.V9MasterVersion)
 	mustFinance(t, err)
-	mustFinance(t, NewRacingRepository(db).Initialize(ctx, master))
+	// 馬主導入前の年次実績を再現する。過去の発走を現在のFRAに帰属させない。
+	rawMaster, err := json.Marshal(master)
+	mustFinance(t, err)
+	mustFinance(t, sqlc.New(db).CreateRacingMaster(ctx, sqlc.CreateRacingMasterParams{GenerationSeed: master.Seed, GenerationVersion: master.Version, Snapshot: string(rawMaster)}))
 	horses, trainers, courses := map[int]racing.Horse{}, map[int]racing.Trainer{}, map[int]racing.Course{}
 	for _, h := range master.Horses {
 		horses[h.ID] = h
@@ -128,6 +131,7 @@ func seedRacingProfileYear(t *testing.T, db *sql.DB) racingProfileYear {
 		}
 		week = week.AddDate(0, 0, 7)
 	}
+	mustFinance(t, NewRacingRepository(db).PrepareRacingOwners(ctx))
 	return racingProfileYear{master: master, horses: horses, starts: starts, lastID: lastID, lastHorse: lastHorse, total: total, lastOpened: lastOpened}
 }
 
@@ -168,8 +172,8 @@ func TestHorseProfilesMariaDB(t *testing.T) {
 		mustFinance(t, err)
 		delta := profileSelects(t, db) - before
 		t.Logf("race=%q: %d profiles, %d SELECT, %s", id, len(b.Horses), delta, elapsed)
-		if delta != 3 {
-			t.Fatalf("expected clock + master/target + one history walk; got %d", delta)
+		if delta != 4 {
+			t.Fatalf("expected clock + master/target + one history walk + one ownership batch; got %d", delta)
 		}
 		if id == "" && len(b.Horses) != len(year.master.Horses) || id != "" && (len(b.Horses) < 4 || !b.AsOf.Equal(year.lastOpened) || b.Provisional) {
 			t.Fatal("wrong field or as-of boundary")

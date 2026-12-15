@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/FEATO-org/support-feato-system/db/sqlc"
 	"github.com/FEATO-org/support-feato-system/domain/racing"
 	"github.com/FEATO-org/support-feato-system/domain/repository"
 	"github.com/FEATO-org/support-feato-system/usecase"
@@ -93,6 +94,13 @@ func (r *RacingFinanceRepository) ConfirmRacingActivation(ctx context.Context, e
 			return usecase.ErrRacingConfirmationChanged
 		}
 		if err != nil {
+			return err
+		}
+		master, err := t.Master()
+		if err != nil {
+			return err
+		}
+		if _, err = currentOwnerRows(ctx, sqlc.New(t.tx), master); err != nil {
 			return err
 		}
 		if preview != expected {
@@ -353,6 +361,9 @@ func (r *RacingFinanceRepository) ConfirmActualSchedule(ctx context.Context, sch
 		}
 		master, history, current, err := actualScheduleInput(t, week)
 		if err != nil {
+			return err
+		}
+		if _, err = currentOwnerRows(ctx, sqlc.New(t.tx), master); err != nil {
 			return err
 		}
 		if !current.Equal(previous) || !reflect.DeepEqual(expected, history) {

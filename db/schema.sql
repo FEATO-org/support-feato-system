@@ -43,6 +43,39 @@ CREATE TABLE racing_master (
   created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
 ) ENGINE=InnoDB;
 
+CREATE TABLE racing_owner_state (
+  id TINYINT PRIMARY KEY CHECK (id = 1),
+  revision BIGINT NOT NULL CHECK (revision > 0),
+  next_owner_id INT NOT NULL CHECK (next_owner_id > 1),
+  bound_us BIGINT NOT NULL CHECK (bound_us >= 0),
+  legacy_through VARCHAR(13) CHARACTER SET ascii COLLATE ascii_bin NOT NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE racing_owners (
+  owner_id INT PRIMARY KEY,
+  kind VARCHAR(8) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK ((owner_id = 1 AND kind = 'system') OR (owner_id > 1 AND kind = 'npc')),
+  display_name VARCHAR(24) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+  crown VARCHAR(9) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+  placement VARCHAR(8) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK ((crown = '' AND placement = '') OR (crown <> '' AND placement IN ('prefix','suffix'))),
+  revision BIGINT NOT NULL CHECK (revision > 0),
+  created_us BIGINT NOT NULL CHECK (created_us > 0),
+  updated_us BIGINT NOT NULL CHECK (updated_us >= created_us),
+  UNIQUE KEY uq_racing_owner_name (display_name)
+) ENGINE=InnoDB;
+
+CREATE TABLE racing_horse_ownerships (
+  ownership_id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  horse_id INT NOT NULL CHECK (horse_id > 0),
+  owner_id INT NOT NULL,
+  valid_from_us BIGINT NOT NULL CHECK (valid_from_us > 0),
+  valid_to_us BIGINT NOT NULL DEFAULT 0,
+  active TINYINT NULL CHECK ((valid_to_us = 0 AND active IS NOT NULL AND active = 1) OR (valid_to_us > valid_from_us AND active IS NULL)),
+  UNIQUE KEY uq_racing_owner_current (horse_id, active),
+  UNIQUE KEY uq_racing_owner_period (horse_id, valid_from_us),
+  UNIQUE KEY uq_racing_owner_binding (ownership_id, horse_id, owner_id),
+  CONSTRAINT fk_racing_ownership_owner FOREIGN KEY (owner_id) REFERENCES racing_owners(owner_id)
+) ENGINE=InnoDB;
+
 CREATE TABLE racing_schedules (
   week_start DATE PRIMARY KEY,
   master_id TINYINT NOT NULL,
@@ -92,6 +125,19 @@ CREATE TABLE racing_finance_races (
   KEY ix_finance_actual_start (actual_start_us),
   KEY ix_finance_scheduled (scheduled_us, id),
   CONSTRAINT fk_finance_race_week FOREIGN KEY (week_start) REFERENCES racing_schedules(week_start)
+) ENGINE=InnoDB;
+
+CREATE TABLE racing_race_owners (
+  race_id CHAR(13) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  stage VARCHAR(8) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK (stage IN ('open','start')),
+  horse_id INT NOT NULL,
+  owner_id INT NOT NULL,
+  ownership_id BIGINT NOT NULL,
+  display_name VARCHAR(24) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+  frozen_us BIGINT NOT NULL CHECK (frozen_us > 0),
+  PRIMARY KEY (race_id, stage, horse_id),
+  CONSTRAINT fk_racing_snapshot_race FOREIGN KEY (race_id) REFERENCES racing_finance_races(id),
+  CONSTRAINT fk_racing_snapshot_period FOREIGN KEY (ownership_id, horse_id, owner_id) REFERENCES racing_horse_ownerships(ownership_id, horse_id, owner_id)
 ) ENGINE=InnoDB;
 
 CREATE TABLE racing_standard_sales (

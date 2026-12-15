@@ -168,6 +168,15 @@ type RacingFinanceRace struct {
 	CancellationReason string
 }
 
+type RacingHorseOwnership struct {
+	OwnershipID int64
+	HorseID     int32
+	OwnerID     int32
+	ValidFromUs int64
+	ValidToUs   int64
+	Active      sql.NullInt16
+}
+
 type RacingManagementAudit struct {
 	ID            int64
 	InteractionID sql.NullString
@@ -203,6 +212,25 @@ type RacingOperation struct {
 	FaultedUs        int64
 }
 
+type RacingOwner struct {
+	OwnerID     int32
+	Kind        string
+	DisplayName string
+	Crown       string
+	Placement   string
+	Revision    int64
+	CreatedUs   int64
+	UpdatedUs   int64
+}
+
+type RacingOwnerState struct {
+	ID            int8
+	Revision      int64
+	NextOwnerID   int32
+	BoundUs       int64
+	LegacyThrough string
+}
+
 type RacingPnlDeliveryPage struct {
 	JobKey    string
 	RootKey   string
@@ -216,6 +244,16 @@ type RacingPnlSetting struct {
 	Enabled        bool
 	EnabledSinceUs int64
 	UpdatedUs      int64
+}
+
+type RacingRaceOwner struct {
+	RaceID      string
+	Stage       string
+	HorseID     int32
+	OwnerID     int32
+	OwnershipID int64
+	DisplayName string
+	FrozenUs    int64
 }
 
 type RacingSchedule struct {

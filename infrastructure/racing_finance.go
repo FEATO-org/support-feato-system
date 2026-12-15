@@ -386,6 +386,9 @@ func (t *racingFinanceTx) SaveRace(r usecase.FinanceRace) error {
 		cancellation_reason=IF(cancellation_reason='',VALUES(cancellation_reason),cancellation_reason)`,
 		r.ID, r.Week, r.Slot, financeMicros(r.Scheduled), financeMicros(r.OpenedAt), resultReady, r.PreActivationSkip, financeMicros(r.ActualStart), financeMicros(r.SettledAt),
 		r.State, r.ScheduleVersion, frozen, result, r.ResultID, r.CancellationReason)
+	if err == nil && (r.State == usecase.BettingOpen || r.State == usecase.Running) {
+		return t.freezeOwners(r)
+	}
 	return err
 }
 

@@ -134,6 +134,7 @@ func runP5Continuous(t *testing.T, db *sql.DB, masterSeed int64, injectFault boo
 		t.Fatal(err)
 	}
 	repo := NewRacingRepository(db)
+	repo.clock = clock.now
 	if err := repo.Initialize(ctx, master); err != nil {
 		t.Fatal(err)
 	}
@@ -361,6 +362,7 @@ func TestRacingP5MariaDBCatchup(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := NewRacingRepository(db)
+	repo.clock = clock.now
 	if err := repo.Initialize(ctx, master); err != nil {
 		t.Fatal(err)
 	}
@@ -469,6 +471,7 @@ func TestRacingP5MariaDBSundayActualStart(t *testing.T) {
 	week := racing.WeekStart(time.Date(2027, 1, 4, 0, 0, 0, 0, time.UTC))
 	clock.set(week.Add(-time.Hour))
 	repo := NewRacingRepository(db)
+	repo.clock = clock.now
 	master, err := racing.GenerateMasterVersion(7301, racing.V9MasterVersion)
 	if err != nil {
 		t.Fatal(err)

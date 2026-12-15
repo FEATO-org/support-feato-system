@@ -82,6 +82,7 @@ func racingWeekPeriod(at time.Time) RacingPeriod {
 
 type PublicRacingCard struct {
 	PublicFinanceRace
+	Owners    RacingCardOwners
 	Cancelled bool
 }
 
@@ -102,6 +103,9 @@ func cardFor(tx RacingReadSnapshot, schedule racing.Schedule, slot int, master r
 		// A disabled or delayed close job does not extend the purchase window.
 		if card.State == BettingOpen && !tx.Now().Before(card.Cutoff) {
 			card.State = BettingClosed
+		}
+		if err := cardOwnerNames(tx, &card, stored); err != nil {
+			return PublicRacingCard{}, err
 		}
 		return card, nil
 	}
@@ -137,6 +141,9 @@ func cardFor(tx RacingReadSnapshot, schedule racing.Schedule, slot int, master r
 			view.Entries = append(view.Entries, e)
 			break
 		}
+	}
+	if err := cardOwnerNames(tx, &view, stored); err != nil {
+		return PublicRacingCard{}, err
 	}
 	return view, nil
 }

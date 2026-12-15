@@ -58,7 +58,7 @@ func TestStandardRacingSettlementMariaDB(t *testing.T) {
 	now := racing.WeekStart(time.Date(2027, 1, 4, 12, 0, 0, 0, time.UTC))
 	store.clock = func(context.Context, *sql.Tx) (time.Time, error) { return now.UTC(), nil }
 	readRepo := NewRacingReadRepository(db)
-	readRepo.clock = store.clock
+	base.clock, readRepo.clock = store.clock, store.clock
 	service, read := usecase.NewRacingFinanceWithSeedSource(store, true, func() (int64, error) { return 555, nil }), usecase.NewRacingRead(readRepo)
 	master, err := racing.GenerateMasterVersion(7301, racing.V9MasterVersion)
 	mustFinance(t, err)
