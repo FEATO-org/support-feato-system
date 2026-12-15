@@ -64,17 +64,18 @@ type RacingRates struct{ Win, TopTwo, TopThree, Place *float64 }
 
 // Rates never turns a missing observation into a loss or sums rounded rates.
 func (p RacingRecord) Rates() RacingRates {
-	ratio := func(n, d int) *float64 {
-		if d == 0 {
-			return nil
-		}
-		v := float64(n) / float64(d)
-		return &v
-	}
 	return RacingRates{
-		Win: ratio(p.Wins, p.Starts), TopTwo: ratio(p.Wins+p.Seconds, p.Starts),
-		TopThree: ratio(p.Wins+p.Seconds+p.Thirds, p.Starts), Place: ratio(p.PlaceHits, p.PlaceStarts),
+		Win: racingRatio(p.Wins, p.Starts), TopTwo: racingRatio(p.Wins+p.Seconds, p.Starts),
+		TopThree: racingRatio(p.Wins+p.Seconds+p.Thirds, p.Starts), Place: racingRatio(p.PlaceHits, p.PlaceStarts),
 	}
+}
+
+func racingRatio(n, d int) *float64 {
+	if d == 0 {
+		return nil
+	}
+	v := float64(n) / float64(d)
+	return &v
 }
 
 // RacingPerformance uses the same keys as each entrant's RacingTerms.
@@ -135,7 +136,7 @@ type RacingTerms struct {
 	Course, Direction, Going, Weather        string
 	Rest                                     racing.RestInterval
 	Interval                                 time.Duration
-	Evaluation, Comment                      string
+	Evaluation, Comment, CommentVersion      string
 	OddsTenths, OddsRank                     int
 }
 
@@ -163,6 +164,7 @@ type RacingProfile struct {
 	ID                  int
 	Name, Sex, Trainer  string
 	Division, TrainerID int
+	TrainerType         RacingTrainerType
 	Horses              []string
 	Target              *RacingTerms
 	Total, FourWeeks    RacingPerformance
@@ -174,8 +176,12 @@ func (p *RacingProfile) observe(recent RacingPeriod, detail RacingStart) {
 	if !detail.Start.Before(recent.From) && detail.Start.Before(recent.To) {
 		p.FourWeeks.observe(detail)
 	}
-	p.Recent = append(p.Recent, detail)
-	slices.SortStableFunc(p.Recent, func(a, b RacingStart) int {
+	p.Recent = recentRacingStarts(p.Recent, detail)
+}
+
+func recentRacingStarts(recent []RacingStart, detail RacingStart) []RacingStart {
+	recent = append(recent, detail)
+	slices.SortStableFunc(recent, func(a, b RacingStart) int {
 		if n := b.Start.Compare(a.Start); n != 0 {
 			return n
 		}
@@ -184,14 +190,18 @@ func (p *RacingProfile) observe(recent RacingPeriod, detail RacingStart) {
 		}
 		return cmp.Compare(a.Rank, b.Rank)
 	})
-	if len(p.Recent) > 5 {
-		p.Recent = p.Recent[:5]
+	if len(recent) > 5 {
+		recent = recent[:5]
 	}
+	return recent
 }
 
 func racingProfiles(tx RacingReadSnapshot, trainer bool) (map[int]*RacingProfile, error) {
+	if trainer {
+		return legacyTrainerProfiles(tx)
+	}
 	ctx := RacingAsOf{AsOf: tx.Now()}
-	return racingProfileBatch(tx, &ctx, trainer)
+	return racingProfileBatch(tx, &ctx, nil)
 }
 
 func (s *RacingRead) Profile(ctx context.Context, id int, trainer bool) (out RacingProfile, err error) {

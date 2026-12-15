@@ -44,19 +44,11 @@ func (s *RacingRead) HorseProfiles(ctx context.Context, raceID string) (RacingHo
 	var batch RacingHorseProfiles
 	err := s.store.View(ctx, func(tx RacingReadSnapshot) error {
 		batch.RaceID, batch.AsOf = raceID, tx.Now()
-		profiles, err := racingProfileBatch(tx, &batch.RacingAsOf, false)
+		profiles, err := racingProfileBatch(tx, &batch.RacingAsOf, nil)
 		if err != nil {
 			return err
 		}
-		for _, p := range profiles {
-			batch.Horses = append(batch.Horses, *p)
-		}
-		slices.SortFunc(batch.Horses, func(a, b RacingProfile) int {
-			if raceID != "" {
-				return cmp.Compare(a.Target.Number, b.Target.Number)
-			}
-			return cmp.Compare(a.ID, b.ID)
-		})
+		batch.Horses = sortedRacingHorses(profiles, raceID)
 		return nil
 	})
 	if err != nil {
@@ -65,7 +57,22 @@ func (s *RacingRead) HorseProfiles(ctx context.Context, raceID string) (RacingHo
 	return batch, nil
 }
 
-func racingProfileBatch(tx RacingReadSnapshot, scope *RacingAsOf, trainer bool) (map[int]*RacingProfile, error) {
+func sortedRacingHorses(profiles map[int]*RacingProfile, raceID string) []RacingProfile {
+	var horses []RacingProfile
+	for _, p := range profiles {
+		horses = append(horses, *p)
+	}
+	slices.SortFunc(horses, func(a, b RacingProfile) int {
+		if raceID != "" {
+			return cmp.Compare(a.Target.Number, b.Target.Number)
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return horses
+}
+
+// 調教師・新聞で使う場合だけ厩舎の集計先も渡し、馬と同じ時点・同じ履歴走査で算出する。
+func racingProfileBatch(tx RacingReadSnapshot, scope *RacingAsOf, trainers *racingTrainerBatch) (map[int]*RacingProfile, error) {
 	profiles := map[int]*RacingProfile{}
 	scope.CourseNames = map[int]string{}
 	if scope.RaceID == "" {
@@ -76,36 +83,34 @@ func racingProfileBatch(tx RacingReadSnapshot, scope *RacingAsOf, trainer bool) 
 		for _, c := range master.Courses {
 			scope.CourseNames[c.ID] = c.Name
 		}
-		trainers := map[int]string{}
+		stables := map[int]racing.Trainer{}
 		for _, t := range master.Trainers {
-			trainers[t.ID] = t.Name
-			if trainer {
-				profiles[t.ID] = &RacingProfile{ID: t.ID, Name: t.Name}
+			stables[t.ID] = t
+			if trainers != nil {
+				trainers.register(t.ID, t.Name, publicTrainerType(t.Type))
 			}
 		}
 		for _, h := range master.Horses {
-			if trainer {
-				if t := profiles[h.TrainerID]; t != nil {
-					t.Horses = append(t.Horses, h.Name)
-				}
-			} else {
-				profiles[h.ID] = &RacingProfile{ID: h.ID, Name: h.Name, Sex: h.Sex, Division: h.Division,
-					TrainerID: h.TrainerID, Trainer: trainers[h.TrainerID]}
-			}
+			t := stables[h.TrainerID]
+			profiles[h.ID] = &RacingProfile{ID: h.ID, Name: h.Name, Sex: h.Sex, Division: h.Division,
+				TrainerID: h.TrainerID, Trainer: t.Name, TrainerType: publicTrainerType(t.Type)}
 		}
 	} else if err := racingTargetProfiles(tx, scope, profiles); err != nil {
 		return nil, err
+	} else if trainers != nil {
+		for _, h := range profiles {
+			trainers.register(h.TrainerID, h.Trainer, h.TrainerType)
+		}
 	}
 
 	scope.FourWeeks = racingWeekPeriod(scope.AsOf)
 	scope.FourWeeks.From = scope.FourWeeks.From.AddDate(0, 0, -21)
-	err := walkRacingStarts(tx, scope, func(s RacingStart) {
-		id := s.HorseID
-		if trainer {
-			id = s.TrainerID
-		}
-		if p := profiles[id]; p != nil {
+	err := walkRacingStarts(tx, scope, func(s RacingStart, gate racingGateObservation) {
+		if p := profiles[s.HorseID]; p != nil {
 			p.observe(scope.FourWeeks, s)
+		}
+		if trainers != nil {
+			trainers.observe(scope.FourWeeks, s, gate)
 		}
 	})
 	return profiles, err
@@ -156,7 +161,7 @@ func racingTargetProfiles(tx RacingReadSnapshot, scope *RacingAsOf, profiles map
 		h := e.Horse
 		t := terms[h.ID]
 		profiles[h.ID] = &RacingProfile{ID: h.ID, Name: h.Name, Sex: h.Sex, Division: h.Division,
-			TrainerID: e.Trainer.ID, Trainer: e.Trainer.Name, Target: &t}
+			TrainerID: e.Trainer.ID, Trainer: e.Trainer.Name, TrainerType: publicTrainerType(e.Trainer.Type), Target: &t}
 	}
 	return nil
 }

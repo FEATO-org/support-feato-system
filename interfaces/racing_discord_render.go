@@ -109,7 +109,8 @@ func racingCard(c usecase.PublicRacingCard) string {
 	entries := append([]usecase.PublicFinanceEntry(nil), c.Entries...)
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Number < entries[j].Number })
 	for _, e := range entries {
-		line := fmt.Sprintf("%d. %s（ID %d、%s、D%d）｜%s（調教師ID %d）", e.Number, e.Name, e.HorseID, racingSex(e.Sex), e.Division, e.Trainer, e.TrainerID)
+		line := fmt.Sprintf("%d. %s（ID %d、%s、D%d）｜%s（%s・調教師ID %d）",
+			e.Number, e.Name, e.HorseID, racingSex(e.Sex), e.Division, e.Trainer, e.TrainerType.Label(), e.TrainerID)
 		if e.OddsTenths > 0 {
 			line += fmt.Sprintf("｜%s｜%s｜%s", e.Rank, racingOddsLabel(e.OddsTenths, c.Standard != nil && c.Standard.Limit > 0), e.Comment)
 		}
@@ -155,48 +156,6 @@ func racingPages[T any](items []T, page int) ([]T, string) {
 	}
 	start := (page - 1) * usecase.RacingPageSize
 	return items[start:min(start+usecase.RacingPageSize, len(items))], fmt.Sprintf("%d / %d ページ", page, n)
-}
-
-func racingProfileText(p usecase.RacingProfile, trainer bool) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "**%s**（ID %d）\n", p.Name, p.ID)
-	unit := "出走"
-	if trainer {
-		fmt.Fprintf(&b, "所属馬 %s\n", strings.Join(p.Horses, "、"))
-		unit = "所属馬の延べ出走"
-	} else {
-		fmt.Fprintf(&b, "%s・D%d・調教師 %s\n", racingSex(p.Sex), p.Division, p.Trainer)
-	}
-	writeStat := func(label string, m usecase.RacingPerformance) {
-		rate := "N/A"
-		if m.Starts != 0 {
-			v := m.WinRate()
-			rate = racingRate(&v)
-		}
-		fmt.Fprintf(&b, "%s　%d勝 / %d%s（%s）", label, m.Wins, m.Starts, unit, rate)
-		if m.Generated > 0 {
-			fmt.Fprintf(&b, "｜うち生成履歴%d走", m.Generated)
-		}
-		grades := make([]string, 0, len(m.Grades))
-		for g := range m.Grades {
-			grades = append(grades, g)
-		}
-		sort.Strings(grades)
-		for _, g := range grades {
-			fmt.Fprintf(&b, "｜%s %d勝", g, m.Grades[g])
-		}
-		b.WriteByte('\n')
-	}
-	writeStat("通算", p.Total)
-	writeStat("当週を含む直近4週", p.FourWeeks)
-	if len(p.Recent) == 0 {
-		return b.String() + "成立した出走はありません。"
-	}
-	b.WriteString("直近5走\n")
-	for _, st := range p.Recent {
-		fmt.Fprintf(&b, "%s %s %s｜%d着/%d頭 %s\n", racingTime(st.Start), st.RaceID, st.Horse, st.Rank, st.Field, st.Gap)
-	}
-	return b.String()
 }
 
 var racingTicketStatuses = map[string]string{"open": "拘束中", "lost": "失券", "won": "的中", "cancelled": "取消", "replaced": "改券前", "refunded": "中止返還"}
@@ -321,8 +280,12 @@ func (s *RacingDiscord) handleCommand(ctx context.Context, call racingInvocation
 		return s.showHorse(ctx, racingPrompt{actor: actor, action: horseSummary,
 			horse: call.integer("id"), race: call.text("race-id"), alias: period})
 	case "race/trainer":
-		p, err := s.reader.Profile(ctx, call.integer("id"), true)
-		return racingProfileText(p, true), nil, err
+		period := call.text("period")
+		if period == "" {
+			period = horseAll
+		}
+		return s.showTrainer(ctx, racingPrompt{actor: actor, action: trainerSummary,
+			trainer: call.integer("id"), race: call.text("race-id"), alias: period})
 	case "race/ranking":
 		kind := call.text("kind")
 		if kind != "horse" && kind != "trainer" {

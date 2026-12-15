@@ -202,7 +202,9 @@ func RacingDiscordCommands() []*discordgo.ApplicationCommand {
 				racingSlash("horse", "競走馬の近走・脚質・条件別成績", id(),
 					racingTextOption("race-id", "指定競走の発売時点で比較（JST月曜/枠、例：2026-12-07/01）", false),
 					racingTextOption("period", "集計期間", false, horseAll, horseRecent)),
-				racingSlash("trainer", "調教師プロフィール", id()),
+				racingSlash("trainer", "調教師の担当馬・条件別成績・ゲート実績", id(),
+					racingTextOption("race-id", "指定競走の発売時点で比較（JST月曜/枠、例：2026-12-07/01）", false),
+					racingTextOption("period", "集計期間", false, horseAll, horseRecent)),
 				racingSlash("result", "確定結果", racingTextOption("race-id", "JST月曜と枠（YYYY-MM-DD/01）", true)),
 				racingSlash("ranking", "通算勝率ランキング", racingTextOption("kind", "対象", true, "horse", "trainer"), page()),
 			}},
@@ -223,7 +225,7 @@ type racingPrompt struct {
 	actor                          racingActor
 	expires                        time.Time
 	action, race, alias            string
-	horse, odds                    int
+	horse, trainer, odds           int
 	amount, ticket, cursor         int64
 	interaction                    string
 	kind, oddsVersion, ruleVersion string
@@ -535,6 +537,9 @@ func (s *RacingDiscord) handleClaimedPrompt(ctx context.Context, p racingPrompt,
 	}
 	if strings.HasPrefix(p.action, "horse:") {
 		return s.showHorse(ctx, p)
+	}
+	if strings.HasPrefix(p.action, "trainer:") {
+		return s.showTrainer(ctx, p)
 	}
 	if strings.HasPrefix(p.action, "page:") {
 		return s.handlePagePrompt(ctx, p)
