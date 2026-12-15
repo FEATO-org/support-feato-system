@@ -9,15 +9,22 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  verify:
+  checks:
+    # 同じ checkout・Go・Buildx を使う検証をまとめ、結果を個別に最終ゲートへ渡す。
+    outputs:
+      plan: ${{ steps.changes.outputs.plan }}
+      common: ${{ steps.changes.outcome }}:${{ steps.ci.outcome }}:${{ steps.release.outcome }}
+      go: ${{ steps.go.outcome }}:${{ steps.test.outcome }}
+      bot: ${{ steps.buildx.outcome }}:${{ steps.archive.outcome }}:${{ steps.bot.outcome }}
+      migration: ${{ steps.migration.outcome }}:${{ steps.database.outcome }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -25,59 +32,57 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-      - name: Detect documentation-only development PR
+      - name: Select checks for the merge preview
         id: changes
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          python3 - <<'PY'
-          import os
-          import subprocess
-
-          docs_only = False
-          if os.environ["EVENT_NAME"] == "pull_request" and os.environ["BASE_REF"] == "develop":
-              # Compare the actual merge preview with its first parent.
-              # Include both paths for renames to avoid hiding build inputs.
-              try:
-                  diff = subprocess.check_output(
-                      ["git", "diff", "--name-only", "--no-renames", "-z", "HEAD^1", "HEAD"]
-                  )
-                  paths = [p for p in diff.split(b"\0") if p]
-                  docs_only = bool(paths) and all(
-                      p in (b"README.md", b"ARCHITECTURE.md", b"EEW.md")
-                      or (p.startswith(b"docs/") and p.endswith(b".md"))
-                      for p in paths
-                  )
-              except subprocess.CalledProcessError:
-                  print("Diff unavailable; running full verification.")
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              output.write(f"docs-only={str(docs_only).lower()}\n")
-          print(f"Documentation-only development PR: {docs_only}")
-          PY
+          # PR で変更された分類器には、その PR の検証を省略させない。
+          if [[ "$GITHUB_EVENT_NAME" != pull_request || "$GITHUB_BASE_REF" != develop ]]; then
+            reason='main or manual: no trusted develop push CI to reuse'
+          elif [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+               git show "$BASE_SHA:scripts/ci/plan.py" > "$RUNNER_TEMP/sfs-ci-plan.py" 2>/dev/null &&
+               cmp -s "$RUNNER_TEMP/sfs-ci-plan.py" scripts/ci/plan.py; then
+            exec python3 -I "$RUNNER_TEMP/sfs-ci-plan.py"
+          else
+            reason='base classifier unavailable or changed'
+          fi
+          echo 'plan=full' >> "$GITHUB_OUTPUT"
+          printf 'CI plan: **full** (%s)\n' "$reason" >> "$GITHUB_STEP_SUMMARY"
+      - name: Test CI policy
+        id: ci
+        run: python3 -B -m unittest discover -s scripts/ci -v
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         id: go
+        if: steps.changes.outputs.plan != 'release'
         with:
           go-version-file: .go-version
       - name: Verify Go modules, tests and build
+        id: test
+        if: steps.changes.outputs.plan != 'release'
         run: |
           go mod verify
           go test -mod=readonly ./...
           go vet -mod=readonly ./...
           make build.ci
       - name: Test release logic
+        id: release
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: python3 -m unittest discover -s scripts/release -v
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        if: steps.changes.outputs.docs-only != 'true'
+        id: buildx
+        if: steps.changes.outputs.plan == 'full' || steps.changes.outputs.plan == 'bot'
       - name: Prepare tracked Docker context
-        if: steps.changes.outputs.docs-only != 'true'
+        id: archive
+        if: steps.changes.outputs.plan == 'full' || steps.changes.outputs.plan == 'bot'
         run: |
           mkdir "$RUNNER_TEMP/source"
           git archive HEAD | tar -x -C "$RUNNER_TEMP/source"
       - name: Build production image without publishing
-        if: steps.changes.outputs.docs-only != 'true'
+        id: bot
+        if: steps.changes.outputs.plan == 'full' || steps.changes.outputs.plan == 'bot'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ runner.temp }}/source
@@ -91,7 +96,8 @@ jobs:
           build-args: GO_VERSION=${{ steps.go.outputs.go-version }}
 
       - name: Build migration image without publishing
-        if: steps.changes.outputs.docs-only != 'true'
+        id: migration
+        if: steps.changes.outputs.plan == 'full'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ runner.temp }}/source
@@ -107,7 +113,8 @@ jobs:
             SOURCE_REVISION=${{ github.sha }}
 
       - name: Verify staged migration on MariaDB 13.0.2
-        if: steps.changes.outputs.docs-only != 'true'
+        id: database
+        if: steps.changes.outputs.plan == 'full'
         run: bash scripts/test-racing-migration.sh sfs-migration-ci:local "$GITHUB_SHA"
 
   release-pr:
@@ -131,3 +138,52 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PYTHONDONTWRITEBYTECODE: '1'
         run: python3 scripts/release/control.py ci
+
+  verify:
+    needs: [checks, release-pr]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Reject cancelled run
+        if: cancelled()
+        run: exit 1
+      - name: Require all selected checks
+        id: gate
+        if: always()
+        env:
+          GATE_STATE: ${{ job.status }}
+          CHECKS: ${{ needs.checks.result }}
+          RELEASE_PR: ${{ needs.release-pr.result }}
+          REQUIRE_RELEASE: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' && startsWith(github.head_ref, 'deploy/') && github.event.pull_request.head.repo.full_name == github.repository }}
+          PLAN: ${{ needs.checks.outputs.plan }}
+          COMMON: ${{ needs.checks.outputs.common }}
+          GO: ${{ needs.checks.outputs.go }}
+          BOT: ${{ needs.checks.outputs.bot }}
+          MIGRATION: ${{ needs.checks.outputs.migration }}
+        run: |
+          {
+            printf '### CI gate: %s\n\n' "$PLAN"
+            printf -- '- checks: %s; release-pr: %s; gate state: %s\n' "$CHECKS" "$RELEASE_PR" "$GATE_STATE"
+            printf -- '- Plan / CI tests / release tests: %s\n- Go setup / verify: %s\n' "$COMMON" "$GO"
+            printf -- '- Buildx / archive / Bot: %s\n- Migration / MariaDB: %s\n' "$BOT" "$MIGRATION"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # 実行予定との完全一致だけを通す。欠落、意図しない skip、途中中断は失敗。
+          [[ "$GATE_STATE" == success && "$CHECKS" == success && "$COMMON" == success:success:success ]]
+          if [[ "$REQUIRE_RELEASE" == true ]]; then
+            [[ "$RELEASE_PR" == success ]]
+          else
+            [[ "$REQUIRE_RELEASE" == false && "$RELEASE_PR" == skipped ]]
+          fi
+          if [[ "$GITHUB_EVENT_NAME" != pull_request || "$GITHUB_BASE_REF" != develop ]]; then
+            [[ "$PLAN" == full ]]
+          fi
+          case "$PLAN" in
+            full)    [[ "$GO" == success:success && "$BOT" == success:success:success && "$MIGRATION" == success:success ]] ;;
+            bot)     [[ "$GO" == success:success && "$BOT" == success:success:success && "$MIGRATION" == skipped:skipped ]] ;;
+            docs)    [[ "$GO" == success:success && "$BOT" == skipped:skipped:skipped && "$MIGRATION" == skipped:skipped ]] ;;
+            release) [[ "$GO" == skipped:skipped && "$BOT" == skipped:skipped:skipped && "$MIGRATION" == skipped:skipped ]] ;;
+            *) exit 1 ;;
+          esac
