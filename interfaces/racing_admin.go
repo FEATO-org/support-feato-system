@@ -39,6 +39,7 @@ type racingAdminPrompt struct {
 	Activation                   usecase.RacingActivation
 	Correction                   usecase.FinanceCorrection
 	RaceID, Reason               string
+	TipsMode                     string
 	DMUser                       string
 	DeliveryKey, DeliveryMessage string
 	DeliveryAbsent               bool
@@ -100,6 +101,7 @@ func RacingAdminCommand() *discordgo.ApplicationCommand {
 		racingSlash("pnl", "競走別収支の公開設定", boolean("enabled", "事前告知後に有効化")),
 		racingSlash("result-dm", "馬券結果DMの全体設定", boolean("enabled", "本人DMを有効にする")),
 		racingSlash("dm-retry", "照合済みの本人DMを再試行", racingTextOption("race-id", "競走ID", true), &discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionUser, Name: "user", Description: "通知先の本人", Required: true}, racingTextOption("message-id", "送信済みと確認したメッセージID", false), &discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionBoolean, Name: "confirmed-absent", Description: "送信がないと確認済み", Required: false}),
+		racingSlash("tips", "毎朝09:00の予想Tipsの設定・状態", racingTextOption("mode", "投稿方法（省略で状態表示）", false, usecase.TipsSequential, usecase.TipsRandom, usecase.TipsOff)),
 		racingSlash("report", "指定週の試験集計", racingTextOption("week", "月曜日 YYYY-MM-DD", true)),
 		racingSlash("cancel-race", "競走の中止を確認", racingTextOption("race-id", "競走ID YYYY-MM-DD/01", true), racingTextOption("reason", "中止理由", true)),
 		racingSlash("correct", "監査付き金融訂正を確認", &discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionUser, Name: "user", Description: "対象利用者", Required: true},
@@ -252,6 +254,16 @@ func (a *RacingAdminDiscord) Handle(ctx context.Context, c RacingInteractionClie
 			} else {
 				err = settings.SetRacingDMEnabled(ctx, p.PNLEnabled, admin)
 			}
+		case "tips":
+			tips, ok := a.store.(racingTipsAdmin)
+			if !ok || !usecase.ValidTipMode(p.TipsMode) || settings.GuildID != admin.GuildID {
+				err = usecase.ErrFinanceState
+			} else {
+				err = tips.SetRacingTips(ctx, p.TipsMode, admin)
+				if err == nil {
+					return true, c.Edit(ctx, i, racingTipsChange(p.TipsMode, true), nil)
+				}
+			}
 		case "dm-retry":
 			delivery, ok := a.delivery.(interface {
 				RetryDMAs(context.Context, string, string, string, bool, usecase.RacingAdminActor) error
@@ -395,6 +407,11 @@ func (a *RacingAdminDiscord) Handle(ctx context.Context, c RacingInteractionClie
 		if status.FaultReason != "" {
 			msg += "\n停止理由: " + status.FaultReason
 		}
+		if tips, ok := a.store.(racingTipsAdmin); ok {
+			if current, tipsErr := tips.RacingTipsStatus(ctx, actor.Guild); tipsErr == nil {
+				msg += fmt.Sprintf("\nTips: %s（本日 %s）", current.Mode, current.Today)
+			}
+		}
 		if a.jobReader != nil {
 			jobs, e := a.jobReader.RecentAdminJobs(ctx, actor.Guild)
 			if e != nil {
@@ -405,6 +422,29 @@ func (a *RacingAdminDiscord) Handle(ctx context.Context, c RacingInteractionClie
 				msg += fmt.Sprintf("\n%s %s %s: %s", j.Kind, j.Subject, j.Status, j.Result)
 			}
 		}
+	case "tips":
+		tips, ok := a.store.(racingTipsAdmin)
+		if !ok {
+			break
+		}
+		if len(sub.Options) == 0 {
+			var status usecase.RacingTipStatus
+			status, err = tips.RacingTipsStatus(ctx, actor.Guild)
+			if err == nil {
+				msg = racingTipsStatusText(status)
+			}
+			break
+		}
+		option := opts["mode"]
+		if len(sub.Options) != 1 || option == nil || option.Type != discordgo.ApplicationCommandOptionString {
+			break
+		}
+		mode, ok := option.Value.(string)
+		if !ok || !usecase.ValidTipMode(mode) {
+			break
+		}
+		msg = racingTipsChange(mode, false)
+		buttons, err = a.prompt(ctx, actor, racingAdminPrompt{Action: "tips", TipsMode: mode})
 	case "init", "schedule", "audit", "reconcile", "report":
 		subject := ""
 		if sub.Name == "schedule" || sub.Name == "report" {

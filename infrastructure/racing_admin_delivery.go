@@ -53,6 +53,12 @@ func (r *RacingDeliveryRepository) RetryAs(ctx context.Context, key, messageID s
 		if err != nil {
 			return err
 		}
+		if kind == "tips" {
+			if err := retryTip(ctx, t.tx, key, settings.GuildID, messageID, confirmedAbsent); err != nil {
+				return err
+			}
+			return t.recordManagement(actor, "delivery_retry", map[string]any{"key": key, "uncertain": uncertain, "message_id": existing}, request)
+		}
 		if kind == "role" {
 			if !settings.RoleSync || destination != settings.GuildID || key != "role:"+subject+":"+settings.GuildID+":"+settings.RoleID {
 				return usecase.ErrFinanceState

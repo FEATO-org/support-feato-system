@@ -282,6 +282,27 @@ CREATE TABLE racing_delivery_jobs (
   KEY ix_racing_delivery_due (`status`, due_us, lease_until_us)
 ) ENGINE=InnoDB;
 
+CREATE TABLE racing_tips_settings (
+  id TINYINT PRIMARY KEY CHECK (id = 1),
+  post_mode VARCHAR(10) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'off' CHECK (post_mode IN ('off','sequential','random')),
+  previous_mode VARCHAR(10) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'off' CHECK (previous_mode IN ('off','sequential','random')),
+  enabled_since_us BIGINT NOT NULL DEFAULT 0,
+  changed_us BIGINT NOT NULL DEFAULT 0,
+  cycle_id BIGINT NOT NULL DEFAULT 1 CHECK (cycle_id > 0)
+) ENGINE=InnoDB;
+
+CREATE TABLE racing_tips_snapshots (
+  job_key VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+  guild_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  scheduled_us BIGINT NOT NULL UNIQUE,
+  cycle_id BIGINT NOT NULL CHECK (cycle_id > 0),
+  tip_number INT NOT NULL CHECK (tip_number > 0),
+  body_version INT NOT NULL CHECK (body_version > 0),
+  payload LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (JSON_VALID(payload)),
+  KEY ix_racing_tips_cycle (cycle_id, tip_number),
+  CONSTRAINT fk_racing_tip_job FOREIGN KEY (job_key) REFERENCES racing_delivery_jobs(job_key)
+) ENGINE=InnoDB;
+
 CREATE TABLE racing_pnl_settings (
   id TINYINT PRIMARY KEY CHECK (id = 1),
   enabled BOOLEAN NOT NULL DEFAULT FALSE,

@@ -72,6 +72,8 @@ SFS共通の `DISCORD_TOKEN`、`GUILD_IDS`、`DBUSER`、`DBPASSWORD`、`DBHOST` 
 
 ## 運用状態
 
+毎朝09:00の予想Tipsは初期OFFです。設定・巡回・送信不明時の照合は[予想Tipsの運用手順](tips.md)を参照してください。
+
 | 状態 | 主な操作 |
 | --- | --- |
 | `UNCONFIGURED` | 管理コマンドで状態確認と導入 |

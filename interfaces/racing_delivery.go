@@ -39,11 +39,14 @@ func (w *RacingDeliveryWorker) RunOnce(ctx context.Context) error {
 	if w.Roles != nil {
 		role = w.Roles.RoleID
 	}
-	if err := w.Store.Reconcile(ctx, w.Channel, w.Guild, role, w.Messages, w.RoleEnabled); err != nil {
-		return err
+	// Tips の照合は既存ジョブと別トランザクション。失敗しても他の配送を先に進める。
+	tipsErr := w.Store.Reconcile(ctx, w.Channel, w.Guild, role, w.Messages, w.RoleEnabled)
+	if tipsErr != nil && !errors.Is(tipsErr, usecase.ErrRacingTips) {
+		return tipsErr
 	}
-	if !w.Messages && !w.RoleEnabled {
-		return nil
+	// 通知停止中でも、管理者が指定した既送信 Tips の読取照合だけは行う。
+	if _, ok := w.Store.(racingTipStore); !ok && !w.Messages && !w.RoleEnabled {
+		return tipsErr
 	}
 	// A single worker loop bounds concurrent calls. Multiple replicas can claim
 	// different jobs, but the DB lease and send-intent protect each message.
@@ -63,7 +66,7 @@ func (w *RacingDeliveryWorker) RunOnce(ctx context.Context) error {
 			return err
 		}
 		if !ok {
-			return nil
+			return tipsErr
 		}
 		timeout := w.Timeout
 		if timeout <= 0 || timeout > time.Minute {
@@ -81,7 +84,7 @@ func (w *RacingDeliveryWorker) RunOnce(ctx context.Context) error {
 			return err
 		}
 	}
-	return nil
+	return tipsErr
 }
 
 func deliveryBackoff(attempt int) time.Duration {
@@ -107,7 +110,7 @@ func deliveryFailure(err error, attempt int) string {
 	case errors.Is(err, usecase.ErrDeliveryOutOfScope):
 		return "out_of_scope"
 	}
-	if errors.Is(err, errRacingWeeklyTooLong) {
+	if errors.Is(err, errRacingWeeklyTooLong) || errors.Is(err, errRacingTipRejected) {
 		return "permanent"
 	}
 	if errors.Is(err, ErrRacingNarrationUncertain) {
@@ -165,6 +168,9 @@ func (w *RacingDeliveryWorker) deliver(ctx context.Context, j usecase.RacingDeli
 	// A final checkpoint can survive a crash before Finish.
 	if !j.PublishedAt.IsZero() {
 		return nil
+	}
+	if j.Kind == "tips" {
+		return w.deliverTip(ctx, j)
 	}
 	if !w.Messages || j.Destination != w.Channel {
 		return usecase.ErrFinanceState
