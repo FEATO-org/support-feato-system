@@ -82,15 +82,21 @@ func (di *discordInterfaces) CreateApplicationCommand(s *discordgo.Session) {
 	for _, guildID := range di.guildIDs {
 		registeredCommands := make([]*discordgo.ApplicationCommand, len(commands))
 		for i, v := range commands {
+			started := time.Now()
 			cmd, err := s.ApplicationCommandCreate(s.State.User.ID, guildID, v)
+			fields := DiscordCommandFields("create", v.Name, time.Since(started), err)
 			if err != nil {
-				log.Panicf("Cannot create '%v' command: %v", v.Name, err)
+				// 既存の fail-fast は維持し、panic の値にも API 応答を含めない。
+				log.Panicf("discord job=command_registration %s", fields)
 			}
+			log.Printf("discord job=command_registration %s", fields)
 			registeredCommands[i] = cmd
 		}
 		di.commands[guildID] = registeredCommands
 	}
-	log.Println("Completed create application command.")
+	if len(di.guildIDs) > 0 && len(commands) > 0 {
+		log.Print("discord job=command_registration status=ok")
+	}
 }
 
 func (di *discordInterfaces) AddCommandHandler(s *discordgo.Session) {

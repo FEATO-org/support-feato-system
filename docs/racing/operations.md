@@ -13,6 +13,28 @@ SFS共通の `DISCORD_TOKEN`、`GUILD_IDS`、`DBUSER`、`DBPASSWORD`、`DBHOST` 
 
 コマンドと個人向けの操作結果は非公開です。`/race` と `/fgb` は導入先ギルド内の各チャンネルで利用できます。発売案内、締切30分前の通知、実況、週間報告は設定先へ投稿されます。以前の公開案内に付いている購入ボタンは該当競走に固定され、本人の非公開画面に遷移します。
 
+### Discordコマンド登録の確認
+
+通常コマンドの `discord job=command_registration status=ok` は、Racingの登録完了を示しません。Racingは次の順で確認します。
+
+1. `job=admin_registration` は許可ギルドごとの `/race-admin`、`job=registration_settings` はDBからの設定取得です。導入先が未設定または許可リスト外の場合、公開登録は行いません。
+2. `job=discord_registration operation=create` の `command=race` と `command=fgb` は個別の登録結果です。`elapsed` はSDK内の待機・再試行を含む呼び出し時間です。
+3. `job=discord_scope_cleanup` の `operation=list command=race,fgb` は導入先以外の許可ギルドの一覧取得、`operation=delete` は該当する旧コマンドの削除です。他の許可ギルドがなければこのログは出ません。
+4. `racing job=discord_registration status=ok`（`operation` なし）が公開2件と必要な旧スコープ整理の完了を示します。変更のないポーリングでは登録ログを繰り返しません。
+
+例えば次は `/race` のみ成功し、`/fgb` で停止した例です。過去の障害原因を示すものではありません。
+
+```text
+racing job=discord_registration operation=create command=race status=ok elapsed=80ms
+racing job=discord_registration operation=create command=fgb failure=bad_request http_status=400 discord_code=50035 elapsed=120ms
+```
+
+`failure` は `bad_request`（400）、`unauthorized`（401）、`forbidden`（403）、`not_found`（404）、`rate_limit`（レート制限）、`server`（5xx）、その他の `discord`、`timeout`、`canceled`、`network`、`unknown` を区別します。400/50035なら該当コマンドの定義、401/403なら認証やBotの導入・権限を確認します。秘密値、API本文、リクエストやギルドIDは診断に使わず、SDKのデバッグ出力も有効にしないでください。
+
+`http_status` と `discord_code` は型付き情報を取得できた場合だけ記録します。discordgo v0.29.0 が内部で再試行した429はログに出ないことがあり、`RateLimitError` にも数値は残りません。502の再試行上限で本文を含む文字列エラーだけが返る場合は `unknown` です。数値がなくても該当障害を否定できません。
+
+Racingは失敗後に既定5秒から上限1分まで待機幅を倍増し、その半分から全幅の間で再試行します。旧スコープ整理の失敗時にも公開2件の登録からやり直します。同一プロセスの後続ログで失敗箇所の `status=ok` と完了行を確認してください。通常コマンドは従来どおり登録失敗で起動を中断し、この再試行の対象外です。
+
 ## 競走案内と結果通知
 
 出走表・締切30分前の案内には「購入済み馬券」「馬券購入・変更・取消」「競馬場詳細」を付けます。締切告知と実況途中にはボタンを付けません。確定着順・中止/返還の結果からは「購入済み馬券」で当該競走の本人券を確認できます。過去の実況は `/race result race-id:YYYY-MM-DD/NN` で閲覧できます。
