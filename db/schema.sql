@@ -101,6 +101,7 @@ CREATE TABLE racing_standard_sales (
   quinella_enabled BOOLEAN NOT NULL DEFAULT FALSE,
   exacta_enabled BOOLEAN NOT NULL DEFAULT FALSE,
   trifecta_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  wide_enabled BOOLEAN NOT NULL DEFAULT FALSE,
   profile_id VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
   profile_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT ''
 ) ENGINE=InnoDB;
@@ -121,7 +122,7 @@ CREATE TABLE racing_tickets (
   race_id CHAR(13) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   discord_id VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   horse_id INT NULL CHECK (horse_id IS NULL OR horse_id > 0),
-  ticket_kind VARCHAR(12) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK (ticket_kind IN ('win','place','quinella','exacta','trifecta')),
+  ticket_kind VARCHAR(12) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK (ticket_kind IN ('win','place','quinella','exacta','trifecta','wide')),
   selection LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (JSON_VALID(selection)),
   selection_key VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   odds_version VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,

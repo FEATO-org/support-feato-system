@@ -22,38 +22,51 @@ def interval(rows, num, den, scale=100):
     ratios = []
     for _ in range(5000):
         sample = rng.choices(rows, k=len(rows))
-        ratios.append(scale * sum(x[num] for x in sample) / sum(x[den] for x in sample))
+        denominator = sum(x[den] for x in sample)
+        if denominator:
+            ratios.append(scale * sum(x[num] for x in sample) / denominator)
+    # ある確率帯に該当するマスターが少なく、分母0の再抽出があれば区間を断定しない。
+    if len(ratios) != 5000:
+        return None
     ratios.sort()
     return [round(x, 3) for x in (ratios[124], ratios[4874])]
 
 
-def summarize(directory, seeds, market):
+def summarize(directory, seeds, market, four_stress=False):
     caps = {"trifecta": ("100", "500", "1000"),
             "quinella": ("100", "200", "250", "500"),
-            "exacta": ("100", "250", "400", "500", "1000")}[market]
+            "exacta": ("100", "250", "400", "500", "1000"),
+            "wide": ("100", "250")}[market]
+    cutoffs = ("52",) if four_stress else ("52", "520")
     digest = hashlib.sha256()
     runs = []
     for seed in seeds:
         raw = (directory / f"{seed}.report").read_bytes()
         run = json.loads(raw)
-        assert run["Header"]["Seed"] == seed and run["Races"] == 7280
+        assert run["Header"]["Seed"] == seed and run["Races"] == int(cutoffs[-1])*14
+        assert run["Header"]["SourceSHA"].startswith("wide-four/") == four_stress
         assert run["Digests"] == (runs[0]["Digests"] if runs else run["Digests"])
         assert run["ChangedWin"] == 0
-        for week in ("52", "520"):
+        for week in cutoffs:
             assert set(run["Cutoffs"][week]) == set(caps)
         runs.append(run)
         digest.update(raw)
     print("seeds", seeds, "report SHA256", digest.hexdigest())
-    for weeks in ("52", "520"):
+    for weeks in cutoffs:
         for cap in caps:
             trials = [x["Cutoffs"][weeks][cap] for x in runs]
             print("weeks", weeks, "cap", cap)
-            for key in sorted(trials[0]["Bins"]):
-                rows = [x["Bins"][key] for x in trials]
+            for key in sorted(set().union(*(x["Bins"] for x in trials))):
+                # 希少な帯を持たないマスターも0件として再抽出する。
+                rows = [collections.Counter(x["Bins"].get(key, {})) for x in trials]
                 total = {k: sum(x.get(k, 0) for x in rows) for k in set().union(*rows)}
                 n = total["Events"]
                 if key == "all":
-                    assert total["Hits"] == len(runs) * int(weeks) * 14
+                    wins = 3 if market == "wide" else 1
+                    assert total["Hits"] == len(runs) * int(weeks) * 14 * wins
+                    if market == "wide":
+                        print("floor 1.0/Q, forced 1.1 ROI",
+                              *[round(total[k] * 10 / n, 3) for k in ("NoPlusOneTenths", "ForcedPlusOneTenths")])
                     if market != "trifecta":
                         print("price even/plus1/base90ROI/unroundedROI", total.get("Even", 0),
                               total.get("PlusOne", 0), round(total["Base90Tenths"] * 10 / n, 3),
@@ -64,7 +77,11 @@ def summarize(directory, seeds, market):
                       interval(rows, "ReturnedTenths", "Events", 10))
             for key in sorted(trials[0]["Strategies"]):
                 rows = [x["Strategies"][key] for x in trials]
-                total = {k: sum(x[k] for x in rows) for k in rows[0] if k not in {"Gross", "AccountROI"}}
+                total = {k: sum(x.get(k, 0) for x in rows) for k in rows[0] if k not in {"Gross", "AccountROI"}}
+                if market == "wide" and key.startswith("threePairs"):
+                    print("simultaneous races, triple wins, maximum combined payout",
+                          sum(r["ThreePairRaces"] for r in rows), sum(r.get("ThreePairWins", 0) for r in rows),
+                          max(r.get("ThreePairMax", 0) for r in rows))
                 gross = collections.Counter()
                 for x in rows:
                     gross.update({int(k): v for k, v in x["Gross"].items()})
@@ -90,12 +107,19 @@ if __name__ == "__main__":
     # 既存のファイル名・引数なしの三連単集計を維持し、追加券種は明示指定する。
     parser = argparse.ArgumentParser()
     parser.add_argument("directory", type=pathlib.Path)
-    parser.add_argument("--market", choices=("trifecta", "quinella", "exacta"), default="trifecta")
+    parser.add_argument("--market", choices=("trifecta", "quinella", "exacta", "wide"), default="trifecta")
+    parser.add_argument("--four-stress", action="store_true", help="ワイド用の合成4頭立て・52週")
     args = parser.parse_args()
+    if args.four_stress and args.market != "wide":
+        parser.error("--four-stress requires --market wide")
     cohorts = [range(25001, 25016), range(31001, 31009), range(73001, 73009)]
     if args.market != "trifecta":
         cohorts.append(range(86001, 86009))
-    if args.market == "exacta":
+    if args.market in {"exacta", "wide"}:
         cohorts.append(range(87001, 87009))
+    if args.market == "wide":
+        cohorts.append(range(88001, 88009))
+    if args.four_stress:
+        cohorts = cohorts[-1:]
     for cohort in cohorts:
-        summarize(args.directory, cohort, args.market)
+        summarize(args.directory, cohort, args.market, args.four_stress)

@@ -57,6 +57,9 @@ type StandardProfileSpec struct {
 	// 旧profileのJSONと承認digestはバイト単位で維持する。
 	TrifectaCeiling     int     `json:",omitempty"`
 	TrifectaCoefficient float64 `json:",omitempty"`
+	WideCeiling         int     `json:",omitempty"`
+	WideMinimumField    int     `json:",omitempty"`
+	WideCoefficient     float64 `json:",omitempty"`
 }
 
 // NewStandardProfile returns a fixed, versioned comparison candidate.
@@ -97,6 +100,14 @@ var r4Designs = map[string]r4Design{
 
 func StandardProfileSpecification(profile StandardProfile) (StandardProfileSpec, error) {
 	// 未採用の比較候補。試験運用中の4券種・共通Qには手を加えない。
+	if ceiling, minimum := wideTerms(profile); ceiling != 0 {
+		spec, err := StandardProfileSpecification("r4x1-b-v1")
+		if err != nil {
+			return StandardProfileSpec{}, err
+		}
+		spec.ID, spec.WideCeiling, spec.WideMinimumField, spec.WideCoefficient = profile, ceiling, minimum, .90
+		return spec, nil
+	}
 	if ceiling := trifectaCeiling(profile); ceiling != 0 {
 		spec, err := StandardProfileSpecification("r4x1-b-v1")
 		if err != nil {
@@ -148,6 +159,21 @@ func StandardProfileSpecification(profile StandardProfile) (StandardProfileSpec,
 	return spec, nil
 }
 
+// ワイドは上限ごと、4頭発売の有無ごとに価格版を分ける。採用レジストリには含めない。
+func wideTerms(profile StandardProfile) (ceiling, minimumField int) {
+	switch profile {
+	case "r4x1-b-w4c100-v1":
+		return 1000, 4
+	case "r4x1-b-w4c250-v1":
+		return 2500, 4
+	case "r4x1-b-w5c100-v1":
+		return 1000, 5
+	case "r4x1-b-w5c250-v1":
+		return 2500, 5
+	}
+	return 0, 0
+}
+
 func trifectaCeiling(profile StandardProfile) int {
 	switch profile {
 	case "r4x1-b-t100-v1":
@@ -170,6 +196,8 @@ func (s StandardProfileSpec) PriceCoefficient(kind StandardKind) float64 {
 		return s.Coefficients[1]
 	case TicketExacta:
 		return s.Coefficients[2]
+	case TicketWide:
+		return s.WideCoefficient
 	case TicketTrifecta:
 		return s.TrifectaCoefficient
 	default:
@@ -208,7 +236,7 @@ func FreezeCertifiedOdds(snapshot *OddsSnapshot, sales StandardSales, profile St
 	if err != nil {
 		return err
 	}
-	if sales.Trifecta && spec.TrifectaCeiling == 0 {
+	if sales.Trifecta && spec.TrifectaCeiling == 0 || sales.Wide && spec.WideCeiling == 0 {
 		return ErrStandardTicket
 	}
 	ids, _ := snapshot.winPrices()
@@ -299,6 +327,16 @@ func FreezeCertifiedOdds(snapshot *OddsSnapshot, sales StandardSales, profile St
 	if sales.Trifecta {
 		// 確認token・発券記録でも上限違いを識別できるように価格版を凍結。
 		standard.Rules = append(standard.Rules, StandardRule{Kind: TicketTrifecta, Version: CertifiedRuleVersion, ModelVersion: string(spec.ID), MinTenths: 10, MaxTenths: spec.TrifectaCeiling})
+	}
+	if sales.Wide {
+		switch {
+		case len(ids) < spec.WideMinimumField:
+			standard.Unavailable = append(standard.Unavailable, StandardUnavailable{TicketWide, "field-size"})
+		case forecastErr != nil:
+			standard.Unavailable = append(standard.Unavailable, StandardUnavailable{TicketWide, "calculation"})
+		default:
+			standard.Rules = append(standard.Rules, StandardRule{Kind: TicketWide, Version: CertifiedRuleVersion, ModelVersion: string(spec.ID), Places: 3, MinTenths: 10, MaxTenths: spec.WideCeiling})
+		}
 	}
 	var availableRules []StandardRule
 	for _, rule := range standard.Rules {
@@ -585,6 +623,11 @@ func (s OddsSnapshot) validateCertifiedOdds(horseIDs []int) error {
 			expected.MaxTenths = spec.Ceilings[1]
 		case TicketExacta:
 			expected.MaxTenths = spec.Ceilings[2]
+		case TicketWide:
+			if spec.WideCeiling == 0 || n < spec.WideMinimumField {
+				return ErrStandardTicket
+			}
+			expected.Places, expected.ModelVersion, expected.MaxTenths = 3, string(spec.ID), spec.WideCeiling
 		case TicketTrifecta:
 			if spec.TrifectaCeiling == 0 {
 				return ErrStandardTicket
@@ -603,12 +646,27 @@ func (s OddsSnapshot) validateCertifiedOdds(horseIDs []int) error {
 	}
 	unavailable := make(map[StandardKind]bool, len(snap.Unavailable))
 	for _, item := range snap.Unavailable {
-		if item.Kind == TicketWin || unavailable[item.Kind] || rules[item.Kind].Kind != "" ||
-			item.Kind != TicketPlace && item.Kind != TicketQuinella && item.Kind != TicketExacta &&
-				(item.Kind != TicketTrifecta || spec.TrifectaCeiling == 0) {
+		if unavailable[item.Kind] || rules[item.Kind].Kind != "" {
 			return ErrStandardTicket
 		}
-		if item.Reason != "calculation" && !(item.Kind == TicketPlace && n < 5 && item.Reason == "field-size") {
+		switch item.Kind {
+		case TicketPlace:
+			if item.Reason != "calculation" && !(n < 5 && item.Reason == "field-size") {
+				return ErrStandardTicket
+			}
+		case TicketWide:
+			reason := "calculation"
+			if n < spec.WideMinimumField {
+				reason = "field-size"
+			}
+			if spec.WideCeiling == 0 || item.Reason != reason {
+				return ErrStandardTicket
+			}
+		case TicketQuinella, TicketExacta, TicketTrifecta:
+			if item.Reason != "calculation" || item.Kind == TicketTrifecta && spec.TrifectaCeiling == 0 {
+				return ErrStandardTicket
+			}
+		default:
 			return ErrStandardTicket
 		}
 		unavailable[item.Kind] = true

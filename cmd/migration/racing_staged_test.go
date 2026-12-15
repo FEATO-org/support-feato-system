@@ -19,6 +19,14 @@ func TestRacingStageSelection(t *testing.T) {
 	final.kinds = trifectaKinds
 	partial := final
 	final.trifecta = 1
+	trifecta := final
+	final.kinds = wideKinds
+	partialWide := final
+	final.wide = 1
+	badColumn := final
+	badColumn.wide = -1
+	missingParent := final
+	missingParent.trifecta = 0
 	drift := final
 	drift.kinds = v3Kinds
 	unknown := final
@@ -30,11 +38,15 @@ func TestRacingStageSelection(t *testing.T) {
 		fail bool
 	}{
 		{"empty",racingSchemaState{},nil,false},
-		{"legacy",legacy,[]string{prepareStage,finalizeStage,contractStage,trifectaStage},false},
-		{"prepared",prepared,[]string{prepareStage,finalizeStage,contractStage,trifectaStage},false},
-		{"intermediate",intermediate,[]string{contractStage,trifectaStage},false},
-		{"v3",v3,[]string{trifectaStage},false},
-		{"partial",partial,[]string{trifectaStage},false},
+		{"legacy",legacy,[]string{prepareStage,finalizeStage,contractStage,trifectaStage,wideStage},false},
+		{"prepared",prepared,[]string{prepareStage,finalizeStage,contractStage,trifectaStage,wideStage},false},
+		{"intermediate",intermediate,[]string{contractStage,trifectaStage,wideStage},false},
+		{"v3",v3,[]string{trifectaStage,wideStage},false},
+		{"partial",partial,[]string{trifectaStage,wideStage},false},
+		{"trifecta",trifecta,[]string{wideStage},false},
+		{"partial wide",partialWide,[]string{wideStage},false},
+		{"bad wide column",badColumn,nil,true},
+		{"missing trifecta",missingParent,nil,true},
 		{"drift",drift,nil,true},
 		{"final",final,nil,false},
 		{"unknown",unknown,nil,true},
@@ -51,12 +63,14 @@ func TestRacingStageSelection(t *testing.T) {
 }
 
 func TestPackagedStageScripts(t *testing.T) {
-	body, err := os.ReadFile(filepath.Join("../../db/migrations", trifectaStage))
-	if err != nil { t.Fatal(err) }
-	alter, err := splitStageSQL(string(body))
-	if err != nil || len(alter) != 2 || !strings.HasPrefix(alter[0], "ALTER TABLE racing_tickets\n") ||
-		!strings.HasPrefix(alter[1], "ALTER TABLE racing_standard_sales\n") || !strings.Contains(alter[1], "DEFAULT FALSE") {
-		t.Fatalf("三連単の段階移行: %v %v", alter, err)
+	for _, name := range []string{trifectaStage, wideStage} {
+		body, err := os.ReadFile(filepath.Join("../../db/migrations", name))
+		if err != nil { t.Fatal(err) }
+		alter, err := splitStageSQL(string(body))
+		if err != nil || len(alter) != 2 || !strings.HasPrefix(alter[0], "ALTER TABLE racing_tickets\n") ||
+			!strings.HasPrefix(alter[1], "ALTER TABLE racing_standard_sales\n") || !strings.Contains(alter[1], "DEFAULT FALSE") {
+			t.Fatalf("%sの段階移行: %v %v", name, alter, err)
+		}
 	}
 	for _, name := range []string{prepareStage,finalizeStage,contractStage} {
 		body,err := os.ReadFile(filepath.Join("../../db/migrations",name))

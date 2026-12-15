@@ -100,7 +100,7 @@ SFS共通の `DISCORD_TOKEN`、`GUILD_IDS`、`DBUSER`、`DBPASSWORD`、`DBHOST` 
 1. Discord 受付、全旧レプリカ、全 worker、CLI 書き込みを停止します。バックアップと隔離復元を確認し、馬券の状態・券ID・価格・金額・結果、口座、台帳、receipt、管理・配送状態の件数と集計、および金融 audit の結果を保存します。
 2. 停止を維持し `db/migrations/standard_tickets_prepare.sql` を対象スキーマに適用します。旧券を単勝として選択、キー、価格版、ルール版に変換し、買い目単位の新一意索引を先に作成します。整合しない途中状態や重複はエラーで停止します。旧一意索引はこの段階で残ります。中間版のスキーマにはこの旧券専用スクリプトを再適用しません。
 3. backfill の件数、ID、金額、状態、結果、価格、receipt、台帳、口座を手順1の記録と照合します。いずれかが一致しなければ停止し、原因を調査します。途中で中断した場合は同じ SQL を再実行できます。新規取引を再開した後にこの旧券専用スクリプトを再実行しないでください。
-4. 旧develop schemaは `db/migrations/standard_tickets_finalize.sql` を適用してから `db/migrations/standard_tickets_contract_v3.sql` を適用します。PR #118中間schemaはv3から開始します。v3は購入額の物理上限1,000、倍率の物理下限1.0、profile承認表を追加します。旧契約の300・1.1は金融処理と監査で引き続き強制されます。続けて `db/migrations/standard_tickets_trifecta.sql` を適用します。既にv3ならこの最終段階のみです。券種CHECKの拡張と `trifecta_enabled` 列の追加（既定OFF）の間で止まった場合は、書き込みを停止したまま再plan・承認後に最終段階を再実行します。既存の設定値・承認履歴は変更しません。
+4. 旧develop schemaは `db/migrations/standard_tickets_finalize.sql` を適用してから `db/migrations/standard_tickets_contract_v3.sql` を適用します。PR #118中間schemaはv3から開始します。v3は購入額の物理上限1,000、倍率の物理下限1.0、profile承認表を追加します。旧契約の300・1.1は金融処理と監査で引き続き強制されます。v3の後は `db/migrations/standard_tickets_trifecta.sql`、`db/migrations/standard_tickets_wide.sql` の順です。三連単まで移行済みならワイドの段階だけ適用します。各段階で券種CHECKの拡張と `trifecta_enabled` または `wide_enabled` 列の追加（既定OFF）の間で止まった場合は、書き込みを停止したまま再plan・承認後に中断した段階から再開します。既存の設定値・承認履歴は変更しません。
 5. `mysqldef --dry-run` で最終 `db/schema.sql` の差分を確認します。通常の配布用 `migration apply` は段階移行を先に完了させ、未知の状態または未承認の残差分を拒否します。新規の空DBは最終schemaを直接適用できます。`make migrate` も既存馬券表へのALTERがdry-runに残る場合は適用を拒否します。既存DBで直接 `mysqldef` を適用する際は、段階移行の完了とdry-runの結果を先に確認します。
 6. 再実行はwriter停止中に限り、中断箇所から確認します。全レプリカを新版に揃え、finance auditと拘束・台帳を照合します。PR中間環境に残る承認なしの旧発売フラグは、既存券を保持したままOFFにします。有効なprofile設定がない新規競走は形式1を使用します。
 
@@ -112,6 +112,8 @@ SFS共通の `DISCORD_TOKEN`、`GUILD_IDS`、`DBUSER`、`DBPASSWORD`、`DBHOST` 
 馬連はR4X1/Bでの試験運用を維持します。[100・200・250・500倍の比較](validation/standard-quinella.md)はオフライン限定です。200倍以外の候補への切替や発売の自動有効化はありません。
 
 馬単は既定OFFです。承認済みのR4X1/Bで発売する場合の上限は400倍です。[100・250・400・500・1,000倍の比較](validation/standard-exacta.md)はオフライン限定で、運用設定や発売中の倍率は変わりません。問い合わせ時は、本人履歴の発売時馬番を1着→2着の順に照合してください。逆順の券や馬連に合算しません。
+
+**ワイドは未採用です。** [少頭数・同時的中・5券種混在の検証](validation/standard-wide.md)で採用条件を満たしていません。スキーマ移行、再起動、一括有効化では発売されず、この版では候補profileの承認操作と `-market wide` のONを拒否します。対象頭数・着順・価格を別途承認し、専用profileの固定digestと券種許可を登録した新版で対象Guildの承認を得るまではOFFを維持してください。既存競走に追加したり再価格付けしたりしません。
 
 **三連単は未採用です。** 移行・再起動・Discord一括有効化では発売しません。[検証結果](validation/standard-trifecta.md)を確認し、価格と発売条件の別承認、専用profileの固定digestと券種許可の正式登録、対象Guildの承認がすべて必要です。現行リリースでは候補の承認操作も `-market trifecta` のONも拒否します。将来、別profileへ切り替える場合は、全個別設定（有効なら三連単も）と旧契約をOFFにしてから設定し直します。既に発売中の契約は変えません。
 

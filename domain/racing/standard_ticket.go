@@ -17,6 +17,7 @@ const (
 	TicketQuinella StandardKind = "quinella"
 	TicketExacta   StandardKind = "exacta"
 	TicketTrifecta StandardKind = "trifecta"
+	TicketWide     StandardKind = "wide"
 
 	StandardSnapshotVersion = "2"
 	StandardRuleVersion     = "1"
@@ -34,6 +35,7 @@ const (
 type StandardSales struct {
 	MultiWin, Place, Quinella, Exacta bool
 	Trifecta                          bool `json:",omitempty"`
+	Wide                              bool `json:",omitempty"`
 	Profile                           StandardProfile
 	ProfileDigest                     string
 }
@@ -80,7 +82,7 @@ func (kind StandardKind) SelectionSize() int {
 	switch kind {
 	case TicketWin, TicketPlace:
 		return 1
-	case TicketQuinella, TicketExacta:
+	case TicketQuinella, TicketExacta, TicketWide:
 		return 2
 	case TicketTrifecta:
 		return 3
@@ -122,39 +124,30 @@ func StandardSelections(kind StandardKind, horseIDs []int) ([][]int, error) {
 	if ids[0] <= 0 || len(slices.Compact(slices.Clone(ids))) != len(ids) {
 		return nil, ErrStandardTicket
 	}
-	if kind == TicketTrifecta {
-		// 上位3頭の順列は共通PLと同じ馬ID辞書順。
-		out := make([][]int, 0, len(ids)*(len(ids)-1)*(len(ids)-2))
-		for _, a := range ids {
-			for _, b := range ids {
-				if b == a {
-					continue
-				}
-				for _, c := range ids {
-					if c != a && c != b {
-						out = append(out, []int{a, b, c})
-					}
-				}
-			}
-		}
-		return out, nil
-	}
-	pairs := kind == TicketQuinella || kind == TicketExacta
-	if !pairs && kind != TicketWin && kind != TicketPlace {
+	size := kind.SelectionSize()
+	if size == 0 {
 		return nil, ErrStandardTicket
 	}
+	// 馬IDの辞書順で列挙する。順不同の券は次のIDを現在より大きくし、
+	// 馬単・三連単だけは未選択の全頭を次の着順の候補にする。
+	var prefix [3]int
 	out := make([][]int, 0, len(ids))
-	for i, a := range ids {
-		if !pairs {
-			out = append(out, []int{a})
-			continue
+	var walk func(int, int)
+	walk = func(depth, start int) {
+		if depth == size {
+			out = append(out, slices.Clone(prefix[:size]))
+			return
 		}
-		for j, b := range ids {
-			if i != j && (kind == TicketExacta || i < j) {
-				out = append(out, []int{a, b})
+		for i := start; i < len(ids); i++ {
+			prefix[depth] = ids[i]
+			if !kind.Ordered() {
+				walk(depth+1, i+1)
+			} else if !slices.Contains(prefix[:depth], ids[i]) {
+				walk(depth+1, 0)
 			}
 		}
 	}
+	walk(0, 0)
 	return out, nil
 }
 
@@ -169,6 +162,10 @@ func (r StandardRule) Hit(selection, finish []int) bool {
 	case TicketQuinella:
 		return finish[0] == selection[0] && finish[1] == selection[1] ||
 			finish[1] == selection[0] && finish[0] == selection[1]
+	case TicketWide:
+		// 複勝の対象着順とは独立。上位3頭から異なる2頭を選ぶ3組すべてが的中する。
+		return r.Places == 3 && len(finish) >= 3 && len(selection) == 2 && selection[0] != selection[1] &&
+			slices.Contains(finish[:3], selection[0]) && slices.Contains(finish[:3], selection[1])
 	case TicketExacta:
 		return finish[0] == selection[0] && finish[1] == selection[1]
 	case TicketTrifecta:
@@ -185,7 +182,7 @@ func (r StandardRule) Accepts(tenths int) bool {
 // sales contract changes. The new markets use the first evaluation profile,
 // with explicit opt-in and independent release flags.
 func FreezeStandardOdds(snapshot *OddsSnapshot, sales StandardSales) error {
-	if sales.Trifecta {
+	if sales.Trifecta || sales.Wide {
 		return ErrStandardTicket // 形式2に新規券種を混入させない。
 	}
 	if !sales.MultiWin && !sales.Place && !sales.Quinella && !sales.Exacta {

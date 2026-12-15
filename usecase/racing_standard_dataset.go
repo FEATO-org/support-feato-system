@@ -46,15 +46,15 @@ type StandardDatasetSummary struct {
 // GenerateStandardDataset generates each season once, using the P3/V9 engine
 // and frozen production win odds. The returned digest covers the exact bytes.
 func GenerateStandardDataset(ctx context.Context, out io.Writer, seed int64, weeks int, sourceSHA string) (StandardDatasetSummary, error) {
-	return generateStandardDataset(ctx, out, seed, weeks, sourceSHA, racing.V9ScheduleVersion)
+	return generateStandardDataset(ctx, out, seed, weeks, sourceSHA, racing.V9ScheduleVersion, false)
 }
 
 // GenerateSlotStandardDataset は旧検証の番組版を変えず、現在の週14枠を再生する。
 func GenerateSlotStandardDataset(ctx context.Context, out io.Writer, seed int64, weeks int, sourceSHA string) (StandardDatasetSummary, error) {
-	return generateStandardDataset(ctx, out, seed, weeks, sourceSHA, racing.SlotScheduleVersion)
+	return generateStandardDataset(ctx, out, seed, weeks, sourceSHA, racing.SlotScheduleVersion, false)
 }
 
-func generateStandardDataset(ctx context.Context, out io.Writer, seed int64, weeks int, sourceSHA, schedule string) (StandardDatasetSummary, error) {
+func generateStandardDataset(ctx context.Context, out io.Writer, seed int64, weeks int, sourceSHA, schedule string, wideFour bool) (StandardDatasetSummary, error) {
 	var summary StandardDatasetSummary
 	if weeks < 1 || sourceSHA == "" {
 		return summary, fmt.Errorf("weeks and source SHA are required")
@@ -72,6 +72,21 @@ func generateStandardDataset(ctx context.Context, out io.Writer, seed int64, wee
 	}
 	firstWeek := racing.WeekStart(time.Date(2027, 1, 4, 3, 0, 0, 0, time.UTC))
 	season, err := simulateRacingV9(ctx, profile, seed, weeks, func(input racing.EngineInput, result racing.EngineResult) error {
+		if wideFour {
+			// 合成試験だけで出走馬を絞る。実番組側の共有スライスを変更しない。
+			entries := make([]racing.EngineEntry, 0, 4)
+			for _, entry := range input.Entries {
+				if entry.Number <= 4 {
+					entries = append(entries, entry)
+				}
+			}
+			input.Entries, input.Race.Entries = entries, nil
+			var rerunErr error
+			result, rerunErr = racing.RunRace(input)
+			if rerunErr != nil {
+				return rerunErr
+			}
+		}
 		odds, err := racing.CalculateOdds(input)
 		if err != nil {
 			return err

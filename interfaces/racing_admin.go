@@ -579,6 +579,9 @@ func standardAdminText(p usecase.StandardAdminPlan) string {
 	if s.Trifecta {
 		text += "｜三連単 true"
 	}
+	if s.Wide {
+		text += "｜ワイド true"
+	}
 	if p.Release.Profile == "" {
 		return text + "\n正式採用済みのデフォルトprofileがありません。"
 	}
