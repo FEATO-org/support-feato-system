@@ -44,7 +44,7 @@ func runOperations(ctx context.Context, args []string, getenv func(string) strin
 		confirmedAbsent = flags.Bool("confirmed-absent", false, "authorize resend after confirming the message is absent")
 	case "standard-sales":
 		apply = flags.Bool("apply", false, "authorize changes to future race offerings")
-		market = flags.String("market", "", "contract (certified single-win), win (multi-win), place, quinella, exacta, or trifecta (requires an approved profile)")
+		market = flags.String("market", "", "contract (certified single-win), win (multi-win), place, quinella, exacta, trifecta or wide (requires an approved profile)")
 		target = flags.String("state", "", "on or off")
 		profile = flags.String("profile", "", "previously approved versioned price profile")
 		profileDigest = flags.String("digest", "", "exact approved price profile digest")

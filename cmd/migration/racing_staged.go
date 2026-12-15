@@ -27,7 +27,7 @@ type racingSchemaState struct {
 	tables, columns, required, salesTable, salesColumns, salesRequired, approvals, selectionIndex, legacyIndex, legacyNamed int
 	stake, odds string
 	kinds string
-	trifecta int
+	trifecta, wide int
 }
 
 func normalizeCheck(s string) string {
@@ -54,8 +54,9 @@ func readRacingState(ctx context.Context, conn *sql.Conn) (racingSchemaState, er
 		"COALESCE((SELECT check_clause FROM information_schema.check_constraints WHERE constraint_schema=DATABASE() AND table_name='racing_tickets' AND constraint_name='stake'), ''), "+
 		"COALESCE((SELECT check_clause FROM information_schema.check_constraints WHERE constraint_schema=DATABASE() AND table_name='racing_tickets' AND constraint_name='odds_tenths'), ''), "+
 		"COALESCE((SELECT REPLACE(REPLACE(check_clause,CHAR(96),''),' ','') FROM information_schema.check_constraints WHERE constraint_schema=DATABASE() AND table_name='racing_tickets' AND constraint_name='ticket_kind'), ''), "+
-		"COALESCE((SELECT IF(is_nullable='NO' AND column_default='0' AND data_type='tinyint',1,-1) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='racing_standard_sales' AND column_name='trifecta_enabled'),0)").
-		Scan(&s.tables, &s.columns, &s.required, &s.salesTable, &s.salesColumns, &s.salesRequired, &s.approvals, &s.selectionIndex, &s.legacyIndex, &s.legacyNamed, &s.stake, &s.odds, &s.kinds, &s.trifecta)
+		"COALESCE((SELECT IF(is_nullable='NO' AND column_default='0' AND data_type='tinyint',1,-1) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='racing_standard_sales' AND column_name='trifecta_enabled'),0), "+
+		"COALESCE((SELECT IF(is_nullable='NO' AND column_default='0' AND data_type='tinyint',1,-1) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='racing_standard_sales' AND column_name='wide_enabled'),0)").
+		Scan(&s.tables, &s.columns, &s.required, &s.salesTable, &s.salesColumns, &s.salesRequired, &s.approvals, &s.selectionIndex, &s.legacyIndex, &s.legacyNamed, &s.stake, &s.odds, &s.kinds, &s.trifecta, &s.wide)
 	if err != nil { return s, sqlError("racing migration preflight", err) }
 	s.stake, s.odds = normalizeCheck(s.stake), normalizeCheck(s.odds)
 	return s, nil
@@ -66,8 +67,10 @@ const (
 	finalizeStage = "standard_tickets_finalize.sql"
 	contractStage = "standard_tickets_contract_v3.sql"
 	trifectaStage = "standard_tickets_trifecta.sql"
+	wideStage = "standard_tickets_wide.sql"
 	v3Kinds = "ticket_kindin('win','place','quinella','exacta')"
 	trifectaKinds = "ticket_kindin('win','place','quinella','exacta','trifecta')"
+	wideKinds = "ticket_kindin('win','place','quinella','exacta','trifecta','wide')"
 	oldStake = "stakebetween10and300andstakemod10=0"
 	newStake = "stakebetween10and1000andstakemod10=0"
 	oldOdds = "odds_tenthsbetween11and1000"
@@ -80,20 +83,23 @@ func (s racingSchemaState) stages() ([]string, error) {
 		// Legacy index remains through prepare and is removed last by finalize.
 		// The legacy validation scripts reject non-legacy rows before replacement.
 		if s.legacyIndex == 1 && s.legacyNamed == 3 && s.selectionIndex <= 1 &&
-			s.salesColumns == 0 && s.approvals == 0 && s.stake == oldStake && s.trifecta == 0 {
-			return []string{prepareStage, finalizeStage, contractStage, trifectaStage}, nil
+			s.salesColumns == 0 && s.approvals == 0 && s.stake == oldStake && s.trifecta == 0 && s.wide == 0 {
+			return []string{prepareStage, finalizeStage, contractStage, trifectaStage, wideStage}, nil
 		}
 		if s.legacyNamed == 0 && s.columns == 5 && s.required == 5 && s.selectionIndex == 1 &&
 			s.salesTable == 1 && s.salesColumns == s.salesRequired {
 			if s.salesRequired == 2 && s.approvals == 1 && s.stake == newStake && s.odds == newOdds {
 				// 2つのALTER間で停止した場合だけ、同じCHECKを再適用して続行する。
-				if s.trifecta == 1 && s.kinds == trifectaKinds { return nil, nil }
-				if s.trifecta == 0 && (s.kinds == v3Kinds || s.kinds == trifectaKinds) {
-					return []string{trifectaStage}, nil
+				if s.trifecta == 1 && s.wide == 1 && s.kinds == wideKinds { return nil, nil }
+				if s.trifecta == 1 && s.wide == 0 && (s.kinds == trifectaKinds || s.kinds == wideKinds) {
+					return []string{wideStage}, nil
 				}
-				return nil, errors.New("unknown racing ticket kind check or trifecta sales column")
+				if s.trifecta == 0 && s.wide == 0 && (s.kinds == v3Kinds || s.kinds == trifectaKinds) {
+					return []string{trifectaStage, wideStage}, nil
+				}
+				return nil, errors.New("unknown racing ticket kind check or sales column")
 			}
-			if s.trifecta == 0 && s.kinds == v3Kinds { return []string{contractStage, trifectaStage}, nil }
+			if s.trifecta == 0 && s.wide == 0 && s.kinds == v3Kinds { return []string{contractStage, trifectaStage, wideStage}, nil }
 		}
 	}
 	return nil, fmt.Errorf("unknown racing migration state: tables=%d columns=%d not_null=%d sales=%d profile_columns=%d profile_not_null=%d approvals=%d selection_index=%d legacy_index=%d legacy_index_columns=%d stake=%q odds=%q",

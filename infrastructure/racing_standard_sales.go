@@ -66,7 +66,7 @@ func (r *RacingFinanceRepository) ApproveStandardProfile(ctx context.Context, ap
 
 func (r *RacingFinanceRepository) ChangeStandardSale(ctx context.Context, change StandardSaleChange, actor usecase.RacingAdminActor) error {
 	switch change.Market {
-	case StandardContractOnly, racing.TicketWin, racing.TicketPlace, racing.TicketQuinella, racing.TicketExacta, racing.TicketTrifecta:
+	case StandardContractOnly, racing.TicketWin, racing.TicketPlace, racing.TicketQuinella, racing.TicketExacta, racing.TicketTrifecta, racing.TicketWide:
 	default:
 		return usecase.ErrInvalidBet
 	}
@@ -110,7 +110,7 @@ func (r *RacingFinanceRepository) ChangeStandardSale(ctx context.Context, change
 			if !approved {
 				return usecase.ErrFinanceState
 			}
-			if (before.Profile != "" || before.MultiWin || before.Place || before.Quinella || before.Exacta || before.Trifecta) &&
+			if (before.Profile != "" || before.MultiWin || before.Place || before.Quinella || before.Exacta || before.Trifecta || before.Wide) &&
 				(before.Profile != change.Profile || before.ProfileDigest != change.ProfileDigest) {
 				return usecase.ErrFinanceConflict
 			}
@@ -119,7 +119,7 @@ func (r *RacingFinanceRepository) ChangeStandardSale(ctx context.Context, change
 		switch change.Market {
 		case StandardContractOnly:
 			if !change.Enabled {
-				if before.MultiWin || before.Place || before.Quinella || before.Exacta || before.Trifecta {
+				if before.MultiWin || before.Place || before.Quinella || before.Exacta || before.Trifecta || before.Wide {
 					return usecase.ErrFinanceConflict
 				}
 				next.Profile, next.ProfileDigest = "", ""
@@ -134,6 +134,8 @@ func (r *RacingFinanceRepository) ChangeStandardSale(ctx context.Context, change
 			next.Exacta = change.Enabled
 		case racing.TicketTrifecta:
 			next.Trifecta = change.Enabled
+		case racing.TicketWide:
+			next.Wide = change.Enabled
 		}
 		if err := t.saveStandardSales(next); err != nil {
 			return err
@@ -164,11 +166,11 @@ func (t *racingFinanceTx) standardRelease(id racing.StandardProfile) racing.Stan
 
 func (t *racingFinanceTx) saveStandardSales(s racing.StandardSales) error {
 	_, err := t.tx.ExecContext(t.ctx, `INSERT INTO racing_standard_sales
-		(id,multi_win,place_enabled,quinella_enabled,exacta_enabled,trifecta_enabled,profile_id,profile_digest) VALUES (1,?,?,?,?,?,?,?)
+		(id,multi_win,place_enabled,quinella_enabled,exacta_enabled,trifecta_enabled,wide_enabled,profile_id,profile_digest) VALUES (1,?,?,?,?,?,?,?,?)
 		ON DUPLICATE KEY UPDATE multi_win=VALUES(multi_win),place_enabled=VALUES(place_enabled),
 			quinella_enabled=VALUES(quinella_enabled),exacta_enabled=VALUES(exacta_enabled),
-			trifecta_enabled=VALUES(trifecta_enabled),
+			trifecta_enabled=VALUES(trifecta_enabled),wide_enabled=VALUES(wide_enabled),
 			profile_id=VALUES(profile_id),profile_digest=VALUES(profile_digest)`,
-		s.MultiWin, s.Place, s.Quinella, s.Exacta, s.Trifecta, s.Profile, s.ProfileDigest)
+		s.MultiWin, s.Place, s.Quinella, s.Exacta, s.Trifecta, s.Wide, s.Profile, s.ProfileDigest)
 	return err
 }

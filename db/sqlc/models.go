@@ -255,6 +255,7 @@ type RacingStandardSale struct {
 	QuinellaEnabled bool
 	ExactaEnabled   bool
 	TrifectaEnabled bool
+	WideEnabled     bool
 	ProfileID       string
 	ProfileDigest   string
 }

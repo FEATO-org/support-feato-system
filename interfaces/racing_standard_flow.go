@@ -32,8 +32,19 @@ func racingLimitLabel(limit int64) string {
 
 const (
 	quinellaCondition = "選んだ2頭が1・2着なら的中（順不同）"
+	wideCondition     = "選んだ2頭とも3着以内なら的中（順不同）"
 	exactaCondition   = "1着→2着の順に一致すれば的中。逆順は別の買い目です。"
 )
+
+func standardUnorderedCondition(kind string) string {
+	switch kind {
+	case "quinella":
+		return quinellaCondition
+	case "wide":
+		return wideCondition
+	}
+	return ""
+}
 
 func standardName(kind string) string {
 	switch kind {
@@ -47,6 +58,8 @@ func standardName(kind string) string {
 		return "馬単"
 	case "trifecta":
 		return "三連単"
+	case "wide":
+		return "ワイド"
 	}
 	return "不明"
 }
@@ -63,7 +76,7 @@ func standardSelection(card usecase.PublicRacingCard, kind string, selection []i
 	if len(selected) != len(selection) {
 		return "買い目を確認できません"
 	}
-	if kind == "quinella" {
+	if len(selected) > 1 && !racing.StandardKind(kind).Ordered() {
 		slices.SortFunc(selected, func(a, b usecase.PublicFinanceEntry) int { return a.Number - b.Number })
 	}
 	entries := make([]string, 0, len(selected))
@@ -320,9 +333,7 @@ func (s *RacingDiscord) standardFlow(ctx context.Context, p racingPrompt, value 
 		if len(p.selection) < racing.StandardKind(p.kind).SelectionSize() {
 			return s.standardHorses(p, card)
 		}
-		if p.kind == "quinella" {
-			slices.Sort(p.selection)
-		}
+		p.selection = standardCanonicalSelection(p.kind, p.selection)
 		return s.standardStake(p, card)
 	case "standard:stake", "flow-submit:standard":
 		if mode != usecase.RacingActive {
@@ -352,6 +363,8 @@ func (s *RacingDiscord) standardHorses(p racingPrompt, card usecase.PublicRacing
 		label = fmt.Sprintf("%d着馬を選択", len(p.selection)+1)
 	} else if p.kind == "quinella" {
 		label = "2頭を選択（順不同）"
+	} else if p.kind == "wide" {
+		label = "ワイド｜" + wideCondition
 	} else if p.kind == "place" {
 		places := frozenPlaceRanks(card)
 		if places == 0 {
@@ -373,6 +386,9 @@ func (s *RacingDiscord) standardStake(p racingPrompt, card usecase.PublicRacingC
 		return "", nil, err
 	}
 	message := "金額を選択または入力してください。金額変更は変更後の金額です。"
+	if p.kind == "wide" {
+		message = "ワイド " + standardSelection(card, p.kind, p.selection) + "｜" + wideCondition + "。\n" + message
+	}
 	if p.kind == "exacta" {
 		// 逆順の券も同時に持てるため、変更する金額の入力中も順序を残す。
 		message = "馬単 " + standardSelection(card, p.kind, p.selection) + "｜" + exactaCondition + "\n" + message
@@ -434,8 +450,8 @@ func (s *RacingDiscord) standardPreview(view usecase.RacingTicketManagement, p r
 		}
 		message += fmt.Sprintf("｜%d着以内", places)
 	}
-	if p.kind == "quinella" {
-		message += "\n" + quinellaCondition + "。"
+	if condition := standardUnorderedCondition(p.kind); condition != "" {
+		message += "\n" + condition + "。"
 		if old > 0 && p.alias == "buy" {
 			message += fmt.Sprintf("逆順でも同じ買い目です。券%dを増額します。", p.ticket)
 		}

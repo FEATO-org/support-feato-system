@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -187,8 +188,8 @@ func renderRacingDM(s usecase.RacingSettlement, user string, showCount bool) (st
 		if err != nil {
 			return "", usecase.ErrFinanceInvariant
 		}
-		if kind == racing.TicketQuinella && entries[ids[0]].Number > entries[ids[1]].Number {
-			ids[0], ids[1] = ids[1], ids[0]
+		if len(ids) > 1 && !kind.Ordered() {
+			slices.SortFunc(ids, func(a, b int) int { return entries[a].Number - entries[b].Number })
 		}
 		var names, numbers []string
 		for _, id := range ids {

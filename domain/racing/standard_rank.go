@@ -110,14 +110,15 @@ func finite(value float64) bool {
 
 func (d RankDistribution) Probability(kind StandardKind, selection []int, places int) (float64, error) {
 	selected, _, err := NormalizeStandardSelection(kind, selection)
-	if err != nil || kind == TicketPlace && places != 2 && places != 3 || kind == TicketTrifecta && places != 0 {
+	if err != nil || kind == TicketPlace && places != 2 && places != 3 || kind == TicketTrifecta && places != 0 ||
+		kind == TicketWide && places != 3 {
 		return 0, ErrStandardTicket
 	}
 	outcomes := d.Second
 	switch {
 	case kind == TicketWin:
 		outcomes = d.First
-	case kind == TicketPlace && places == 3, kind == TicketTrifecta:
+	case kind == TicketPlace && places == 3, kind == TicketTrifecta, kind == TicketWide:
 		outcomes = d.Third
 	}
 	var sum float64

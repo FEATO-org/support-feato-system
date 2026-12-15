@@ -316,9 +316,9 @@ func (s *RacingDiscord) standardEditor(view usecase.RacingTicketManagement, p ra
 		return text, append(components, discordgo.ActionsRow{Components: []discordgo.MessageComponent{manage}}), nil
 	}
 	text += "**" + standardName(p.kind) + "**"
-	if p.kind == "quinella" {
+	if condition := standardUnorderedCondition(p.kind); condition != "" {
 		// 選択後はプレースホルダーが消えるので、本文にも的中条件を残す。
-		text += "\n" + quinellaCondition + "。"
+		text += "\n" + condition + "。"
 	}
 	if p.kind == "exacta" {
 		text += "\n" + exactaCondition
@@ -341,7 +341,7 @@ func (s *RacingDiscord) standardEditor(view usecase.RacingTicketManagement, p ra
 	}
 	// 馬選択は最大2行。3頭目を選べる段階は1頭目を本文に固定し、戻る操作を付ける。
 	last := min(size-1, len(p.selection))
-	if size == 3 {
+	if size == 3 && market.Ordered() {
 		text += "\n1着 → 2着 → 3着の順に指定し、3着候補で固定倍率を確認できます。"
 		if len(p.selection) > 0 {
 			text += "\n選択順：" + standardSelection(card, p.kind, p.selection)

@@ -365,7 +365,7 @@ func (s *RacingRead) Tickets(ctx context.Context, user string, before int64) (ou
 				ID: t.ID, RaceID: t.RaceID, Kind: string(t.Kind), RuleVersion: t.RuleVersion, Status: t.Status,
 				OddsTenths: t.OddsTenths, Stake: t.Stake, Payout: t.Payout, Created: t.Created,
 			}
-			if t.Kind == racing.TicketQuinella || t.Kind == racing.TicketExacta {
+			if t.Kind == racing.TicketWide || t.Kind == racing.TicketQuinella || t.Kind == racing.TicketExacta {
 				item.Horse, err = cache.label(tx, t)
 				if err != nil {
 					return err
@@ -447,8 +447,8 @@ func (s *RacingRead) TicketForRace(ctx context.Context, user, race string) (out 
 		if len(selected) != len(t.Selection) || len(selected) == 0 {
 			return ErrFinanceInvariant
 		}
-		if t.Kind == racing.TicketQuinella && len(selected) == 2 && selected[0].Number > selected[1].Number {
-			selected[0], selected[1] = selected[1], selected[0]
+		if len(selected) > 1 && !t.Kind.Ordered() {
+			sortTicketByBibs(selected)
 		}
 		var names []string
 		for _, entry := range selected {

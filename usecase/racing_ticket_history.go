@@ -46,11 +46,16 @@ func (cache ticketHistoryCache) label(tx RacingReadSnapshot, ticket FinanceTicke
 	separator := "→"
 	if !ticket.Kind.Ordered() {
 		separator = "－"
-		slices.SortFunc(selected, func(a, b PublicFinanceEntry) int { return a.Number - b.Number })
+		sortTicketByBibs(selected)
 	}
 	labels := make([]string, 0, len(selected))
 	for _, e := range selected {
 		labels = append(labels, fmt.Sprintf("%d番 %s", e.Number, e.Name))
 	}
 	return strings.Join(labels, separator), nil
+}
+
+// 順不同の券は本人履歴・個別表示ともに、内部IDではなく発売時の馬番順で並べる。
+func sortTicketByBibs(selected []PublicFinanceEntry) {
+	slices.SortFunc(selected, func(a, b PublicFinanceEntry) int { return a.Number - b.Number })
 }

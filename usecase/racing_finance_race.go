@@ -265,7 +265,7 @@ func (s *RacingFinance) freezeRace(tx RacingFinanceTx, r *FinanceRace, planned r
 			if err := racing.FreezeCertifiedOdds(&odds, sales, sales.Profile); err != nil {
 				return fmt.Errorf("%w: standard prices cannot be certified", ErrFinanceInvariant)
 			}
-		} else if sales.MultiWin || sales.Place || sales.Quinella || sales.Exacta || sales.Trifecta {
+		} else if sales.MultiWin || sales.Place || sales.Quinella || sales.Exacta || sales.Trifecta || sales.Wide {
 			return ErrFinanceState
 		}
 	}
