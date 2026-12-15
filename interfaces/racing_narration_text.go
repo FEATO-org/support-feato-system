@@ -27,8 +27,15 @@ var narrationTemplates = map[narrationEventKey][]string{
 	{"straight", "standard"}:      {"%sが追い出しにかかりました。", "%sが仕掛けていきます。"},
 	{"straight", "late"}:          {"%sは仕掛けを遅らせる形です。", "%s、遅めの仕掛けになります。"},
 	{"straight", "blocked"}:       {"%s、前が壁になっています。", "%sは進路が塞がれてしまいました。"},
-	{"straight", "fade"}:          {"%s、脚色が鈍ります。", "%sは失速しています。"},
-	{"finish", "duel"}:            {"%sが競り合っています！", "%s、ゴール前で競り合いです。"},
+	// #76 試験用の確定イベントにも同じ公開投影を使う。進路の内部情報は不要。
+	{"straight", "boxed_inside"}:     {"%s、内で包まれます。"},
+	{"straight", "route_obstructed"}: {"%s、進路が狭くなっています。"},
+	{"straight", "move_out"}:         {"%sは外に持ち出しました。"},
+	{"straight", "split_pack"}:       {"%s、馬群を割って抜け出します。"},
+	{"straight", "held_up"}:          {"%s、すぐには抜け出せません。"},
+	{"straight", "caught_fader"}:     {"%s、前の馬の失速に巻き込まれます。"},
+	{"straight", "fade"}:             {"%s、脚色が鈍ります。", "%sは失速しています。"},
+	{"finish", "duel"}:               {"%sが競り合っています！", "%s、ゴール前で競り合いです。"},
 }
 
 var narrationPhases = []struct {
