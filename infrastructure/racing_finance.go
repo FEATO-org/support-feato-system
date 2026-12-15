@@ -97,15 +97,17 @@ func ticketSchemaReady(ctx context.Context, tx *sql.Tx) error {
 		(SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='racing_tickets'
 		 AND index_name='uq_racing_ticket_active'),
 		(SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='racing_standard_sales'
-		 AND column_name IN ('profile_id','profile_digest') AND is_nullable='NO'),
+		 AND is_nullable='NO' AND (column_name IN ('profile_id','profile_digest')
+		 OR (column_name='trifecta_enabled' AND data_type='tinyint' AND column_default='0'))),
 		(SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='racing_standard_profile_approvals'),
 		(SELECT COUNT(*) FROM information_schema.check_constraints WHERE constraint_schema=DATABASE() AND table_name='racing_tickets'
-		 AND ((constraint_name='stake' AND LOWER(REPLACE(REPLACE(check_clause,CHAR(96),''),' ',''))='stakebetween10and1000andstakemod10=0')
+		 AND ((constraint_name='ticket_kind' AND BINARY REPLACE(REPLACE(check_clause,CHAR(96),''),' ','')='ticket_kindin(''win'',''place'',''quinella'',''exacta'',''trifecta'')')
+		 OR (constraint_name='stake' AND LOWER(REPLACE(REPLACE(check_clause,CHAR(96),''),' ',''))='stakebetween10and1000andstakemod10=0')
 		 OR (constraint_name='odds_tenths' AND LOWER(REPLACE(REPLACE(check_clause,CHAR(96),''),' ',''))='odds_tenthsbetween10and10000')))`).Scan(&columns, &horseNullable, &newIndex, &oldIndex, &salesTable, &profiles, &bounds)
 	if err != nil {
 		return err
 	}
-	if columns != 5 || horseNullable != 1 || newIndex != 1 || oldIndex != 0 || salesTable != 2 || profiles != 1 || bounds != 2 {
+	if columns != 5 || horseNullable != 1 || newIndex != 1 || oldIndex != 0 || salesTable != 3 || profiles != 1 || bounds != 3 {
 		return fmt.Errorf("%w: racing ticket schema migration is incomplete", usecase.ErrFinanceState)
 	}
 	return nil
@@ -125,8 +127,8 @@ func (t *racingFinanceTx) Now() time.Time { return t.now }
 // upgrade even if their former profile has never been approved.
 func (t *racingFinanceTx) standardSalesRaw() (racing.StandardSales, error) {
 	var sales racing.StandardSales
-	err := t.tx.QueryRowContext(t.ctx, `SELECT multi_win,place_enabled,quinella_enabled,exacta_enabled,profile_id,profile_digest
-		FROM racing_standard_sales WHERE id=1`).Scan(&sales.MultiWin, &sales.Place, &sales.Quinella, &sales.Exacta, &sales.Profile, &sales.ProfileDigest)
+	err := t.tx.QueryRowContext(t.ctx, `SELECT multi_win,place_enabled,quinella_enabled,exacta_enabled,trifecta_enabled,profile_id,profile_digest
+		FROM racing_standard_sales WHERE id=1`).Scan(&sales.MultiWin, &sales.Place, &sales.Quinella, &sales.Exacta, &sales.Trifecta, &sales.Profile, &sales.ProfileDigest)
 	if errors.Is(err, sql.ErrNoRows) {
 		return sales, nil
 	}
@@ -139,7 +141,7 @@ func (t *racingFinanceTx) StandardSales() (racing.StandardSales, error) {
 	if err != nil {
 		return racing.StandardSales{}, err
 	}
-	if sales.Profile == "" && sales.ProfileDigest == "" && !(sales.MultiWin || sales.Place || sales.Quinella || sales.Exacta) {
+	if sales.Profile == "" && sales.ProfileDigest == "" && !(sales.MultiWin || sales.Place || sales.Quinella || sales.Exacta || sales.Trifecta) {
 		return racing.StandardSales{}, nil
 	}
 	if !sales.PermittedBy(t.standardRelease(sales.Profile)) {

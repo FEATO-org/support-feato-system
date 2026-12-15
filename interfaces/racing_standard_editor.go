@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/FEATO-org/support-feato-system/domain/fgb"
+	"github.com/FEATO-org/support-feato-system/domain/racing"
 	"github.com/FEATO-org/support-feato-system/usecase"
 	"github.com/bwmarrin/discordgo"
 )
@@ -152,13 +153,9 @@ func standardEditorKinds(card usecase.PublicRacingCard) []string {
 	return kinds
 }
 
-func standardPairKind(kind string) bool {
-	return kind == "quinella" || kind == "exacta"
-}
-
 func standardCanonicalSelection(kind string, selection []int) []int {
 	result := slices.Clone(selection)
-	if kind == "quinella" {
+	if len(result) > 1 && !racing.StandardKind(kind).Ordered() {
 		slices.Sort(result)
 	}
 	return result
@@ -170,11 +167,8 @@ func standardPublicQuote(card usecase.PublicRacingCard, kind string, selection [
 	if kind == "" {
 		kind = "win"
 	}
-	size := 1
-	if standardPairKind(kind) {
-		size = 2
-	}
-	if len(selection) != size || size == 2 && selection[0] == selection[1] {
+	key, _, err := racing.NormalizeStandardSelection(racing.StandardKind(kind), selection)
+	if err != nil {
 		return
 	}
 	if card.Standard == nil {
@@ -196,7 +190,6 @@ func standardPublicQuote(card usecase.PublicRacingCard, kind string, selection [
 	if model == "" || version == "" {
 		return 0, "", ""
 	}
-	key := standardCanonicalSelection(kind, selection)
 	for _, price := range card.Standard.Prices {
 		if string(price.Kind) == kind && slices.Equal(price.Selection, key) {
 			return price.Tenths, model, version
@@ -205,31 +198,38 @@ func standardPublicQuote(card usecase.PublicRacingCard, kind string, selection [
 	return 0, "", ""
 }
 
-func standardEditorHorseOptions(card usecase.PublicRacingCard, kind string, first int, selected int) []discordgo.SelectMenuOption {
+func standardPrefixOptions(card usecase.PublicRacingCard, kind string, prefix []int, selected int) []discordgo.SelectMenuOption {
 	var options []discordgo.SelectMenuOption
+	market := racing.StandardKind(kind)
+	size := market.SelectionSize()
+	if len(prefix) >= size {
+		return nil
+	}
 	for _, entry := range card.Entries {
-		if entry.HorseID <= 0 || entry.Number < 1 || entry.Number > 8 || entry.HorseID == first {
+		if entry.HorseID <= 0 || entry.Number < 1 || entry.Number > 8 || slices.Contains(prefix, entry.HorseID) {
 			continue
 		}
+		selection := append(slices.Clone(prefix), entry.HorseID)
 		var description string
-		if standardPairKind(kind) && first == 0 {
-			// There is no single price until the other horse is known.
-			available := false
-			for _, other := range card.Entries {
-				odds, _, _ := standardPublicQuote(card, kind, []int{entry.HorseID, other.HorseID})
-				if odds > 0 {
-					available = true
-					break
+		if len(selection) < size {
+			// 凍結済み価格に続く候補だけ残し、最終段階まで組合せ倍率を表示しない。
+			if card.Standard == nil || !slices.ContainsFunc(card.Standard.Prices, func(p racing.StandardPrice) bool {
+				if p.Kind != market || p.Tenths <= 0 || len(p.Selection) != size {
+					return false
 				}
-			}
-			if !available {
+				if market.Ordered() {
+					return slices.Equal(p.Selection[:len(selection)], selection)
+				}
+				for _, id := range selection {
+					if !slices.Contains(p.Selection, id) {
+						return false
+					}
+				}
+				return true
+			}) {
 				continue
 			}
 		} else {
-			selection := []int{entry.HorseID}
-			if first != 0 {
-				selection = []int{first, entry.HorseID}
-			}
 			odds, _, _ := standardPublicQuote(card, kind, selection)
 			if odds <= 0 {
 				continue
@@ -289,7 +289,16 @@ func (s *RacingDiscord) standardEditor(view usecase.RacingTicketManagement, p ra
 	text := fmt.Sprintf("**馬券購入｜%s** `%s`\n締切 %s｜利用可能 %d F$｜残り購入枠 %d / %s F$\n",
 		card.Name, card.ID, racingTime(card.Cutoff), view.Account.Balance.Available, remaining, racingLimitLabel(limit))
 	var components []discordgo.MessageComponent
-	if len(kinds) > 1 {
+	if len(kinds) > 5 {
+		// 券種追加時にもボタン5個、メッセージ5行の上限を維持する。
+		var options []discordgo.SelectMenuOption
+		for _, kind := range kinds {
+			options = append(options, discordgo.SelectMenuOption{Label: standardName(kind), Value: kind, Default: p.kind == kind})
+		}
+		components = append(components, discordgo.ActionsRow{Components: []discordgo.MessageComponent{
+			discordgo.SelectMenu{CustomID: standardEditorID(token, "market"), Placeholder: "券種", MaxValues: 1, Options: options},
+		}})
+	} else if len(kinds) > 1 {
 		var buttons []discordgo.MessageComponent
 		for _, kind := range kinds {
 			style := discordgo.SecondaryButton
@@ -315,37 +324,43 @@ func (s *RacingDiscord) standardEditor(view usecase.RacingTicketManagement, p ra
 		text += fmt.Sprintf("（%d着以内で的中）", places)
 	}
 	text += "\n馬番と金額を選択してください。金額は今回の追加購入額です。"
-	var first, second int
-	if len(p.selection) >= 1 {
-		first = p.selection[0]
-	}
-	if len(p.selection) >= 2 {
-		second = p.selection[1]
-	}
-	firstLabel := "馬番・固定オッズ"
-	if p.kind == "exacta" {
-		firstLabel = "1着馬"
-	} else if p.kind == "quinella" {
-		firstLabel = "1頭目（順不同）"
-	}
-	options := standardEditorHorseOptions(card, p.kind, 0, first)
-	if len(options) == 0 || len(options) > 25 {
+	market := racing.StandardKind(p.kind)
+	size := market.SelectionSize()
+	if size == 0 || len(p.selection) > size {
 		return "", nil, usecase.ErrFinanceState
 	}
-	components = append(components, discordgo.ActionsRow{Components: []discordgo.MessageComponent{
-		discordgo.SelectMenu{CustomID: standardEditorID(token, "first"), Placeholder: firstLabel, MaxValues: 1, Options: options},
-	}})
-	if standardPairKind(p.kind) && first != 0 {
-		label := "相手馬・組み合わせオッズ"
-		if p.kind == "exacta" {
-			label = "2着馬・組み合わせオッズ"
+	// 馬選択は最大2行。3頭目を選べる段階は1頭目を本文に固定し、戻る操作を付ける。
+	last := min(size-1, len(p.selection))
+	if size == 3 {
+		text += "\n1着 → 2着 → 3着の順に指定し、3着候補で固定倍率を確認できます。"
+		if len(p.selection) > 0 {
+			text += "\n選択順：" + standardSelection(card, p.kind, p.selection)
 		}
-		options = standardEditorHorseOptions(card, p.kind, first, second)
+	}
+	for i := max(0, last-1); i <= last; i++ {
+		label := "馬番・固定オッズ"
+		if market.Ordered() {
+			label = fmt.Sprintf("%d着馬", i+1)
+			if i == size-1 {
+				label += "・組み合わせオッズ"
+			}
+		} else if size > 1 {
+			label = fmt.Sprintf("%d頭目（順不同）", i+1)
+			if i == size-1 {
+				label = "相手馬・組み合わせオッズ"
+			}
+		}
+		selected := 0
+		if len(p.selection) > i {
+			selected = p.selection[i]
+		}
+		options := standardPrefixOptions(card, p.kind, p.selection[:i], selected)
 		if len(options) == 0 || len(options) > 25 {
 			return "", nil, usecase.ErrFinanceState
 		}
+		action := [...]string{"first", "second", "third"}[i]
 		components = append(components, discordgo.ActionsRow{Components: []discordgo.MessageComponent{
-			discordgo.SelectMenu{CustomID: standardEditorID(token, "second"), Placeholder: label, MaxValues: 1, Options: options},
+			discordgo.SelectMenu{CustomID: standardEditorID(token, action), Placeholder: label, MaxValues: 1, Options: options},
 		}})
 	}
 	stakes := racingStakeOptions(limit)
@@ -388,7 +403,11 @@ func (s *RacingDiscord) standardEditor(view usecase.RacingTicketManagement, p ra
 		CustomID: standardEditorID(token, "review"), Disabled: odds <= 0 || !fgb.ValidStakeForLimit(p.amount, limit) || p.amount > remaining}
 	modal := discordgo.Button{Label: "金額を入力", Style: discordgo.SecondaryButton,
 		CustomID: racingModalOpenPrefix + standardEditorID(token, "modal")}
-	components = append(components, discordgo.ActionsRow{Components: []discordgo.MessageComponent{review, modal, manage}})
+	actions := []discordgo.MessageComponent{review, modal, manage}
+	if last == 2 {
+		actions = append(actions, discordgo.Button{Label: "馬を選び直す", Style: discordgo.SecondaryButton, CustomID: standardEditorID(token, "reset")})
+	}
+	components = append(components, discordgo.ActionsRow{Components: actions})
 	return text, components, nil
 }
 
@@ -427,6 +446,9 @@ func (s *RacingDiscord) advanceStandardEditor(ctx context.Context, p racingPromp
 		message, components, err := s.standardEditor(view, p)
 		return "入力内容を確認してください。\n" + message, components, err
 	}
+	if action == "market" && len(kinds) > 5 {
+		action = "kind-" + value
+	}
 	if strings.HasPrefix(action, "kind-") {
 		kind := strings.TrimPrefix(action, "kind-")
 		if !slices.Contains(kinds, kind) {
@@ -441,15 +463,18 @@ func (s *RacingDiscord) advanceStandardEditor(ctx context.Context, p racingPromp
 		return invalid()
 	}
 	switch action {
-	case "first", "second":
-		first := 0
-		if action == "second" {
-			if !standardPairKind(p.kind) || len(p.selection) == 0 {
-				return invalid()
-			}
-			first = p.selection[0]
+	case "reset":
+		if racing.StandardKind(p.kind).SelectionSize() != 3 || len(p.selection) < 2 {
+			return invalid()
 		}
-		available := standardEditorHorseOptions(card, p.kind, first, 0)
+		p.selection = nil
+	case "first", "second", "third":
+		step := map[string]int{"first": 0, "second": 1, "third": 2}[action]
+		last := min(racing.StandardKind(p.kind).SelectionSize()-1, len(p.selection))
+		if step > last || step < last-1 {
+			return invalid()
+		}
+		available := standardPrefixOptions(card, p.kind, p.selection[:step], 0)
 		if !slices.ContainsFunc(available, func(o discordgo.SelectMenuOption) bool { return o.Value == value }) {
 			return invalid()
 		}
@@ -457,10 +482,8 @@ func (s *RacingDiscord) advanceStandardEditor(ctx context.Context, p racingPromp
 			if strconv.Itoa(entry.Number) != value {
 				continue
 			}
-			if action == "second" {
-				p.selection = []int{first, entry.HorseID}
-			} else if len(p.selection) == 0 || p.selection[0] != entry.HorseID {
-				p.selection = []int{entry.HorseID}
+			if len(p.selection) == step || p.selection[step] != entry.HorseID {
+				p.selection = append(slices.Clone(p.selection[:step]), entry.HorseID)
 			}
 			break
 		}

@@ -40,7 +40,7 @@ func ValidateFinanceTicket(t FinanceTicket, r FinanceRace) (racing.StandardRule,
 	if err != nil || !slices.Equal(ids, t.Selection) || key != t.SelectionKey {
 		return racing.StandardRule{}, ErrFinanceInvariant
 	}
-	if len(ids) == 1 && t.HorseID != ids[0] || len(ids) == 2 && t.HorseID != 0 {
+	if len(ids) == 1 && t.HorseID != ids[0] || len(ids) > 1 && t.HorseID != 0 {
 		return racing.StandardRule{}, ErrFinanceInvariant
 	}
 	rule, odds, ok := r.Odds.StandardQuote(t.Kind, key)

@@ -83,6 +83,7 @@ printf '%s\n' "$plan"
 grep -q '^stage=standard_tickets_prepare.sql ' <<< "$plan"
 grep -q '^stage=standard_tickets_finalize.sql ' <<< "$plan"
 grep -q '^stage=standard_tickets_contract_v3.sql ' <<< "$plan"
+grep -q '^stage=standard_tickets_trifecta.sql ' <<< "$plan"
 if migrate apply -e "MIGRATION_APPROVED_PLAN=$(printf '%064d' 0)" \
     -e MIGRATION_BACKUP_ID=isolated-fixture -e MIGRATION_WRITERS_STOPPED=yes; then
   echo 'Incorrect approval accepted' >&2; exit 1
@@ -98,8 +99,8 @@ snapshot > "$tmp/after"
 cmp "$tmp/before" "$tmp/after"
 root_sql -N sfs -e "SELECT COUNT(*) FROM racing_tickets WHERE ticket_kind='win' AND BINARY selection=BINARY CONCAT('[',horse_id,']') AND BINARY selection_key=BINARY CAST(horse_id AS CHAR) AND odds_version='1' AND rule_version='1'" | grep -qx 3
 
-# Verify safe resume at each known completed boundary, including a partial v3.
-for boundary in prepare finalize partial-v3; do
+# Verify safe resume at each known completed boundary, including partial stages.
+for boundary in prepare finalize partial-v3 v3 partial-trifecta; do
   seed_legacy
   snapshot > "$tmp/before"
   root_sql sfs < db/migrations/standard_tickets_prepare.sql
@@ -109,7 +110,18 @@ for boundary in prepare finalize partial-v3; do
   if [[ "$boundary" == partial-v3 ]]; then
     root_sql sfs -e "ALTER TABLE racing_standard_sales ADD COLUMN profile_id VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '';"
   fi
+  if [[ "$boundary" == v3 || "$boundary" == partial-trifecta ]]; then
+    root_sql sfs < db/migrations/standard_tickets_contract_v3.sql
+    root_sql sfs -e "INSERT INTO racing_standard_sales (id,multi_win,profile_id,profile_digest) VALUES (1,1,'r4x1-b-v1',REPEAT('a',64));"
+    if [[ "$boundary" == partial-trifecta ]]; then
+      sed -n '1,/^  MODIFY COLUMN ticket_kind .*;$/p' db/migrations/standard_tickets_trifecta.sql | root_sql sfs
+    fi
+    migrate plan | grep '^stage=standard_tickets_trifecta.sql '
+  fi
   apply_plan
+  if [[ "$boundary" == v3 || "$boundary" == partial-trifecta ]]; then
+    root_sql -N sfs -e "SELECT COUNT(*) FROM racing_standard_sales WHERE id=1 AND multi_win=1 AND profile_id='r4x1-b-v1' AND profile_digest=REPEAT('a',64) AND trifecta_enabled=0" | grep -qx 1
+  fi
   snapshot > "$tmp/after"
   cmp "$tmp/before" "$tmp/after"
 done

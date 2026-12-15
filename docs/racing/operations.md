@@ -100,7 +100,7 @@ SFS共通の `DISCORD_TOKEN`、`GUILD_IDS`、`DBUSER`、`DBPASSWORD`、`DBHOST` 
 1. Discord 受付、全旧レプリカ、全 worker、CLI 書き込みを停止します。バックアップと隔離復元を確認し、馬券の状態・券ID・価格・金額・結果、口座、台帳、receipt、管理・配送状態の件数と集計、および金融 audit の結果を保存します。
 2. 停止を維持し `db/migrations/standard_tickets_prepare.sql` を対象スキーマに適用します。旧券を単勝として選択、キー、価格版、ルール版に変換し、買い目単位の新一意索引を先に作成します。整合しない途中状態や重複はエラーで停止します。旧一意索引はこの段階で残ります。中間版のスキーマにはこの旧券専用スクリプトを再適用しません。
 3. backfill の件数、ID、金額、状態、結果、価格、receipt、台帳、口座を手順1の記録と照合します。いずれかが一致しなければ停止し、原因を調査します。途中で中断した場合は同じ SQL を再実行できます。新規取引を再開した後にこの旧券専用スクリプトを再実行しないでください。
-4. 旧develop schemaは `db/migrations/standard_tickets_finalize.sql` を適用してから `db/migrations/standard_tickets_contract_v3.sql` を適用します。既にPR #118中間schemaの場合はv3スクリプトだけを適用します。v3は購入額の物理上限1,000、倍率の物理下限1.0、profile承認表を追加します。旧契約の300・1.1は金融処理と監査で引き続き強制されます。
+4. 旧develop schemaは `db/migrations/standard_tickets_finalize.sql` を適用してから `db/migrations/standard_tickets_contract_v3.sql` を適用します。PR #118中間schemaはv3から開始します。v3は購入額の物理上限1,000、倍率の物理下限1.0、profile承認表を追加します。旧契約の300・1.1は金融処理と監査で引き続き強制されます。続けて `db/migrations/standard_tickets_trifecta.sql` を適用します。既にv3ならこの最終段階のみです。券種CHECKの拡張と `trifecta_enabled` 列の追加（既定OFF）の間で止まった場合は、書き込みを停止したまま再plan・承認後に最終段階を再実行します。既存の設定値・承認履歴は変更しません。
 5. `mysqldef --dry-run` で最終 `db/schema.sql` の差分を確認します。通常の配布用 `migration apply` は段階移行を先に完了させ、未知の状態または未承認の残差分を拒否します。新規の空DBは最終schemaを直接適用できます。`make migrate` も既存馬券表へのALTERがdry-runに残る場合は適用を拒否します。既存DBで直接 `mysqldef` を適用する際は、段階移行の完了とdry-runの結果を先に確認します。
 6. 再実行はwriter停止中に限り、中断箇所から確認します。全レプリカを新版に揃え、finance auditと拘束・台帳を照合します。PR中間環境に残る承認なしの旧発売フラグは、既存券を保持したままOFFにします。有効なprofile設定がない新規競走は形式1を使用します。
 
@@ -108,6 +108,8 @@ SFS共通の `DISCORD_TOKEN`、`GUILD_IDS`、`DBUSER`、`DBPASSWORD`、`DBHOST` 
 
 
 ### 発売設定
+
+**三連単は未採用です。** 移行・再起動・Discord一括有効化では発売しません。[検証結果](validation/standard-trifecta.md)を確認し、価格と発売条件の別承認、専用profileの固定digestと券種許可の正式登録、対象Guildの承認がすべて必要です。現行リリースでは候補の承認操作も `-market trifecta` のONも拒否します。将来、別profileへ切り替える場合は、全個別設定（有効なら三連単も）と旧契約をOFFにしてから設定し直します。既に発売中の契約は変えません。
 
 通常は後述のDiscord一括操作を使用します。保守CLIでは対象profileがリリースの正式採用レジストリに登録済みの場合だけ `racing operations standard-profile-approve -profile … -digest … -guild … -actor … -request … -apply` で承認を記録します。候補のIDとパラメータdigestが一致する必要があり、承認はGuild、操作者、操作IDに結び付きます。既定では承認行はありません。`racing operations standard-profile-digest -profile …` でバイナリ内候補のdigestを確認できます。
 

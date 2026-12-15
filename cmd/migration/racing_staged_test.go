@@ -12,9 +12,15 @@ func TestRacingStageSelection(t *testing.T) {
 	legacy := racingSchemaState{tables:1,legacyIndex:1,legacyNamed:3,stake:oldStake,odds:oldOdds}
 	prepared := legacy
 	prepared.columns, prepared.selectionIndex = 5, 1
-	intermediate := racingSchemaState{tables:1,columns:5,required:5,selectionIndex:1,salesTable:1,stake:oldStake,odds:newOdds}
+	intermediate := racingSchemaState{tables:1,columns:5,required:5,selectionIndex:1,salesTable:1,stake:oldStake,odds:newOdds,kinds:v3Kinds}
 	final := intermediate
 	final.stake, final.salesColumns, final.salesRequired, final.approvals = newStake, 2, 2, 1
+	v3 := final
+	final.kinds = trifectaKinds
+	partial := final
+	final.trifecta = 1
+	drift := final
+	drift.kinds = v3Kinds
 	unknown := final
 	unknown.stake = "unexpected"
 	for _, tt := range []struct{
@@ -24,9 +30,12 @@ func TestRacingStageSelection(t *testing.T) {
 		fail bool
 	}{
 		{"empty",racingSchemaState{},nil,false},
-		{"legacy",legacy,[]string{prepareStage,finalizeStage,contractStage},false},
-		{"prepared",prepared,[]string{prepareStage,finalizeStage,contractStage},false},
-		{"intermediate",intermediate,[]string{contractStage},false},
+		{"legacy",legacy,[]string{prepareStage,finalizeStage,contractStage,trifectaStage},false},
+		{"prepared",prepared,[]string{prepareStage,finalizeStage,contractStage,trifectaStage},false},
+		{"intermediate",intermediate,[]string{contractStage,trifectaStage},false},
+		{"v3",v3,[]string{trifectaStage},false},
+		{"partial",partial,[]string{trifectaStage},false},
+		{"drift",drift,nil,true},
 		{"final",final,nil,false},
 		{"unknown",unknown,nil,true},
 	} {
@@ -42,6 +51,13 @@ func TestRacingStageSelection(t *testing.T) {
 }
 
 func TestPackagedStageScripts(t *testing.T) {
+	body, err := os.ReadFile(filepath.Join("../../db/migrations", trifectaStage))
+	if err != nil { t.Fatal(err) }
+	alter, err := splitStageSQL(string(body))
+	if err != nil || len(alter) != 2 || !strings.HasPrefix(alter[0], "ALTER TABLE racing_tickets\n") ||
+		!strings.HasPrefix(alter[1], "ALTER TABLE racing_standard_sales\n") || !strings.Contains(alter[1], "DEFAULT FALSE") {
+		t.Fatalf("三連単の段階移行: %v %v", alter, err)
+	}
 	for _, name := range []string{prepareStage,finalizeStage,contractStage} {
 		body,err := os.ReadFile(filepath.Join("../../db/migrations",name))
 		if err != nil { t.Fatal(err) }

@@ -21,7 +21,7 @@ func main() {
 }
 
 func run() error {
-	mode := flag.String("mode", "generate", "generate, analyze, structure, candidate, place, economy or candidate-economy")
+	mode := flag.String("mode", "generate", "generate, generate-slots, analyze, structure, candidate, place, trifecta, economy or candidate-economy")
 	path := flag.String("dataset", "", "dataset path")
 	seed := flag.Int64("seed", 25001, "master seed")
 	weeks := flag.Int("weeks", 52, "weeks")
@@ -38,13 +38,17 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	switch *mode {
-	case "generate":
+	case "generate", "generate-slots":
 		// Exclusive creation prevents accidental destruction of existing datasets.
 		file, err := os.OpenFile(*path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
 			return err
 		}
-		summary, runErr := usecase.GenerateStandardDataset(ctx, file, *seed, *weeks, *source)
+		generate := usecase.GenerateStandardDataset
+		if *mode == "generate-slots" {
+			generate = usecase.GenerateSlotStandardDataset
+		}
+		summary, runErr := generate(ctx, file, *seed, *weeks, *source)
 		closeErr := file.Close()
 		if runErr != nil {
 			return runErr
@@ -60,6 +64,17 @@ func run() error {
 		}
 		defer file.Close()
 		report, err := usecase.AnalyzeStandardDataset(file, *temperature)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(report)
+	case "trifecta":
+		file, err := os.Open(*path)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		report, err := usecase.AnalyzeTrifecta(file)
 		if err != nil {
 			return err
 		}

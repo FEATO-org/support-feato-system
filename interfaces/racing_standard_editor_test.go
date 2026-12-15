@@ -65,22 +65,22 @@ func TestStandardEditorUsesFrozenPrices(t *testing.T) {
 		racing.StandardPrice{Kind: racing.TicketWin, Selection: []int{41}, Tenths: 31},
 		racing.StandardPrice{Kind: racing.TicketPlace, Selection: []int{41}, Tenths: 10},
 		racing.StandardPrice{Kind: racing.TicketPlace, Selection: []int{67}, Tenths: 11})
-	win := standardEditorHorseOptions(card, "win", 0, 41)
+	win := standardPrefixOptions(card, "win", nil, 41)
 	if len(win) != 1 || win[0].Description != "3.1倍" || !win[0].Default {
 		t.Fatalf("frozen win odds: %+v", win)
 	}
-	place := standardEditorHorseOptions(card, "place", 0, 0)
+	place := standardPrefixOptions(card, "place", nil, 0)
 	if len(place) != 2 || !strings.Contains(place[0].Description, "元返し") ||
 		!strings.Contains(place[1].Description, "SFSプラス1") {
 		t.Fatalf("place prices: %+v", place)
 	}
-	exacta := standardEditorHorseOptions(card, "exacta", 25, 0)
+	exacta := standardPrefixOptions(card, "exacta", []int{25}, 0)
 	if len(exacta) != 1 || exacta[0].Value != "3" || exacta[0].Description != "40.0倍" ||
-		len(standardEditorHorseOptions(card, "exacta", 12, 0)) != 0 {
+		len(standardPrefixOptions(card, "exacta", []int{12}, 0)) != 0 {
 		t.Fatalf("ordered pair prices: %+v", exacta)
 	}
 	card.Standard = nil
-	old := standardEditorHorseOptions(card, "win", 0, 0)
+	old := standardPrefixOptions(card, "win", nil, 0)
 	if len(old) != 2 || old[0].Description != "2.0倍" || old[1].Description != "6.5倍" {
 		t.Fatalf("legacy prices: %+v", old)
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -145,5 +146,24 @@ func TestStandardEditorPromptMariaDB(t *testing.T) {
 	}
 	if _, err := writer.claimContext(ctx, id, actor, "3002", now); !errors.Is(err, errRacingPrompt) {
 		t.Fatalf("stale generation claimed: %v", err)
+	}
+
+	// 確認画面を別workerが受けても三連単の順序・金額・凍結価格を変えない。
+	want = racingPrompt{actor: actor, action: "standard:confirm-buy", race: "2027-01-04/01",
+		kind: "trifecta", selection: []int{40, 33, 34}, odds: 10000, amount: 1000,
+		oddsVersion: "r4x1-b-t1000-v1", ruleVersion: "2"}
+	id, err = writer.addContext(ctx, want, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Exec("DELETE FROM racing_discord_prompts WHERE id=?", id)
+	got, err = peer.claimContext(ctx, id, actor, "3003", now)
+	if err != nil || got.kind != want.kind || !slices.Equal(got.selection, want.selection) ||
+		got.amount != want.amount || got.odds != want.odds ||
+		got.oddsVersion != want.oddsVersion || got.ruleVersion != want.ruleVersion {
+		t.Fatalf("ordered confirmation: %+v, %v", got, err)
+	}
+	if _, err := writer.claimContext(ctx, id, actor, "3004", now); !errors.Is(err, errRacingPrompt) {
+		t.Fatalf("second confirmation claimed: %v", err)
 	}
 }

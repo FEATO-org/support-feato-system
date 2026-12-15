@@ -46,6 +46,15 @@ type StandardDatasetSummary struct {
 // GenerateStandardDataset generates each season once, using the P3/V9 engine
 // and frozen production win odds. The returned digest covers the exact bytes.
 func GenerateStandardDataset(ctx context.Context, out io.Writer, seed int64, weeks int, sourceSHA string) (StandardDatasetSummary, error) {
+	return generateStandardDataset(ctx, out, seed, weeks, sourceSHA, racing.V9ScheduleVersion)
+}
+
+// GenerateSlotStandardDataset は旧検証の番組版を変えず、現在の週14枠を再生する。
+func GenerateSlotStandardDataset(ctx context.Context, out io.Writer, seed int64, weeks int, sourceSHA string) (StandardDatasetSummary, error) {
+	return generateStandardDataset(ctx, out, seed, weeks, sourceSHA, racing.SlotScheduleVersion)
+}
+
+func generateStandardDataset(ctx context.Context, out io.Writer, seed int64, weeks int, sourceSHA, schedule string) (StandardDatasetSummary, error) {
 	var summary StandardDatasetSummary
 	if weeks < 1 || sourceSHA == "" {
 		return summary, fmt.Errorf("weeks and source SHA are required")
@@ -54,6 +63,7 @@ func GenerateStandardDataset(ctx context.Context, out io.Writer, seed int64, wee
 	if err != nil {
 		return summary, err
 	}
+	profile.ScheduleVersion = schedule
 	hash := sha256.New()
 	enc := json.NewEncoder(io.MultiWriter(out, hash))
 	header := StandardDatasetHeader{Version: "1", SourceSHA: sourceSHA, Seed: seed, Weeks: weeks, MasterVersion: profile.MasterVersion, ScheduleVersion: profile.ScheduleVersion, ConditionVersion: racing.ConditionVersion, EngineVersion: racing.EngineVersion, ConfigVersion: racing.EngineConfigVersion2, OddsVersion: racing.OddsVersion}

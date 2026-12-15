@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FEATO-org/support-feato-system/domain/racing"
 	"github.com/FEATO-org/support-feato-system/usecase"
 	"github.com/bwmarrin/discordgo"
 )
@@ -88,7 +89,7 @@ func racingTicketCompletion(p racingPrompt, t usecase.FinanceTicket, card usecas
 				ids = append(ids, strconv.Itoa(id))
 			}
 			separator := "－"
-			if kind == "exacta" {
+			if racing.StandardKind(kind).Ordered() {
 				separator = "→"
 			}
 			name = "馬ID " + strings.Join(ids, separator)
