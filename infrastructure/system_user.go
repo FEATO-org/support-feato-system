@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 
 	"github.com/FEATO-org/support-feato-system/db/sqlc"
 	"github.com/FEATO-org/support-feato-system/domain/model"
@@ -31,41 +32,44 @@ func (su *SystemUserRepository) Create(ctx context.Context, systemUser *model.Sy
 	if err != nil {
 		return nil, err
 	}
-	if err = systemUser.Set(id, systemUser.DiscordID, systemUser.Guilds); err != nil {
+	// Guildsの参照先も分離し、コミット前には入力へ採番結果を反映しない。
+	pending, err := model.NewSystemUser(id, systemUser.DiscordID, slices.Clone(systemUser.Guilds))
+	if err != nil {
 		return nil, err
 	}
 
-	for _, guild := range systemUser.Guilds {
-		result, err := queries.FindByDiscordIDGuild(ctx, guild.DiscordID)
+	for i := range pending.Guilds {
+		guild := &pending.Guilds[i]
+		// Botの接続設定では日時をtime.Timeに変換しないため、登録に必要な列だけを取得する。
+		stored, err := queries.FindRegistrationGuild(ctx, guild.DiscordID)
 		if errors.Is(err, sql.ErrNoRows) {
+			stored.Name = guild.Name
+			stored.DiscordID = guild.DiscordID
+			stored.SheetID = sql.NullString{String: guild.SheetID, Valid: guild.SheetID != ""}
 			created, err := queries.CreateGuild(ctx, sqlc.CreateGuildParams{
-				Name:      guild.Name,
-				DiscordID: guild.DiscordID,
-				SheetID: sql.NullString{
-					String: guild.SheetID,
-				},
+				Name:      stored.Name,
+				DiscordID: stored.DiscordID,
+				SheetID:   stored.SheetID,
 			})
 			if err != nil {
 				return nil, err
 			}
 
-			id, err := created.LastInsertId()
+			stored.ID, err = created.LastInsertId()
 			if err != nil {
 				return nil, err
 			}
-			result.ID = id
-			result.Name = guild.Name
 		} else if err != nil {
 			return nil, err
 		}
 
-		err = guild.Set(result.ID, result.Name, guild.DiscordID, guild.SheetID)
+		err = guild.Set(stored.ID, stored.Name, stored.DiscordID, stored.SheetID.String)
 		if err != nil {
 			return nil, err
 		}
 
 		_, err = queries.CreateSystemUserGuild(ctx, sqlc.CreateSystemUserGuildParams{
-			SystemUserID: systemUser.Id,
+			SystemUserID: pending.Id,
 			GuildID:      guild.Id,
 		})
 		if err != nil {
@@ -76,6 +80,7 @@ func (su *SystemUserRepository) Create(ctx context.Context, systemUser *model.Sy
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	*systemUser = *pending
 	return systemUser, nil
 }
 
